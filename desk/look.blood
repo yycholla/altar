@@ -7,7 +7,12 @@ namespace desk
 /// which changes it shows already: those of the commit `shown`, or a patch with this `mark`.
 /// `live` asks for the files of an agent that still works.
 @derive(std.Json)
-priv struct Want { priv parts: Vec<Mark> = [], priv shown: str = "", priv live: bool = false, priv mark: str = "" }
+priv struct Want { priv parts: Vec<Mark> = [], priv shown: str = "", priv live: bool = false, priv mark: str = "",
+    /// The list that is open, `projects` or `branches`, and the project that is chosen.
+    priv menu: str = "", priv repo: str = "",
+    /// What it knows about the programs, as a mark.
+    priv known: str = "",
+}
 @derive(std.Json)
 priv struct Mark { priv id: str, priv read: u64 = 0 }
 
@@ -20,6 +25,10 @@ priv struct Look {
     priv commit: str = "", priv live: str = "", priv mark: str = "", priv patch: str = "", priv trouble: str = "",
     /// What the last `foundry run` complained about, and what went wrong while looking.
     priv said: str = "", priv note: str = "",
+    /// What the list `menu` offers for `repo`.
+    priv menu: str = "", priv repo: str = "", priv offers: Vec<Choice> = [],
+    /// The person's settings, and what the programs can do if `known` is new.
+    priv prefs: Prefs = Prefs {}, priv known: str = "", priv agents: Vec<AgentInfo> = [],
 }
 @derive(std.Json)
 priv struct Seen { priv job: Job, priv alive: bool }
@@ -30,7 +39,9 @@ priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
 @derive(std.Json, Eq)
 priv struct Order {
     priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
-    priv repo: str = "", priv base: str = "", priv budget: str = "", priv minutes: str = "", priv model: str = "",
+    priv repo: str = "", priv base: str = "", priv budget: str = "", priv minutes: str = "", priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
+    /// The setting that becomes `text`.
+    priv key: str = "",
 }
 
 /// Job names become part of a path, so nothing else may pass for one.
@@ -45,6 +56,12 @@ priv fn is_job(id: str) -> bool {
 
 /// The arguments for `foundry`, or nothing if the order makes no sense.
 priv fn order_args(o: Order) -> Option<Vec<str>> {
+    match o.verb {
+        "agents" => return .Some(["agents"])
+        "set" => return if o.key.is_empty() || o.key.starts_with("-") { .None } else { .Some(["set",o.key.clone(),if o.text.is_empty() { "default" } else { o.text.clone() }]) }
+        "add" | "forget" => return if o.text.starts_with("/") { .Some([o.verb.clone(),o.text.clone()]) } else { .None }
+        _ => {}
+    }
     if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
@@ -54,8 +71,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "run" => {
             if o.text.is_empty() { return .None }
             let args: Vec<str> = ["run"," ${o.text}","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]
-            let more: Vec<(str,str)> = if o.job.is_empty() { [("--repo",o.repo.clone()),("--base",o.base.clone())] } else { [("--after",o.job.clone())] }
-            more.push(("--model",o.model.clone()))
+            let more: Vec<(str,str)> = if o.job.is_empty() { [("--repo",o.repo.clone()),("--base",o.base.clone()),("--agent",o.agent.clone()),("--model",o.model.clone()),("--effort",o.effort.clone()),("--speed",o.speed.clone())] } else { [("--after",o.job.clone())] }
             for (name,value) in more { if !value.is_empty() { args.push(name.clone()); args.push(value.clone()) } }
             .Some(args)
         }
@@ -64,7 +80,14 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
 }
 
 priv fn want(s: Desk) -> Want {
-    Want { parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
+    let (menu,repo) = asked(s)
+    Want { menu, repo, known: s.known_mark.clone(), parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
+}
+
+/// Which list needs the disk, and for which project.
+priv fn asked(s: Desk) -> (str,str) {
+    if s.setup && s.menu == NONE { return ("projects","") }
+    match s.menu { 0 => ("projects",setting(s,PROJECT)), 1 => ("branches",setting(s,PROJECT)), _ => ("","") }
 }
 
 /// Tells one text from another. An empty one has no mark.
@@ -91,6 +114,9 @@ priv fn take(mut s: Desk, look: Look) {
         place(mut s.rows,at,Row { stage: stage_of(job,seen.alive), job })
     }
     if !look.note.is_empty() { s.note = look.note.clone() }
+    if !look.menu.is_empty() && asked(s) == (look.menu.clone(),look.repo.clone()) { s.offers = look.offers.clone() }
+    if !look.known.is_empty() && look.known != s.known_mark { s.known = look.agents.clone(); s.known_mark = look.known.clone() }
+    heed(mut s,look.prefs)
     let .Some(row) = current(s) else { return }
     if row.stage != stage { s.grown += 1 }
     line_up(mut s)
@@ -126,6 +152,10 @@ test "an order becomes the arguments of foundry, and nonsense becomes nothing" {
     assert order_args(o) == Option.Some(["run"," --help me","--budget","2","--minutes","30","--repo","/p"])
     o.job = "aB3"
     assert order_args(o) == Option.Some(["run"," --help me","--budget","2","--minutes","30","--after","aB3"])
+    assert order_args(Order { verb: "set", key: "codex.model", text: "" }) == Option.Some(["set","codex.model","default"])
+    assert order_args(Order { verb: "forget", text: "/p" }) == Option.Some(["forget","/p"]) && order_args(Order { verb: "add", text: "--x" }) is .None
+    let new = order_args(Order { verb: "run", text: "x", repo: "/p", agent: "pi", model: "a/b", effort: "default", speed: "normal" }) ?? []
+    assert new.contains("--agent") && new.contains("a/b") && new.contains("--effort") && new.contains("normal")
     assert order_args(Order { verb: "merge", job: "aB3" }) == Option.Some(["merge","aB3"])
     for bad in [Order { verb: "merge" },Order { verb: "merge", job: "../x" },Order { verb: "stop", job: "--all.x" },Order { verb: "tell", job: "a" },Order { verb: "gate", job: "a", text: "b" }] {
         assert order_args(bad) is .None

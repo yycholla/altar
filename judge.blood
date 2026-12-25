@@ -1,6 +1,6 @@
 namespace foundry
 
-/// What one Blood command answered.
+/// What one command answered.
 pub struct Run { pub code: Option<u8>, pub out: str, pub err: str }
 
 /// Everything the verdict depends on. `judge` reads nothing else.
@@ -15,13 +15,17 @@ pub struct Evidence {
     pub map: Run,
     pub base_tests: Run,
     pub base_map: Run,
+    /// The base's own `foundry.json`, and the text of the commit's if that differs.
+    pub project: Project,
+    pub next_project: Option<str>,
 }
 
 /// `Pass` can merge. `Ask` needs a person to approve what `asks` lists.
 @derive(Copy, Eq)
 pub enum Outcome { Pass, Fail, Ask }
 
-pub struct Findings { pub fails: Vec<str>, pub asks: Vec<str> }
+/// `passed` names the project's own checks that did.
+pub struct Findings { pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
 
 pub fn Findings.outcome(f: Findings) -> Outcome {
     if f.fails.len() > 0 { .Fail } else if f.asks.len() > 0 { .Ask } else { .Pass }
@@ -220,6 +224,8 @@ pub fn judge(e: Evidence) -> Findings {
         // Every other command stops at the same error, so repeating it would only add noise.
         f.fails.push("blood check: ${e.check.said()}")
     }
-    for p in e.changed { if guarded(p) { f.asks.push("$p changed") } }
+    for p in e.changed { if p == GATE_FILE || guarded(p) || e.project.guards(p) { f.asks.push("$p changed") } }
+    // The base's file counts for this commit, and the commit's for every later one.
+    if e.next_project is .Some(text) && (try read_project(text)) is .Err(bad) { f.fails.push(bad.why.clone()) }
     f
 }

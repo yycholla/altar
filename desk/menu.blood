@@ -1,0 +1,348 @@
+namespace desk
+
+// The lists below a new task: what an agent works on, and how much it may use.
+
+/// Something to choose. `title` says it to a person, and `note` says a little more.
+@derive(std.Json, Eq)
+priv struct Choice { priv value: str, priv title: str, priv note: str = "" }
+
+priv const PROJECT: u64 = 0
+priv const BRANCH: u64 = 1
+
+priv const DOLLARS: u64 = 2
+priv const MINUTES: u64 = 3
+priv const MODEL: u64 = 4
+priv const AGENT: u64 = 5
+priv const EFFORT: u64 = 6
+priv const SPEED: u64 = 7
+
+/// The settings of a new task, with nothing chosen yet.
+priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in [project.clone(),"","2","30","","claude","",""]] }
+
+// The same fields show what one task gets, and in the settings what every new one starts with.
+
+/// The value of setting `i`, where the person is now.
+priv fn chosen(s: Desk, i: u64) -> str {
+    if !s.setup { return setting(s,i) }
+    let k = pick_of(s.prefs,s.prefs.agent)
+    match i { 2 => s.prefs.budget.clone(), 3 => s.prefs.minutes.clone(), 4 => k.model, 5 => s.prefs.agent.clone(), 6 => k.effort, 7 => if k.fast { "fast" } else { "" }, _ => "" }
+}
+
+priv fn pick_of(p: Prefs, name: str) -> Pick {
+    for k in p.picks { if k.name == name { return k.clone() } }
+    Pick { name: name.clone() }
+}
+
+/// What is known about the program `name`. Until it has been asked, that is only its name.
+priv fn agent_of(s: Desk, name: str) -> AgentInfo {
+    for a in s.known { if a.name == name { return a.clone() } }
+    AgentInfo { name: name.clone(), title: match name { "claude" => "Claude Code", "codex" => "Codex", _ => name.clone() }, money: name != "codex" }
+}
+
+/// The chosen model. One that the program did not name may be able to do anything.
+priv fn model_of(s: Desk) -> Option<Model> {
+    let id = chosen(s,MODEL)
+    for m in agent_of(s,chosen(s,AGENT)).models { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+
+/// Whether setting `i` means nothing to the chosen agent.
+priv fn idle_setting(s: Desk, i: u64) -> bool {
+    match i { 2 => !agent_of(s,chosen(s,AGENT)).money, 6 => if model_of(s) is .Some(m) { m.efforts.is_empty() } else { false }, 7 => if model_of(s) is .Some(m) { !m.fast } else { chosen(s,AGENT) == "pi" }, _ => false }
+}
+
+/// Everything that the open list offers. Projects and branches come from the disk.
+priv fn all_choices(s: Desk) -> Vec<Choice> {
+    let plain: Vec<(str,str)> = match s.menu {
+        0 | 1 => return s.offers.clone()
+        2 => [("1","$$1"),("2","$$2"),("5","$$5"),("10","$$10"),("20","$$20")]
+        3 => [("10","10 minutes"),("30","30 minutes"),("60","1 hour"),("120","2 hours"),("240","4 hours")]
+        4 => {
+            let a = agent_of(s,chosen(s,AGENT))
+            if a.models.is_empty() && a.name != "pi" { return [Choice { value: "", title: "Default" }] }
+            return [Choice { value: m.id.clone(), title: m.title.clone(), note: if m.fast { "can be fast" } else { "" } } for m in a.models]
+        }
+        5 => return [Choice { value: name.clone(), title: agent_of(s,name).title, note: cut(agent_of(s,name).trouble,34) } for name in ["claude","codex","pi"]]
+        6 => {
+            let out: Vec<Choice> = [Choice { value: "", title: "Default" }]
+            let efforts: Vec<str> = ["low","medium","high"]
+            if model_of(s) is .Some(m) { efforts = m.efforts.clone() }
+            for e in efforts { out.push(Choice { value: e.clone(), title: e.clone() }) }
+            return out
+        }
+        7 => [("","Normal"),("fast","Fast")]
+        _ => []
+    }
+    [Choice { value: value.clone(), title: title.clone(), note: if value == "fast" { "costs more" } else { "" } } for (value,title) in plain]
+}
+
+/// What the open list shows: all of it, or what fits the typed text.
+priv fn choices(s: Desk) -> Vec<Choice> {
+    let typed = std.text.lower(s.other.value.trim())
+    if typed.is_empty() || s.menu == DOLLARS || s.menu == MINUTES { return all_choices(s) }
+    all_choices(s).filter { c => std.text.lower(c.title).contains(typed) || std.text.lower(c.value).contains(typed) }
+}
+
+/// What a person means by the text typed under the open list: a choice that it fits, or itself.
+priv fn meant(s: Desk) -> str {
+    let typed = s.other.value.trim().clone()
+    let list = choices(s)
+    if s.menu == DOLLARS || s.menu == MINUTES || typed.starts_with("/") || list.is_empty() { return typed }
+    for c in list { if c.value == typed { return typed } }
+    list[0].value.clone()
+}
+
+/// What a field shows while its list is closed.
+priv fn setting_text(s: Desk, i: u64) -> str {
+    let value = chosen(s,i)
+    if idle_setting(s,i) { return match i { 2 => "no limit", 7 => "Normal", _ => "none" } }
+    match i {
+        0 => if value.is_empty() { "" } else { project_name(value) }
+        1 => if value.is_empty() { "checked out" } else { value }
+        2 => "$$$value"
+        4 => if model_of(s) is .Some(m) { m.title.clone() } else if !value.is_empty() { value } else if chosen(s,AGENT) == "pi" { "choose one" } else { "Default" }
+        5 => agent_of(s,value).title
+        6 => if value.is_empty() { "Default" } else { value }
+        7 => if value == "fast" { "Fast" } else { "Normal" }
+        _ => value
+    }
+}
+
+/// Where the field of setting `i` may stand: under a new task, on a phone, or in the settings.
+priv fn field_ids(i: u64) -> Vec<ui.Id> {
+    let wide = main_id().child("under").child("options")
+    let tall = main_id().child("welcome")
+    let page = main_id().child("setup").child("page")
+    let rows = [wide.child("fields"),wide.child("work"),tall,tall.child("names"),tall.child("work"),tall.child("limits"),page,page.child("work"),page.child("limits")]
+    [p.child("setting$i").child("field") for p in rows]
+}
+
+/// The field under the open list.
+priv fn other_id() -> ui.Id { ui.key("all").child("menu").child("down").child("across").child("panel").child("other") }
+
+/// Opens the list of setting `i`, or closes it if it is open.
+priv fn toggle(mut s: Desk, i: u64) {
+    s.menu = if s.menu == i || i != NONE && idle_setting(s,i) { NONE } else { i }
+    s.other.set("")
+    // The settings show the projects themselves, and no list there needs the disk.
+    if !s.setup { s.offers.clear() }
+}
+
+/// Gives the fields of a new task what the settings say about the program `name`.
+priv fn use_pick(mut s: Desk, name: str) {
+    let k = pick_of(s.prefs,name)
+    s.settings[AGENT].set(name)
+    s.settings[MODEL].set(k.model)
+    s.settings[EFFORT].set(k.effort)
+    s.settings[SPEED].set(if k.fast { "fast" } else { "" })
+}
+
+/// Takes in the settings. A new task starts from them again when they have changed.
+priv fn heed(mut s: Desk, p: Prefs) {
+    let mark = std.json.encode(p)
+    if mark == s.prefs_mark { return }
+    s.prefs_mark = mark
+    s.prefs = p.clone()
+    if s.settings.len() <= SPEED { return }
+    use_pick(mut s,p.agent)
+    s.settings[DOLLARS].set(p.budget)
+    s.settings[MINUTES].set(p.minutes)
+}
+
+/// Takes a choice. In the settings it is an order, because `foundry` keeps them.
+priv fn choose(mut s: Desk, i: u64, value: str) -> Option<Order> {
+    s.menu = NONE
+    s.other.set("")
+    if s.setup {
+        let own = "${s.prefs.agent}."
+        let key = match i { 2 => "budget", 3 => "minutes", 4 => "${own}model", 5 => "agent", 6 => "${own}effort", 7 => "${own}speed", _ => return .None }
+        return .Some(Order { verb: "set", key, text: value.clone() })
+    }
+    // Another project has other branches.
+    if i == PROJECT && setting(s,PROJECT) != value { s.settings[BRANCH].set("") }
+    if i == AGENT { if setting(s,AGENT) != value { use_pick(mut s,value) }; return .None }
+    s.settings[i].set(value)
+    if i == MODEL && model_of(s) is .Some(m) {
+        if !m.efforts.contains(setting(s,EFFORT)) { s.settings[EFFORT].set("") }
+        if !m.fast { s.settings[SPEED].set("") }
+    }
+    .None
+}
+
+priv fn menu_view(s: Desk, mut v: ui.View<Action>) {
+    if s.menu == NONE || s.spot.w <= 0.0 { return }
+    let list = choices(s)
+    let tall: f32 = if small(mut v) { 44.0 } else { 34.0 }
+    let (above,below) = (s.spot.y-12.0,v.height()-s.spot.y-s.spot.h-12.0)
+    let want = tall*std.num.max(1,list.len()).to_f32()
+    let up = below < std.num.min(want+tall+20.0,260.0) && above > below
+    let high = std.num.clamp(want,tall,std.num.max(tall,std.num.min(360.0,(if up { above } else { below })-tall-30.0)))
+    let width = std.num.min(std.num.max(s.spot.w,if s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
+    let left = std.num.max(8.0,std.num.min(s.spot.x,v.width()-width-8.0))
+    v.stack("menu",ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Menu(NONE))
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.rect("back",ui.Box { w: .Fill, h: .Fill, style: clear })
+        // A number or a folder that was typed counts, unless Escape drops it. A search does not.
+        v.on_click(if s.menu == DOLLARS || s.menu == MINUTES || s.other.value.trim().starts_with("/") { .Typed } else { .Menu(NONE) })
+        v.decorative()
+        v.col("down",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("top",.Fixed(0.0),if up { .Fill } else { .Fixed(s.spot.y+s.spot.h+4.0) })
+            v.row("across",ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.spacer("left",.Fixed(left),.Fixed(0.0))
+                let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(grey(19)), border: .Some(grey(58)), border_w: 1.0, radius: 7.0, corners: .Rounded, shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.5, pad: ui.Insets.all(5.0) })
+                v.col("panel",ui.Box { w: .Fixed(width), h: .Hug, gap: 5.0, style: panel }) { mut v => menu_rows(s,list,tall,high,mut v) }
+            }
+            if up { v.spacer("bottom",.Fixed(0.0),.Fixed(v.height()-s.spot.y+4.0)) }
+        }
+    }
+}
+
+priv fn menu_rows(s: Desk, list: Vec<Choice>, tall: f32, high: f32, mut v: ui.View<Action>) {
+    let i = s.menu
+    let now = chosen(s,i)
+    v.scroll("list",ui.Box { w: .Fill, h: .Fixed(high) }) { mut v =>
+        if list.is_empty() {
+            let what = match i { 0 => "project", 1 => "branch", _ => "model" }
+            let known = !all_choices(s).is_empty()
+            v.row("none",ui.Box { h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(9.0,0.0) }) { mut v => v.text("text",if known { "No $what here has that name" } else { "No $what to choose from yet" },ink(mut v,13.0,grey(130))) }
+        }
+        for k in 0..list.len() {
+            let c = list[k]
+            let on = c.value == now
+            let style = v.style(ui.Style { bg: .Some(grey(if on { 34 } else { 19 })), hover_bg: .Some(grey(42)), radius: 5.0, pad: ui.Insets.xy(9.0,0.0) })
+            v.row("choice$k",ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: 12.0, style }) { mut v =>
+                v.text("title",c.title,ink(mut v,14.0,if on { accent() } else { grey(236) }))
+                v.space()
+                if !c.note.is_empty() { v.text("note",c.note,ink(mut v,12.0,grey(125))) }
+            }
+            v.on_click(.Choose(i,c.value.clone()))
+        }
+    }
+    if i >= AGENT { return }
+    rule(mut v,"line",false)
+    let hint = match i { 0 => "Search, or type a folder", 1 => "Search, or type a commit", 4 => "Search, or type a model", _ => "Another number" }
+    v.text_field("other",hint,s.other,ui.FieldSpec { h: .Fixed(tall-2.0), style: field_style(mut v,13.0,s.other.value.is_empty()) }) { move change => .Setting(move change) }
+    v.on_key(.Enter,ui.Mods {},.Typed)
+}
+
+/// The Blood projects that stand beside `repos` or inside them, and `repos` themselves.
+priv fn find_projects(repos: Vec<str>) -> Vec<Choice> needs { std.sys.Fs } {
+    let places: Vec<str> = []
+    for r in repos {
+        let folder = std.text.strip_suffix(r,"/") ?? r
+        for p in [folder.clone(),std.path.parent(folder) ?? ""] { if p.starts_with("/") && !places.contains(p) { places.push(p.clone()) } }
+    }
+    let found: Vec<str> = []
+    for p in places {
+        let inside = [ "$p/${e.name}" for e in std.sys.Fs.list(p) ?? []]
+        inside.push(p.clone())
+        inside.sort()
+        for dir in inside {
+            let blood = (std.sys.Fs.exists("$dir/package.blood") ?? false) || (std.sys.Fs.exists("$dir/workspace.blood") ?? false)
+            if blood && !found.contains(dir) && (std.sys.Fs.exists("$dir/.git") ?? false) { found.push(dir.clone()) }
+        }
+    }
+    [Choice { value: dir.clone(), title: project_name(dir), note: clip(std.path.parent(dir) ?? "",30) } for dir in found]
+}
+
+/// Reads Git's list of branches, newest first. A line has a star for the one that is checked out,
+/// its name and its age. Branches of other jobs are left out.
+priv fn read_branches(listing: str) -> Vec<Choice> {
+    let out: Vec<Choice> = [Choice { value: "", title: "checked out" }]
+    for l in listing.lines() {
+        let parts = l.split("\t")
+        if parts.len() != 3 || parts[1].starts_with("foundry/") { continue }
+        if parts[0] == "*" { out[0].note = parts[1].clone() }
+        if out.len() < 60 { out.push(Choice { value: parts[1].clone(), title: parts[1].clone(), note: parts[2].clone() }) }
+    }
+    out
+}
+
+priv fn find_branches(repo: str) -> Vec<Choice> needs { std.sys.Process } {
+    if !repo.starts_with("/") { return [] }
+    let c = std.sys.command("/usr/bin/git")
+    c.args = ["-C",repo.clone(),"for-each-ref","--sort=-committerdate","--format=%(HEAD)%09%(refname:short)%09%(committerdate:relative)","refs/heads"]
+    c.timeout_ns = 5_000_000_000
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return [] }
+    if out.status == .Code(0) { read_branches(out.stdout) } else { [] }
+}
+
+test "branches are offered with the checked out one first, and without those of jobs" {
+    let list = read_branches(" \tfix\t2 days ago\n \tfoundry/ab\t1 hour ago\n*\tmain\t3 days ago\n")
+    assert [c.value.clone() for c in list] == ["","fix","main"] && list[0].note == "main" && list[1].note == "2 days ago"
+}
+
+test "another project forgets the branch, and a choice closes the list" {
+    let s = Desk { state: "", program: "" }
+    s.settings = blank_settings("/p/a")
+    s.settings[BRANCH].set("fix")
+    toggle(mut s,PROJECT)
+    assert s.menu == PROJECT
+    assert choose(mut s,PROJECT,"/p/a") is .None
+    assert s.menu == NONE && setting(s,BRANCH) == "fix"
+    assert choose(mut s,PROJECT,"/p/b") is .None
+    assert setting(s,BRANCH).is_empty() && setting_text(s,PROJECT) == "b" && setting_text(s,2) == "$$2"
+}
+
+test "an offer that comes late is not shown for another list" {
+    let s = Desk { state: "", program: "" }
+    s.settings = blank_settings("/p/a")
+    toggle(mut s,BRANCH)
+    let w = want(s)
+    assert w.menu == "branches" && w.repo == "/p/a"
+    take(mut s,Look { menu: "branches", repo: "/p/b", offers: [Choice { value: "x", title: "x" }] })
+    assert s.offers.is_empty()
+    take(mut s,Look { menu: "branches", repo: "/p/a", offers: [Choice { value: "x", title: "x" }] })
+    assert s.offers.len() == 1
+}
+
+/// A desk that knows two programs and what their models can do.
+priv fn stocked() -> Desk {
+    let s = Desk { state: "", program: "", settings: blank_settings("/p/a") }
+    s.known = [
+        AgentInfo { name: "claude", title: "Claude Code", models: [Model { id: "", title: "Default, Opus 9", efforts: ["low","max"], fast: true },Model { id: "haiku", title: "Haiku 5" }] }
+        AgentInfo { name: "codex", title: "Codex", money: false, models: [Model { id: "", title: "Default, G", efforts: ["low"] },Model { id: "g-luna", title: "G Luna", efforts: ["ultra"], fast: true }] }
+    ]
+    s
+}
+
+test "another agent brings its own model, and another model drops what it can't do" {
+    let s = stocked()
+    heed(mut s,Prefs { agent: "claude", budget: "5", picks: [Pick { name: "codex", model: "g-luna", effort: "ultra", fast: true }] })
+    assert setting(s,AGENT) == "claude" && setting_text(s,DOLLARS) == "$$5" && setting_text(s,MODEL) == "Default, Opus 9"
+    assert choose(mut s,AGENT,"codex") is .None
+    assert setting(s,MODEL) == "g-luna" && setting(s,EFFORT) == "ultra" && setting_text(s,SPEED) == "Fast"
+    // Codex doesn't say what it costs, so there is no list of dollars to open.
+    assert setting_text(s,DOLLARS) == "no limit"
+    toggle(mut s,DOLLARS)
+    assert s.menu == NONE
+    assert choose(mut s,MODEL,"") is .None
+    assert setting(s,EFFORT).is_empty() && setting(s,SPEED).is_empty()
+    toggle(mut s,EFFORT)
+    assert [c.value.clone() for c in choices(s)] == ["","low"]
+    // The same settings again leave the task's own choices alone.
+    heed(mut s,s.prefs.clone())
+    assert setting(s,AGENT) == "codex"
+}
+
+test "typing narrows a list, and Enter takes what is left or the text itself" {
+    let s = stocked()
+    toggle(mut s,MODEL)
+    s.other.set("HAI")
+    assert choices(s).len() == 1 && meant(s) == "haiku"
+    s.other.set("claude-next")
+    assert choices(s).is_empty() && meant(s) == "claude-next"
+    toggle(mut s,DOLLARS)
+    s.other.set("1")
+    assert choices(s).len() == 5 && meant(s) == "1"
+}
+
+test "in the settings a choice is an order" {
+    let s = stocked()
+    s.setup = true
+    s.prefs.agent = "codex"
+    assert choose(mut s,MODEL,"g-luna") == Option.Some(Order { verb: "set", key: "codex.model", text: "g-luna" })
+    assert choose(mut s,DOLLARS,"5") == Option.Some(Order { verb: "set", key: "budget", text: "5" })
+    assert setting(s,MODEL).is_empty()
+}

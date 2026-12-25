@@ -1,6 +1,6 @@
 # foundry
 
-foundry gives a task on a Blood project to Claude Code and decides whether the result may merge. The two parts are separate: the gate judges any commit, whoever wrote it. Nothing merges until you say so.
+foundry gives a task on a Blood project to Claude Code, Codex or pi and decides whether the result may merge. The two parts are separate: the gate judges any commit, whoever wrote it. Nothing merges until you say so.
 
 ```sh
 blood build foundry.main -o foundry
@@ -24,7 +24,25 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 
 ## Running an agent
 
-`run` needs Claude Code in `/usr/bin/claude`, `socat`, and a login of its own. Run `claude setup-token` once and save the token in `~/.config/foundry/claude-token`, readable only by you.
+`run` needs `socat` and one of these programs, which `foundry agents` lists with their models and what is wrong with them:
+
+| Agent | Login | Budget |
+|---|---|---|
+| `claude`, Claude Code | Run `claude setup-token` once and save the token in `~/.config/foundry/claude-token`, readable only by you. | Claude Code keeps to it. |
+| `codex` | Your own, from `codex login`. | None. Codex reports only tokens, so just the time limits it. |
+| `pi` | Your own, from `pi auth login PROVIDER`, or an API key. You have to choose a model. | foundry stops it when the cost that pi reports has reached it. |
+
+```sh
+./foundry run "Add a --quiet flag" --agent codex --model MODEL --effort high --speed fast
+./foundry agents                  # asks each program what it can do
+./foundry settings                # what a new job gets
+./foundry set agent codex         # also budget, minutes, and codex.model, codex.effort, codex.speed
+./foundry add ~/Projects/thing    # offers the project in the window, and forget takes it off the list
+```
+
+A flag counts first, then the settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/foundry/settings.json`. Fast mode costs more, and only some models have it.
+
+Then, with a job:
 
 ```sh
 ./foundry tell JOB "Call it --silent instead"   # while the agent works
@@ -43,7 +61,7 @@ An agent reads a message at its next step. With `--after`, the new agent gets th
 
 `merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
 
-The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to `api.anthropic.com`. foundry never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
+The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. foundry never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
 Each job keeps `job.json` and the agent's full log in `~/.local/state/foundry/jobs/JOB`. A job that still says `running` when foundry is gone was interrupted.
 
@@ -55,6 +73,8 @@ desk/build window   # makes ./foundry-desk, which has to stay beside ./foundry
 ```
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
+
+Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered.
 
 The window reads the job folder and runs `foundry` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look, and part of its art, come from Bloodpath.
 
@@ -89,6 +109,34 @@ If `tailscale serve` asks for root and you can't give it, `desk/door.py 10443 87
 - A change to `package.blood`, `workspace.blood`, `package.lock`, `blood-lint.json` or `.gitattributes`.
 - A package whose public functions need a service that none of them needed before.
 - A program whose package has no `caps`. With `caps`, Blood itself refuses anything new that the program could reach, including through private functions and dependencies. Without it, nothing does.
+- A change to `foundry.json` or to what it guards.
+
+## A project's own checks
+
+A project can add checks to the gate with a `foundry.json` at its top. It can't take any of the rules above away.
+
+```json
+{
+  "checks": [
+    { "name": "fuzz seed 1", "run": "blood build assay.main -o assay; python3 tools/fuzz.py 1" },
+    { "name": "window tests", "run": "desk/build test", "reads": ["~/.local/wgpu-native"] },
+    { "name": "speed", "run": "tools/bench", "minutes": 20, "block": false },
+    { "name": "live database", "skip": "it needs Docker" }
+  ],
+  "guard": ["tools"]
+}
+```
+
+- `run` is a shell command that starts in the project's top folder and stops at the first error. The check passes when it ends with 0. What it printed last becomes the reason when it fails.
+- `minutes` is its time limit, 10 unless you say otherwise and at most 60.
+- `block` is true unless you say otherwise. With `false`, a failure needs your approval instead of stopping the merge.
+- `reads` names files and folders of this machine that it may read. Those that start with `~/` appear in the check's home folder.
+- `skip` takes the place of `run` for a check that the gate can't do. Every verdict then needs your approval and says why.
+- `guard` names files and folders that decide how the project is checked. A change to one needs your approval.
+
+The gate reads this file from the base, so a commit can't choose how it is judged, and a new check counts after its merge. An unknown key or another mistake in the file is an error. The checks run at the same time, three at once, and only when nothing above has failed. Each has the gate's sandbox to itself, without network. It may write to the project's files, but nothing of that is kept.
+
+To try the file, commit it and judge that commit against itself: `foundry gate HEAD --base HEAD`.
 
 ## How it works
 
@@ -100,13 +148,14 @@ A verdict names the commit, the base commit, the Blood version and the version o
 
 - It can't tell whether a test is any good. A test that was weakened but kept its name passes.
 - Tests run in the same sandbox as the `blood test` that reports on them. A test written to attack that process might forge a result.
-- A sandbox has a time limit of ten minutes per command, but no limit on memory or output.
+- A check of a project uses the scripts of the commit it judges, so read a change to a guarded file before you approve it. Code that the check runs, but that is not guarded, can change without a word.
+- A sandbox has a time limit, ten minutes for each Blood command, but no limit on memory or output.
 - C code, `@export` functions and other files outside Blood's `needs` are not examined.
 - Anyone who can write to the state folder can write a verdict.
-- The budget is Claude Code's own estimate, checked between replies, so a job can cost a little more.
-- The agent holds its login while it runs, and could send what it can read to Anthropic's API. The search for the login finds only its plain text.
+- The budget is the program's own estimate, checked between replies, so a job can cost a little more. Codex has none.
+- The agent holds its login while it runs, and could send what it can read to the server of its model. The search for the login finds only its plain text.
 - An agent has no limit on memory or disk.
 
 ## Working on it
 
-`judge.blood` holds the rules and does no I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. The gate runs only the tests of the package at the top, so run those of the window yourself. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of Claude Code, so it costs nothing.
+`judge.blood` holds the rules and `checks.blood` reads `foundry.json`. Neither does I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `foundry.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.

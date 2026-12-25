@@ -140,7 +140,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
             if !s.print.logo.is_none() { v.image("mark",ui.Size { w: 40.0, h: 32.0 },s.print.logo) }
             v.text("logo","Foundry",heading(mut v,22.0))
             v.space()
-            action(mut v,s.print,"new","+ New",!s.open.is_empty() || small(mut v),.New)
+            action(mut v,s.print,"new","+ New",!s.open.is_empty() || s.setup || small(mut v),.New)
         }
         v.scroll("chats",ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0,4.0) }) { mut v =>
             for i in chats(s.rows) { entry(s,s.rows[i],((wide-114.0)/8.4).to_u64(),mut v) }
@@ -148,7 +148,11 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
         }
         let spent: f64 = 0.0
         for r in s.rows { spent += r.job.cost_usd }
-        v.row("total",ui.Box { pad: ui.Insets.xy(18.0,14.0) }) { mut v => v.text("text","about ${dollars(spent)} spent",ink(mut v,12.0,grey(120))) }
+        v.row("total",ui.Box { align: .Center, pad: ui.Insets { left: 18.0, right: 12.0, top: 10.0, bottom: 10.0 } }) { mut v =>
+            v.text("text","about ${dollars(spent)} spent",ink(mut v,12.0,grey(120)))
+            v.space()
+            action(mut v,s.print,"settings","Settings",false,.Setup)
+        }
     }
 }
 
@@ -162,7 +166,7 @@ priv fn chat_name(s: Desk, id: str) -> str {
 /// `most` letters of the name fit.
 priv fn entry(s: Desk, r: Row, most: u64, mut v: ui.View<Action>) {
     let key = "chat${r.job.id}"
-    let picked = r.job.id == s.open
+    let picked = r.job.id == s.open && !s.setup
     let style = v.style(ui.Style { bg: .Some(if picked { grey(31) } else { grey(12) }), hover_bg: .Some(grey(if picked { 31 } else { 21 })), radius: 6.0 })
     v.row(key,ui.Box { h: .Fixed(if small(mut v) { 62.0 } else { 54.0 }), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         let star = if r.stage.busy() { s.print.beacon } else if r.stage.waiting() { s.print.point } else { s.print.faint }
@@ -463,17 +467,30 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 _ => if r.stage == .Judging { "The gate is testing the commit in a sandbox of its own." } else if r.stage == .Working { "The gate judges the commit when the agent is done." } else { "There is no verdict for this job." }
             }
             prose(mut v,"verdict",verdict,grey(226))
+            if !r.job.passed.is_empty() { prose(mut v,"passed","✓ Passed the project's own checks: ${std.text.join(r.job.passed,", ")}",mint()) }
             for i in 0..r.job.fails.len() { prose(mut v,"fail$i","× ${r.job.fails[i]}",accent()) }
             for i in 0..r.job.asks.len() { prose(mut v,"ask$i","? ${r.job.asks[i]}",grey(249)) }
             section(mut v,s.print,"where","Where",width)
             let facts = "project  ${r.job.repo}\ninto     ${if r.job.into.is_empty() { "unknown" } else { r.job.into }}, from ${short(r.job.base)}"
             if !r.job.branch.is_empty() { facts.push("\nbranch   ${r.job.branch}\ncommit   ${short(r.job.commit)}") }
-            if r.job.turns > 0 { facts.push("\nagent    ${r.job.turns} turns, about ${dollars(r.job.cost_usd)}") }
+            facts.push("\nagent    ${worker(s,r.job)}")
+            if r.job.turns > 0 { facts.push("\nused     ${r.job.turns} turns, ${if r.job.agent == "codex" { "${thousands(r.job.tokens)} tokens" } else { "about ${dollars(r.job.cost_usd)}" }}") }
             prose(mut v,"facts",facts,grey(170))
             if !r.stage.busy() { v.row("more",ui.Box { gap: 8.0 }) { mut v => action(mut v,s.print,"again","Give the last message to a new agent",false,.Again) } }
         }
     }
 }
+
+/// Who did the work, such as "Codex, gpt-5, high effort, fast".
+priv fn worker(s: Desk, j: Job) -> str {
+    let out = agent_of(s,j.agent).title
+    if !j.model.is_empty() { out.push(", ${j.model}") }
+    if !j.effort.is_empty() { out.push(", ${j.effort} effort") }
+    if j.fast { out.push(", fast") }
+    out
+}
+
+priv fn thousands(n: u64) -> str { if n < 1000 { "$n" } else { "${n/1000}k" } }
 
 /// Where the work is: the forge while the agent works, then the airlock of the gate.
 priv fn stage_scene(s: Desk, r: Row, width: f32, height: f32, mut v: ui.View<Action>) {
@@ -565,7 +582,11 @@ priv fn page_composer(s: Desk, main: f32, mut v: ui.View<Action>) {
     let tight = small(mut v)
     v.row("composer",ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top: 6.0, bottom: if tight { 10.0 } else { 16.0 } } }) { mut v =>
         v.row("box",ui.Box { w: .Fixed(measure(main)), style, gap: 8.0, align: .End, pad: ui.Insets { left: 10.0, right: 8.0, top: 7.0, bottom: 7.0 } }) { mut v =>
-            v.surface("message",MESSAGE,.Fill,.Fixed(std.num.clamp(s.high,if tight { 40.0 } else { 28.0 },std.num.max(40.0,v.height()*0.3))))
+            let high = std.num.clamp(s.high,if tight { 40.0 } else { 28.0 },std.num.max(40.0,v.height()*0.3))
+            // The browser's own field would lie above an open list.
+            if s.menu == NONE { v.surface("message",MESSAGE,.Fill,.Fixed(high)) } else {
+                v.row("message",ui.Box { w: .Fill, h: .Fixed(high) }) { mut v => v.text("text",if draft_text(s.draft).is_empty() { "Describe the change" } else { clip(draft_text(s.draft),if tight { 26 } else { 60 }) },ink(mut v,15.0,grey(110))) }
+            }
             if s.waiting { v.text("sending","…",ink(mut v,22.0,grey(150))) } else { action(mut v,s.print,"send","Send",true,.Submit) }
         }
     }
@@ -609,12 +630,99 @@ priv fn open_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     if s.tab == 0 { composer(s,main,if r.stage == .Working { "Tell the agent something" } else { "Ask for something else, or for a correction" },mut v) }
 }
 
-/// One of the fields below a new task.
-priv fn setting_field(s: Desk, i: u64, w: ui.Sizing, mut v: ui.View<Action>) {
+/// One of the fields below a new task or in the settings, `wide` points across.
+priv fn setting_field(s: Desk, i: u64, wide: f32, mut v: ui.View<Action>) {
     let h: f32 = if small(mut v) { 40.0 } else { 31.0 }
-    v.col("setting$i",ui.Box { w, gap: 5.0 }) { mut v =>
+    v.col("setting$i",ui.Box { w: .Fixed(wide), gap: 5.0 }) { mut v =>
         v.text("name",SETTINGS[i],ink(mut v,12.0,grey(140)))
-        v.text_field("field",if BLANKS[i].is_empty() { SETTINGS[i] } else { BLANKS[i] },s.settings[i],ui.FieldSpec { h: .Fixed(h), style: field_style(mut v,13.0,s.settings[i].value.is_empty()) }) { move change => .Setting(i,move change) }
+        let (idle,text) = (idle_setting(s,i),setting_text(s,i))
+        // What the program decides itself is dim, like a hint.
+        let dim = idle || chosen(s,i).is_empty() && i != SPEED
+        let style = v.style(ui.Style { bg: .Some(grey(if s.menu == i { 30 } else { 17 })), hover_bg: .Some(grey(if idle { 17 } else { 25 })), pad: ui.Insets.xy(10.0,0.0) })
+        v.row("field",ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 6.0, style }) { mut v =>
+            v.text("value",cut(text,((wide-36.0)/8.0).to_u64()),ink(mut v,13.0,grey(if idle { 95 } else if dim { 150 } else { 237 })))
+            v.space()
+            if !idle { v.text("mark","↓",ink(mut v,12.0,grey(140))) }
+        }
+        v.describe(0u8,"${SETTINGS[i]}: $text")
+        if !idle { v.on_click(.Menu(i)) }
+    }
+}
+
+/// Fields that share a row of `width` points. The parts say how much each one gets.
+priv fn setting_row(s: Desk, key: str, width: f32, fields: Vec<(u64,f32)>, mut v: ui.View<Action>) {
+    let all: f32 = 0.0
+    for (_,part) in fields { all += part }
+    let room = width-10.0*(fields.len()-1).to_f32()
+    v.row(key,ui.Box { gap: 10.0 }) { mut v => for (i,part) in fields { setting_field(s,i,std.f32.floor(room*part/all),mut v) } }
+}
+
+/// The settings: who writes the code, with what, and which projects are offered.
+priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
+    let (tight,width) = (small(mut v),measure(main))
+    v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 12.0, pad: ui.Insets.xy((main-width)*0.5,0.0) }) { mut v =>
+        if tight { back(mut v,s.print) }
+        v.text("title","SETTINGS",heading(mut v,if tight { 17.0 } else { 20.0 }))
+    }
+    rule(mut v,"under",false)
+    v.scroll("setup",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
+        v.col("page",ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
+            section(mut v,s.print,"who","Who writes the code",width)
+            let names = ["claude","codex","pi"]
+            if tight { v.col("agents",ui.Box { gap: 8.0 }) { mut v => for name in names { agent_card(s,name,width,mut v) } } }
+            else { v.row("agents",ui.Box { gap: 10.0 }) { mut v => for name in names { agent_card(s,name,(width-20.0)/3.0,mut v) } } }
+            section(mut v,s.print,"with","${agent_of(s,s.prefs.agent).title} works with",width)
+            if tight {
+                setting_field(s,MODEL,width,mut v)
+                setting_row(s,"work",width,[(EFFORT,1.0),(SPEED,1.0)],mut v)
+            } else { setting_row(s,"work",width,[(MODEL,2.0),(EFFORT,1.0),(SPEED,1.0)],mut v) }
+            section(mut v,s.print,"most","One task may take",width)
+            setting_row(s,"limits",width,[(DOLLARS,1.0),(MINUTES,1.0)],mut v)
+            prose(mut v,"about","A new task starts with these, and you can change them for that task alone. A follow-up keeps the agent that its chat began with.",grey(130))
+            section(mut v,s.print,"where","Projects",width)
+            let more = s.offers.filter { c => !s.prefs.projects.contains(c.value) }
+            v.col("list",ui.Box { gap: 2.0 }) { mut v =>
+                for dir in s.prefs.projects { project_line(s,dir,true,width,mut v) }
+                if !more.is_empty() { v.row("found",ui.Box { pad: ui.Insets.xy(0.0,6.0) }) { mut v => v.text("text",if s.prefs.projects.is_empty() { "Found beside your last projects" } else { "Also found" },ink(mut v,12.0,grey(130))) } }
+                for c in more { project_line(s,c.value,false,width,mut v) }
+            }
+            if more.is_empty() && s.prefs.projects.is_empty() { prose(mut v,"none","No Blood projects were found yet. Add the folder of one.",grey(130)) }
+            v.row("add",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_field("folder","Folder of a Blood project",s.adding,ui.FieldSpec { h: .Fixed(if tight { 40.0 } else { 31.0 }), style: field_style(mut v,13.0,s.adding.value.is_empty()) }) { move change => .Adding(move change) }
+                v.on_key(.Enter,ui.Mods {},.Add(s.adding.value.clone()))
+                action(mut v,s.print,"button","Add",false,.Add(s.adding.value.clone()))
+            }
+        }
+    }
+    complaint(s,main,mut v)
+}
+
+/// One of the programs that can write code, and whether it can now. The chosen one is lit.
+priv fn agent_card(s: Desk, name: str, width: f32, mut v: ui.View<Action>) {
+    let a = agent_of(s,name)
+    let on = s.prefs.agent == name
+    let asked = !s.known_mark.is_empty()
+    let (text,color) = if !a.trouble.is_empty() { (a.trouble.clone(),accent()) } else if !asked { ("Being asked what it can do",grey(130)) }
+        else { ("Ready, ${a.models.len()} ${if a.models.len() == 1 { "model" } else { "models" }}",mint()) }
+    let style = v.style(ui.Style { bg: .Some(grey(if on { 24 } else { 13 })), hover_bg: .Some(grey(28)), border: .Some(if on { accent() } else { grey(38) }), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(14.0,12.0) })
+    v.col("agent$name",ui.Box { w: .Fixed(width), h: if small(mut v) { .Hug } else { .Fill }, gap: 7.0, style }) { mut v =>
+        v.text("title",a.title,ink(mut v,15.0,grey(if on { 249 } else { 214 })))
+        v.text_box("state",text,.Fill,.Hug,ink(mut v,12.0,color))
+        if !a.note.is_empty() { v.text_box("note",a.note,.Fill,.Hug,ink(mut v,12.0,grey(130))) }
+    }
+    v.describe(0u8,"${a.title}. $text")
+    v.on_click(.Choose(AGENT,name.clone()))
+}
+
+/// A project that was added, or one that was found beside those.
+priv fn project_line(s: Desk, dir: str, added: bool, width: f32, mut v: ui.View<Action>) {
+    v.row("project$dir",ui.Box { h: .Fixed(if small(mut v) { 46.0 } else { 32.0 }), align: .Center, gap: 12.0 }) { mut v =>
+        let name = project_name(dir)
+        v.text("name",cut(name,24),ink(mut v,14.0,grey(if added { 237 } else { 170 })))
+        let room = ((width-120.0)/8.0).to_u64()
+        v.text("folder",path_end(std.path.parent(dir) ?? "",if room > name.len()+12 { room-name.len() } else { 12 }),ink(mut v,12.0,grey(115)))
+        v.space()
+        if added { action(mut v,s.print,"drop","Remove",false,.Forget(dir.clone())) } else { action(mut v,s.print,"keep","Add",false,.Add(dir.clone())) }
     }
 }
 
@@ -635,9 +743,11 @@ priv fn small_new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
                 v.canvas("life",size) { mut c, _ => if on { sparks(mut c,beat) } }
             }
         }
-        setting_field(s,0,.Fill,mut v)
-        v.row("names",ui.Box { gap: 10.0 }) { mut v => setting_field(s,1,.Fill,mut v); setting_field(s,4,.Fill,mut v) }
-        v.row("limits",ui.Box { gap: 10.0 }) { mut v => setting_field(s,2,.Fill,mut v); setting_field(s,3,.Fill,mut v) }
+        setting_field(s,PROJECT,width,mut v)
+        setting_row(s,"names",width,[(BRANCH,1.0),(AGENT,1.0)],mut v)
+        setting_field(s,MODEL,width,mut v)
+        setting_row(s,"work",width,[(EFFORT,1.0),(SPEED,1.0)],mut v)
+        setting_row(s,"limits",width,[(DOLLARS,1.0),(MINUTES,1.0)],mut v)
         // The names of the last projects, in as many rows as they need.
         let names = recent(s.rows)
         let font = ui.Font.sized(12.0,ui.FACE_USER)
@@ -662,8 +772,8 @@ priv fn small_new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
 priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     if small(mut v) { small_new_view(s,main,mut v); return }
     let width = measure(main)
-    // Everything but the picture takes about 330 points.
-    let z = std.num.clamp(std.num.min(width/HALL_W.to_f32(),(v.height()-330.0)/HALL_H.to_f32()),0.0,1.4)
+    // Everything but the picture takes about 395 points.
+    let z = std.num.clamp(std.num.min(width/HALL_W.to_f32(),(v.height()-395.0)/HALL_H.to_f32()),0.0,1.4)
     v.col("welcome",ui.Box { h: .Fill, align: .Center, justify: .End, gap: 20.0, pad: ui.Insets.xy(24.0,14.0) }) { mut v =>
         if !s.print.hall.is_none() && z > 0.4 {
             let size = ui.Size { w: HALL_W.to_f32()*z, h: HALL_H.to_f32()*z }
@@ -679,18 +789,14 @@ priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     composer(s,main,"Describe the change, and how you will know that it works",mut v)
     v.row("under",ui.Box { justify: .Center, pad: ui.Insets { left: 24.0, right: 24.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("options",ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
-            v.row("fields",ui.Box { gap: 10.0 }) { mut v =>
-                for i in 0..s.settings.len() {
-                    let wide: f32 = [0.0f32,124.0,64.0,64.0,110.0][i]
-                    setting_field(s,i,if i == 0 { .Fill } else { .Fixed(wide) },mut v)
-                }
-            }
+            setting_row(s,"fields",width,[(PROJECT,3.0),(BRANCH,2.0),(DOLLARS,1.2),(MINUTES,0.9)],mut v)
+            setting_row(s,"work",width,[(AGENT,1.4),(MODEL,2.6),(EFFORT,1.0),(SPEED,1.0)],mut v)
             v.row("recent",ui.Box { gap: 4.0, align: .Center }) { mut v =>
                 for repo in recent(s.rows) { action(mut v,s.print,"to$repo",project_name(repo),false,.Project(repo.clone())) }
             }
         }
     }
-    v.rect("foot",ui.Box { h: .Fixed(std.num.max(10.0,(v.height()-310.0-HALL_H.to_f32()*z)*0.42)) })
+    v.rect("foot",ui.Box { h: .Fixed(std.num.max(10.0,(v.height()-375.0-HALL_H.to_f32()*z)*0.42)) })
 }
 
 /// The projects of the last jobs, at most five.
@@ -701,6 +807,10 @@ priv fn recent(rows: Vec<Row>) -> Vec<str> {
 }
 
 priv fn draw(s: Desk, mut v: ui.View<Action>) {
+    v.stack("all",ui.Box { w: .Fill, h: .Fill }) { mut v => desk_view(s,mut v); menu_view(s,mut v) }
+}
+
+priv fn desk_view(s: Desk, mut v: ui.View<Action>) {
     let back = v.style(ui.Style { bg: .Some(paper()) })
     let tight = small(mut v)
     let main = if tight { v.width() } else { v.width()-SIDE-1.0 }
@@ -709,7 +819,7 @@ priv fn draw(s: Desk, mut v: ui.View<Action>) {
         if tight && s.list { return }
         if !tight { rule(mut v,"split",true) }
         v.col("main",ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
+            if s.setup { setup_view(s,main,mut v) } else if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
         }
     }
 }

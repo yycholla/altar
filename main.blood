@@ -1,16 +1,20 @@
 namespace foundry
 
 priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--repo DIR] [--json]
-       foundry run TASK [--base REF] [--repo DIR] [--json] [--budget USD] [--minutes N] [--model NAME]
-       foundry run MESSAGE --after JOB [--json] [--budget USD] [--minutes N] [--model NAME]
+       foundry run TASK [--base REF] [--repo DIR] [--json] [AGENT...]
+       foundry run MESSAGE --after JOB [--json] [AGENT...]
        foundry tell JOB MESSAGE
        foundry stop JOB
        foundry diff JOB [--whole]
        foundry merge JOB [--approve]
+       foundry agents [--json]
+       foundry settings
+       foundry set NAME VALUE
+       foundry add|forget DIR
 
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
-  run     let Claude Code do TASK on a new branch, then judge the result.
+  run     let an agent do TASK on a new branch, then judge the result.
           The base is the branch that is checked out, unless --base names one.
           With --after, a new agent goes on from the files of a finished job
   tell    send a message to the agent while it works
@@ -18,17 +22,31 @@ priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--rep
   diff    show what the job has changed so far, also while the agent works.
           --whole gives the changed files from top to bottom
   merge   fast-forward the job's base branch to its commit
+  agents  ask Claude Code, Codex and pi which models they have
+  set     change what `run` does unless told otherwise. NAME is agent, budget, minutes,
+          or a program's own model, effort or speed, such as codex.model
+  add     list the project in DIR in the desk. `forget` takes it off the list, no more
+
+AGENT is any of --agent claude|codex|pi, --model NAME, --effort LEVEL, --speed normal|fast,
+--budget USD and --minutes N. The word `default` leaves a choice to the program.
+A follow-up keeps the agent of its job. Everything else comes from the settings.
 
 exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that counts, 5 the agent made no commit
 "#
 
 priv struct Args {
-    priv verb: str, priv subject: str, priv base: str, priv repo: str, priv json: bool, priv text: str, priv approve: bool, priv whole: bool,
-    priv budget: f64, priv minutes: u64, priv model: str, priv after: str,
+    priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
+    priv json: bool = false, priv approve: bool = false, priv whole: bool = false,
+    priv after: str = "",
+    priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
+    priv budget: str = "", priv minutes: str = "",
 }
 
-priv fn parse(argv: Vec<str>) -> Option<Args> fails { std.Malformed, std.Overflow } {
-    let a = Args { verb: "", subject: "", base: "", repo: ".", json: false, text: "", approve: false, whole: false, budget: 2.0, minutes: 30, model: "", after: "" }
+/// Whether the verb takes a second word.
+priv fn takes_two(verb: str) -> bool { verb == "tell" || verb == "set" }
+
+priv fn parse(argv: Vec<str>) -> Option<Args> {
+    let a = Args {}
     let i: u64 = 0
     while i < argv.len() {
         let w = argv[i].clone()
@@ -42,20 +60,24 @@ priv fn parse(argv: Vec<str>) -> Option<Args> fails { std.Malformed, std.Overflo
                 "--base" => { a.base = value },
                 "--repo" => { a.repo = value },
                 "--after" => { a.after = value },
+                "--agent" => { a.agent = value },
                 "--model" => { a.model = value },
-                "--budget" => { a.budget = std.num.parse_f64(value)? },
-                "--minutes" => { a.minutes = std.num.parse_u64(value)? },
+                "--effort" => { a.effort = value },
+                "--speed" => { a.speed = value },
+                "--budget" => { a.budget = value },
+                "--minutes" => { a.minutes = value },
                 _ => return .None,
             }
         }
         else if a.verb.is_empty() { a.verb = w }
         else if a.subject.is_empty() { a.subject = w }
-        else if a.verb == "tell" && a.text.is_empty() { a.text = w }
+        else if takes_two(a.verb) && a.text.is_empty() { a.text = w }
         else { return .None }
         i += 1
     }
-    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "diff", "merge"]
-    if !verbs.contains(a.verb) || (a.verb == "tell") == a.text.trim().is_empty() || a.subject.trim().is_empty() || !(a.budget > 0.0) || a.minutes == 0 || a.minutes > 1440 { return .None }
+    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
+    let alone = a.verb == "agents" || a.verb == "settings"
+    if !verbs.contains(a.verb) || takes_two(a.verb) == a.text.trim().is_empty() || alone != a.subject.trim().is_empty() { return .None }
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.repo != ".") { return .None }
     if a.base.is_empty() && a.verb != "run" { a.base = "main" }
     .Some(a)
@@ -66,6 +88,7 @@ pub fn describe(v: Verdict) -> str {
     let s = v.subject
     let head = match v.outcome { "pass" => "PASS", "ask" => "NEEDS YOU", _ => "FAIL" }
     let out = "$head  ${s.commit[0..12]} on ${s.base[0..12]}, ${s.blood}\n"
+    for r in v.passed { out.push("  passed   $r\n") }
     for r in v.fails { out.push("  fail     $r\n") }
     for r in v.asks { out.push("  approve  $r\n") }
     out
@@ -75,7 +98,8 @@ pub fn describe(v: Verdict) -> str {
 pub fn Job.describe(j: Job) -> str {
     let cents = (j.cost_usd * 100.0 + 0.5).to_u64()
     let pad = if cents % 100 < 10 { "0" } else { "" }
-    let out = "${j.status}  job ${j.id}, ${j.turns} turns, about $$${cents / 100}.$pad${cents % 100}\n"
+    let cost = if j.agent == Harness.Codex.name() { "${j.tokens} tokens" } else { "about $$${cents / 100}.$pad${cents % 100}" }
+    let out = "${j.status}  job ${j.id}, ${j.agent}, ${j.turns} turns, $cost\n"
     if !j.branch.is_empty() { out.push("branch ${j.branch}\n") }
     for l in j.why.lines() { out.push("  $l\n") }
     out
@@ -86,21 +110,42 @@ priv struct Report { priv job: Job, priv verdict: Option<Verdict> }
 
 priv fn exit_code(v: Verdict) -> u8 { match v.outcome { "pass" => 0, "ask" => 3, _ => 1 } }
 
-/// The login for the agent, which the user stores once.
-priv fn token() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
-    let .Some(root) = std.sys.config_dir() else { fail Broken { why: "there is no config folder" } }
-    let path = "$root/foundry/claude-token"
-    let there = std.sys.Fs.exists(path)?
-    let t = if there { std.sys.Fs.read_text(path)?.trim().clone() } else { "" }
-    if t.is_empty() { fail Broken { why: "no login for the agent. Run `claude setup-token` and save the token in $path" } }
-    t
+/// What `word` asks for, or `otherwise` if nobody said it.
+priv fn choice(word: str, otherwise: str) -> str {
+    if word.is_empty() { otherwise.clone() } else if word == "default" { "" } else { word.clone() }
+}
+
+/// Who does the work: what the arguments say, then what the job before it used, then the settings.
+priv fn pick_for(a: Args, p: Prefs, state: str) -> Pick needs { std.sys.Fs } fails { Broken } {
+    let k = p.pick(if a.agent.is_empty() { p.agent } else { a.agent })
+    if !a.after.is_empty() {
+        let old = load_job(state, a.after)?
+        if a.agent.is_empty() || a.agent == old.agent { k = Pick { name: old.agent.clone(), model: old.model.clone(), effort: old.effort.clone(), fast: old.fast } }
+    }
+    let fast = if a.speed.is_empty() { k.fast } else { fast_of(a.speed)? }
+    Pick { name: k.name.clone(), model: choice(a.model, k.model), effort: choice(a.effort, k.effort), fast }
+}
+
+/// What the programs can do, for a person.
+priv fn describe_agents(known: Vec<AgentInfo>) -> str {
+    let out = ""
+    for i in known {
+        out.push("${i.name}  ${i.title}${if i.trouble.is_empty() { "" } else { ": ${i.trouble}" }}\n")
+        if !i.note.is_empty() { out.push("  ${i.note}\n") }
+        for m in i.models {
+            let name = if m.id.is_empty() { "default" } else { m.id }
+            let efforts = if m.efforts.is_empty() { "" } else { ", effort ${std.text.join(m.efforts, "|")}" }
+            out.push("  $name  ${m.title}$efforts${if m.fast { ", fast" } else { "" }}\n")
+        }
+    }
+    out
 }
 
 priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
-    let agent = Agent {
-        program: "/usr/bin/claude", token: token()?, host: "api.anthropic.com:443", model: a.model.clone(),
-        budget_usd: a.budget, limit_ns: a.minutes * 60_000_000_000,
-    }
+    let p = load_prefs()?
+    let budget = budget_of(if a.budget.is_empty() { p.budget } else { a.budget })?
+    let minutes = minutes_of(if a.minutes.is_empty() { p.minutes } else { a.minutes })?
+    let agent = hire(pick_for(a, p, state)?, budget, minutes, tools, state)?
     let j = if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
         else { run_job(a.repo, if a.base.is_empty() { current_branch(a.repo)? } else { a.base.clone() }, a.subject, tools, agent, state)? }
     if !a.json { std.sys.Stdio.write_out(j.describe())? }
@@ -130,6 +175,15 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             std.sys.Stdio.write_out("${j.into} is now ${j.commit[0..12]}\n")?
             return 0
         },
+        "agents" => {
+            let known = ask_agents(state)?
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(known)}\n" } else { describe_agents(known) })?
+            return 0
+        },
+        "settings" => { std.sys.Stdio.write_out("${std.json.encode(load_prefs()?)}\n")?; return 0 },
+        "set" => { change_prefs(.Put { key: a.subject.clone(), value: a.text.clone(), known: known_agents(state) })?; return 0 },
+        "add" => { change_prefs(.Add { dir: project_root(a.subject)? })?; return 0 },
+        "forget" => { change_prefs(.Forget { dir: a.subject.clone() })?; return 0 },
         _ => {},
     }
     let found = if a.verb == "gate" {
@@ -147,8 +201,7 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let args: Option<Args> = parse(std.os.args()) catch { std.Malformed { .. } | std.Overflow { .. } => Option<Args>.None }
-        let .Some(a) = args else { std.sys.Stdio.eprintln(USAGE); return 2 }
+        let .Some(a) = parse(std.os.args()) else { std.sys.Stdio.eprintln(USAGE); return 2 }
         try { run(a)? } catch {
             GitError { why } | Broken { why } => { std.sys.Stdio.eprintln("foundry: $why"); 2 },
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("foundry: $path: $kind"); 2 },

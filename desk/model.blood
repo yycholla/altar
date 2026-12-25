@@ -7,9 +7,29 @@ priv struct Job {
     priv why: str, priv branch: str, priv commit: str, priv cost_usd: f64, priv turns: u64,
     priv into: str = "", priv pid: u64 = 0, priv started: u64 = 0, priv ended: u64 = 0,
     priv outcome: str = "", priv fails: Vec<str> = [], priv asks: Vec<str> = [],
+    priv passed: Vec<str> = [],
     /// The job that this one goes on from.
     priv after: str = "",
+    /// Who did the work. Nothing stands for the program's own choice.
+    priv agent: str = "claude", priv model: str = "", priv effort: str = "", priv fast: bool = false, priv tokens: u64 = 0,
 }
+
+// What `foundry agents` and `foundry settings` say.
+@derive(std.Json)
+priv struct Model { priv id: str, priv title: str, priv efforts: Vec<str> = [], priv fast: bool = false }
+@derive(std.Json)
+priv struct AgentInfo {
+    priv name: str, priv title: str,
+    /// Why it can't work now, and what else to know about it.
+    priv trouble: str = "", priv note: str = "",
+    /// Whether it says what its work costs.
+    priv money: bool = true, priv models: Vec<Model> = [],
+}
+@derive(std.Json)
+priv struct Pick { priv name: str, priv model: str = "", priv effort: str = "", priv fast: bool = false }
+/// What a new agent gets unless someone chooses something else.
+@derive(std.Json)
+priv struct Prefs { priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
 
 /// Where a job stands, as a person would say it.
 @derive(Copy, Eq)
@@ -76,7 +96,7 @@ priv fn head(text: str, most: u64) -> str {
 
 /// The one input of a tool call that says what it does.
 priv fn purpose(input: std.json.Value) -> str {
-    for key in ["command", "file_path", "skill", "pattern"] {
+    for key in ["command", "file_path", "path", "skill", "pattern"] {
         let t = field(input,key)
         if !t.is_empty() { return head(std.text.strip_prefix(t,"/work/") ?? t,6) }
     }
@@ -92,10 +112,78 @@ priv fn add(mut out: Vec<Event>, move e: Event) {
     out.push(move e)
 }
 
+/// Foundry's own first message opens with its rules, and the chat shows the task already.
+priv fn ours(said: str) -> bool { said.starts_with("You are making one change to the Blood project") }
+
+/// A message to the agent, or one from it.
+priv fn speak(mut out: Vec<Event>, text: str, person: bool) {
+    let said = plain(text)
+    if said.is_empty() || person && ours(said) { return }
+    out.push(if person { Event { kind: .You, label: "You", text: said } } else { Event { kind: .Say, label: "Agent", text: said } })
+}
+
+/// The text of the parts in `key`.
+priv fn joined(v: std.json.Value, key: str) -> str {
+    let .Some(.List { items }) = v.get_view(key) else { return "" }
+    std.text.join([field(items[i],"text") for i in 0..items.len()].filter { t => !t.is_empty() },"\n\n")
+}
+
+/// Codex runs every command in a shell, which is no news.
+priv fn bare(command: str) -> str {
+    let inner = std.text.strip_prefix(command,"/usr/bin/bash -lc ") ?? return command.clone()
+    if inner.len() > 1 && inner.starts_with("'") && inner.ends_with("'") { std.text.replace(inner[1..inner.len()-1].clone(),"'\\''","'") } else { inner.clone() }
+}
+
+priv fn read_codex(v: std.json.Value, mut out: Vec<Event>) {
+    let .Some(p) = v.get_view("params") else { return }
+    let method = field(v,"method")
+    if method == "turn/completed" {
+        if p.get_view("turn") is .Some(turn) && turn.get_view("error") is .Some(e) && !field(e,"message").is_empty() { out.push(Event { kind: .Trouble, label: "Error", text: field(e,"message") }) }
+        return
+    }
+    let .Some(item) = p.get_view("item") else { return }
+    let started = method == "item/started"
+    if !started && method != "item/completed" { return }
+    match field(item,"type") {
+        "agentMessage" => if !started { speak(mut out,field(item,"text"),false) }
+        "userMessage" => if !started { speak(mut out,joined(item,"content"),true) }
+        "commandExecution" => if started { out.push(Event { kind: .Tool, label: "Bash", text: head(bare(field(item,"command")),6) }) }
+            else if field(item,"status") == "failed" { out.push(Event { kind: .Trouble, label: "Failed", text: head(field(item,"aggregatedOutput"),5) }) }
+        "fileChange" => if !started && item.get_view("changes") is .Some(.List { items }) {
+            for i in 0..items.len() { let path = field(items[i],"path"); out.push(Event { kind: .Tool, label: "Edit", text: std.text.strip_prefix(path,"/work/") ?? path }) }
+        }
+        _ => {}
+    }
+}
+
+/// Returns whether the line is one of pi's.
+priv fn read_pi(kind: str, v: std.json.Value, mut out: Vec<Event>) -> bool {
+    match kind {
+        "tool_execution_start" => {
+            let name = field(v,"toolName")
+            let label = if name.is_empty() { "Tool" } else { std.text.ascii_upper_str(name[0..1].clone()) }
+            if name.len() > 1 { label.push(name[1..name.len()].clone()) }
+            if v.get_view("args") is .Some(args) { out.push(Event { kind: .Tool, label, text: purpose(args) }) }
+        }
+        "tool_execution_end" => if yes(v,"isError") && v.get_view("result") is .Some(r) { out.push(Event { kind: .Trouble, label: "Failed", text: head(joined(r,"content"),5) }) }
+        "message_end" => if v.get_view("message") is .Some(m) {
+            let role = field(m,"role")
+            if role == "user" || role == "assistant" { speak(mut out,joined(m,"content"),role == "user") }
+            if !field(m,"errorMessage").is_empty() { out.push(Event { kind: .Trouble, label: "Error", text: field(m,"errorMessage") }) }
+        }
+        _ => return false
+    }
+    true
+}
+
 /// What one line of the agent's log shows, which is often nothing.
 priv fn read_line(line: str, mut out: Vec<Event>) {
+    // Most of pi's lines repeat a word at a time what a later one says at once.
+    if line.starts_with("{\"type\":\"message_update\"") { return }
     let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return }
     let kind = field(v,"type")
+    if kind.is_empty() { read_codex(v,mut out); return }
+    if read_pi(kind,v,mut out) { return }
     if kind == "result" {
         let ok = !yes(v,"is_error") && field(v,"subtype") == "success"
         let said = field(v,"result")
@@ -112,8 +200,7 @@ priv fn read_line(line: str, mut out: Vec<Event>) {
                 let said = plain(field(part,"text"))
                 if said.is_empty() { continue }
                 if kind == "assistant" { out.push(Event { kind: .Say, label: "Agent", text: said }) }
-                // Foundry's own first message opens with its rules, and the task is on the left.
-                else if yes(v,"isReplay") && !said.starts_with("You are making one change to the Blood project") {
+                else if yes(v,"isReplay") && !ours(said) {
                     out.push(Event { kind: .You, label: "You", text: said })
                 }
             }
@@ -170,6 +257,28 @@ test "a log is read once, line by line, and half a line waits" {
     let done = read_log("$a\n$b\n",at,mut events)
     assert events.len() == 3 && events[2].kind == .You && events[2].text == "Use tabs"
     assert read_log("$a\n$b\n",done,mut events) == done && events.len() == 3
+}
+
+test "the logs of Codex and pi read like any other" {
+    let codex = r#"{"method":"item/completed","params":{"item":{"type":"userMessage","content":[{"type":"text","text":"You are making one change to the Blood project in /work."}]}}}
+{"method":"item/started","params":{"item":{"type":"commandExecution","command":"/usr/bin/bash -lc 'echo hi > a.txt; false'"}}}
+{"method":"item/completed","params":{"item":{"type":"commandExecution","command":"/usr/bin/bash -lc 'echo hi > a.txt; false'","status":"failed","aggregatedOutput":"no"}}}
+{"method":"item/completed","params":{"item":{"type":"userMessage","content":[{"type":"text","text":"Use tabs"}]}}}
+{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"All **done**."}}}
+{"method":"turn/completed","params":{"turn":{"status":"failed","error":{"message":"limit"}}}}
+"#
+    let pi = r#"{"type":"agent_start"}
+{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"You are making one change to the Blood project in /work."}]}}
+{"type":"tool_execution_start","toolName":"bash","args":{"command":"echo hi > a.txt; false"}}
+{"type":"tool_execution_end","toolName":"bash","result":{"content":[{"type":"text","text":"no"}]},"isError":true}
+{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Use tabs"}]}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"All **done**."}],"stopReason":"error","errorMessage":"limit"}}
+"#
+    for log in [codex,pi] {
+        let events: Vec<Event> = []
+        let _ = read_log(log,0,mut events)
+        assert ["${e.label}: ${e.text}" for e in events] == ["Bash: echo hi > a.txt; false","Failed: no","You: Use tabs","Agent: All done.","Error: limit"]
+    }
 }
 
 test "an old record still opens" {

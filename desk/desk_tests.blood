@@ -7,7 +7,8 @@ priv fn bench(status: str, outcome: str) -> Desk {
     job.asks.push("package.blood changed")
     let stage = stage_of(job,true)
     let s = Desk { state: "/nonexistent", program: "/nonexistent/foundry", rows: [Row { job, stage }], open: "a" }
-    for text in ["/p","main","2","30",""] { s.settings.push(filled(text)) }
+    s.settings = blank_settings("/p")
+    s.settings[BRANCH].set("main")
     s
 }
 
@@ -82,4 +83,39 @@ test "follow-ups are one chat" {
     let next = Job { id: "b", after: "a", task: "Repair it", ..s.rows[0].job.clone() }
     s.rows = [Row { job: next, stage: .Working },s.rows[0].clone()]
     assert chats(s.rows) == [0u64] && chain(s.rows,"b") == ["a","b"] && chat_name(s,"b") == "Add a thing"
+}
+
+test "the settings send what is clicked, and leaving them leaves the message alone" {
+    provide { std.sys.Host } {
+        for wide in [1360.0f32,390.0] {
+            let p = page_open(wide,860.0,true)
+            let s = p.desk
+            s.known = [AgentInfo { name: "claude", title: "Claude Code", models: [Model { id: "", title: "Default" }] }]
+            s.known_mark = "x"
+            s.prefs.projects = ["/p/one"]
+            s.offers = [Choice { value: "/p/one", title: "one" },Choice { value: "/p/two", title: "two" }]
+            s.draft = lay("half a thought",ENDLESS)
+            let _ = page_update(mut s,.Setup,ui.Cmds.new<Action>())
+            assert s.setup && s.order.verb == "agents"
+            settle(mut s,s.order.clone(),"")
+            let book = ui.Scene.open<Action>(512,wide,860.0)
+            defer book.close()
+            let shell = ui.FakeShell {}
+            let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+            let page = main_id().child("setup").child("page")
+            for (id,order) in [
+                (page.child("agents").child("agentcodex"),Order { verb: "set", key: "agent", text: "codex" })
+                (page.child("list").child("project/p/one").child("drop"),Order { verb: "forget", text: "/p/one" })
+                (page.child("list").child("project/p/two").child("keep"),Order { verb: "add", text: "/p/two" })
+            ] {
+                book.input_with(mut s,.Activate { id },draw,page_update)
+                assert s.order == order
+                settle(mut s,order,"")
+            }
+            settle(mut s,Order { verb: "add", text: "/nope" },"there is no folder /nope")
+            assert s.note.contains("/nope") && !s.starting && s.sent.is_empty()
+            open_job(mut s,"")
+            assert !s.setup && draft_text(s.draft) == "half a thought"
+        }
+    }
 }

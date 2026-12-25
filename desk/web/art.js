@@ -86,12 +86,15 @@ export function painter(pictures) {
     const runs = lineRuns(frame.runs)
     for (const r of runs) at(r.band ?? 0)
 
-    bands.forEach((b, band) => {
+    // An open list lies above all the rest, and has neither pictures nor strokes.
+    for (const layer of ['base', 'overlay']) bands.forEach((b, band) => {
       if (!b) return
-      drawQuads2d(ctx, frame, width, height, scale, 'all', false, band)
-      for (const p of b.images) image(ctx, images, p)
-      for (const p of b.strokes) stroke(ctx, strokes, p, frame)
-      labels(ctx, runs, width, height, scale, 'all', false, band)
+      drawQuads2d(ctx, frame, width, height, scale, layer, false, band)
+      if (layer === 'base') {
+        for (const p of b.images) image(ctx, images, p)
+        for (const p of b.strokes) stroke(ctx, strokes, p, frame)
+      }
+      labels(ctx, runs, width, height, scale, layer, false, band)
     })
   }
 }

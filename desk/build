@@ -13,6 +13,7 @@ root="$PWD/.blood/native-$(sha256sum package.lock | cut -c1-12)"
 mkdir -p "$root/app"
 while read -r hash path; do
   if [[ ! -f "$root/$path/package.blood" ]]; then
+    [[ -d ".blood/pkgs/$hash" ]] || blood pkg fetch < /dev/null
     mkdir -p "$root/$path"
     cp -R ".blood/pkgs/$hash/." "$root/$path/"
   fi

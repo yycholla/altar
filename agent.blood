@@ -2,18 +2,22 @@ namespace foundry
 
 /// How to start the coding agent.
 pub struct Agent {
+    pub harness: Harness = .Claude,
     pub program: str,
-    /// The agent's login. It is passed in the environment, so it never shows in a process list.
+    /// The agent's login, which must not end up in its files. It never shows in a process list.
     pub token: str,
+    /// The same as the file that Codex or pi reads it from. It can't be renewed with what is in there.
+    pub login: str = "",
     /// The only host and port the agent can reach.
     pub host: str,
-    pub model: str,
+    /// Nothing means that the program decides.
+    pub model: str, pub effort: str = "", pub fast: bool = false,
     pub budget_usd: f64,
     pub limit_ns: u64,
 }
 
 /// What the agent said when it ended.
-pub struct Reply { pub ok: bool, pub why: str, pub cost_usd: f64, pub turns: u64 }
+pub struct Reply { pub ok: bool, pub why: str, pub cost_usd: f64, pub turns: u64, pub tokens: u64 = 0 }
 
 /// Opens the way out on port 443, then gives up every privilege before the agent starts.
 priv const ENTER: str = r#"
@@ -23,7 +27,8 @@ exec bwrap --unshare-user --uid 1000 --gid 1000 --cap-drop ALL --dev-bind / / /a
 "#
 
 /// The agent in its sandbox. It can write `dir/work` and its own temporary folders, and reach
-/// only the tunnel. It is told what to do on its input. `dir` also holds `hosts` and the tunnel's socket `up`.
+/// only the tunnel. It is told what to do on its input. `dir` also holds `hosts`, the tunnel's socket `up`
+/// and, for some programs, the file `login`.
 priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = [
@@ -42,24 +47,22 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
         "--ro-bind-try", tools.packages.clone(), "/packages",
         "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home/agent",
         "--symlink", "/blood", "/home/agent/.blood",
-        "--ro-bind-try", tools.skill.clone(), "/home/agent/.claude/skills/blood",
+        "--ro-bind-try", tools.skill.clone(), a.harness.skill_place(),
         "--bind", "$dir/work", "/work",
         "--tmpfs", "/work/.blood",
         "--chdir", "/work",
-        "sh", "-c", ENTER, "sh",
-        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages",
-        "--no-session-persistence", "--strict-mcp-config",
-        "--tools", "Bash,Edit,Read,Write,Skill", "--allowedTools", "Bash,Edit,Read,Write,Skill",
-        "--max-budget-usd", "${a.budget_usd}",
     ]
-    if !a.model.is_empty() { c.args.push("--model"); c.args.push(a.model.clone()) }
-    c.env = .Some([
+    if !a.login.is_empty() { for w in ["--ro-bind", "$dir/login", a.harness.login_place()] { c.args.push(w.clone()) } }
+    for w in ["sh", "-c", ENTER, "sh"] { c.args.push(w.clone()) }
+    for w in agent_args(a) { c.args.push(w.clone()) }
+    let env: Vec<str> = [
         "PATH=/blood/bin:/usr/bin", "HOME=/home/agent",
         "BLOOD_DB=/tmp/store", "BLOOD_OFFLINE=1", "BLOOD_PKG_CACHE=/packages",
-        "CLAUDE_CODE_OAUTH_TOKEN=${a.token}",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
-    ])
+    ]
+    if a.harness == .Claude {
+        for w in ["CLAUDE_CODE_OAUTH_TOKEN=${a.token}", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1"] { env.push(w.clone()) }
+    }
+    c.env = .Some(env)
     c
 }
 
@@ -84,55 +87,22 @@ priv fn open_tunnel(host: str, dir: str) -> std.sys.IoChild needs { std.sys.Fs, 
     fail Broken { why: "the tunnel to $host did not open" }
 }
 
-/// Reads the agent's last word from its log. Without one, the agent did not finish.
-/// Every message it is sent can add a result. The cost in each counts from the start.
-pub fn read_reply(log: str) -> Reply {
-    let r = Reply { ok: false, why: "the agent ended without a result", cost_usd: 0.0, turns: 0 }
-    for line in log.lines() {
-        if !line.contains("\"result\"") { continue }
-        let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
-        if text(v, "type") != "result" { continue }
-        let bad = if v.get_view("is_error") is .Some(b) { b.as_bool() ?? true } else { true }
-        r.ok = !bad && text(v, "subtype") == "success"
-        r.why = if text(v, "result").is_empty() { text(v, "subtype") } else { text(v, "result") }
-        if v.get_view("total_cost_usd") is .Some(n) { r.cost_usd = n.as_f64() ?? 0.0 }
-        r.turns += count(v, "num_turns") ?? 0
-    }
-    r
-}
-
-/// Whether the agent has answered and waits for more.
-pub fn resting(log: str) -> bool {
-    let done = false
-    for line in log.lines() {
-        if !line.contains("\"type\":\"result\"") && !line.contains("\"type\":\"assistant\"") { continue }
-        let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
-        match text(v, "type") { "result" => { done = true }, "assistant" => { done = false }, _ => {} }
-    }
-    done
-}
-
-/// The same for a log on disk. Its last character may be only half written.
-priv fn rested(log: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let .Ok(now) = try std.text.from_utf8(std.sys.Fs.read(log)?) else { return false }
-    resting(now)
-}
-
-@derive(std.Json) priv struct Part { priv r#type: str, priv text: str }
-@derive(std.Json) priv struct Said { priv role: str, priv content: Vec<Part> }
-@derive(std.Json) priv struct Input { priv r#type: str, priv message: Said }
-
-/// One message for the agent, as a line of its input.
-priv fn say(text: str) -> str {
-    let content: Vec<Part> = [Part { r#type: "text", text: text.clone() }]
-    "${std.json.encode(Input { r#type: "user", message: Said { role: "user", content } })}\n"
-}
-
 /// The messages a person has sent to the job in `home`, oldest first.
 pub fn inbox(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists("$home/inbox.json")? { return [] }
     let stored = std.sys.Fs.read_text("$home/inbox.json") catch { std.Malformed { .. } => return [], std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind } }
     std.json.decode<Vec<str>>(stored) catch { std.json.Bad { .. } => [] }
+}
+
+/// Reads what is new in the log. Its last line may be only half written.
+priv fn listen(mut t: Talk, log: str, from: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(log)?
+    let end = bytes.len()
+    while end > from && bytes[end - 1] != 10 { end -= 1 }
+    if end <= from { return from }
+    let news = std.text.from_utf8_slice(bytes[from..end]) ?? ""
+    for line in news.lines() { t.hear(line) }
+    end
 }
 
 /// Passes `task` and then each message from the inbox to the agent. When it has answered them all
@@ -148,17 +118,32 @@ priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str) -> Option
     let child = std.sys.spawn_io(cmd, opts)?
     let cut: Option<str> = .None
     let told = try {
-        child.write_all(say(task))?
-        let (sent, open) = (0u64, true)
+        child.write_all(greeting(a))?
+        let t = Talk { harness: a.harness }
+        let queue: Vec<str> = [task.clone()]
+        let (sent, taken, again, read, open) = (0u64, 0u64, 0u64, 0u64, true)
         loop {
-            if child.wait_within(250_000_000)? is .Some(_) { break }
+            // The end of the log is worth a look before the program's own end is.
+            let gone = child.wait_within(if sent == 0 { 20_000_000 } else { 250_000_000 })?
+            read = listen(mut t, log, read)?
+            if gone is .Some(_) { break }
             if std.sys.Fs.exists("$home/stop")? { cut = .Some("you stopped the agent"); break }
             if std.sys.Clock.now() - start > a.limit_ns { cut = .Some("the agent ran out of time"); break }
+            // Claude Code keeps to its budget itself.
+            if a.harness == .Pi && t.cost_usd > a.budget_usd { cut = .Some("the agent used up its budget"); break }
+            if !t.broken.is_empty() { cut = .Some(t.broken.clone()); break }
             if !open { continue }
             let messages = inbox(home)?
-            let idle = messages.len() == sent && rested(log)?
-            while sent < messages.len() { child.write_all(say(messages[sent]))?; sent += 1 }
-            if idle { child.close_stdin(); open = false }
+            while taken < messages.len() { queue.push(messages[taken].clone()); taken += 1 }
+            // A message that came just as the agent finished is refused, and starts something new.
+            while again < t.refused.len() { queue.push(queue[t.refused[again]].clone()); again += 1 }
+            if again > 1 { cut = .Some("${a.harness.title()} does not take messages: ${t.said}"); break }
+            if t.resting(sent) && sent == queue.len() { child.close_stdin(); open = false }
+            while sent < queue.len() {
+                let .Some(line) = t.pass(a, sent, queue[sent]) else { break }
+                child.write_all(line)?
+                sent += 1
+            }
         }
     }
     child.abort()
@@ -173,11 +158,12 @@ priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str) -> Option
 pub fn run_agent(tools: Tools, a: Agent, task: str, dir: str, home: str) -> Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Broken } {
     let name = a.host.split(":")[0].clone()
     std.sys.write_text("$dir/hosts", "127.0.0.1 localhost $name\n")?
+    if !a.login.is_empty() { std.sys.write_text("$dir/login", a.login)? }
     let tunnel = open_tunnel(a.host, dir)?
     let ended = try converse(agent_box(tools, a, dir), a, task, home)
     tunnel.abort()
     let cut = ended?
-    let r = read_reply(std.sys.Fs.read_text("$home/agent.jsonl")?)
+    let r = read_reply(a.harness, std.sys.Fs.read_text("$home/agent.jsonl")?)
     if cut is .Some(why) { r.ok = false; r.why = why.clone() }
     r
 }

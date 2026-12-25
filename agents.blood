@@ -1,0 +1,206 @@
+namespace foundry
+
+// The logins of the programs, and what each can do now.
+//
+// An agent gets only what lets it work for a while. What could renew a login stays outside, because
+// using it in the sandbox would end the login that the person has.
+
+/// How long a login must last beyond the job.
+priv const SPARE_MINUTES: u64 = 5
+
+/// Runs a program that ends by itself. Returns what it printed, or nothing if it failed.
+priv fn asked(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let c = std.sys.command(argv[0])
+    c.args = [argv[i].clone() for i in 1..argv.len()]
+    c.timeout_ns = 30_000_000_000
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return .None }
+    if out.status == (std.sys.Exit.Code { code: 0 }) { .Some(out.stdout.trim().clone()) } else { .None }
+}
+
+/// Starts a program that waits for questions, asks `question` and returns its answers up to the
+/// first that `enough` accepts.
+priv fn interview(argv: Vec<str>, env: Vec<str>, question: str, enough: |str| -> bool) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let dir = make_dir()?
+    defer drop_dir(dir)
+    let c = std.sys.command("/usr/bin/env")
+    // In an empty folder it finds no project to load.
+    c.args = ["-C", dir.clone()]
+    for e in env { c.args.push(e.clone()) }
+    for w in argv { c.args.push(w.clone()) }
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Pipe
+    opts.stdout = .File { path: "$dir/out" }
+    opts.stderr = .Null
+    opts.own_group = true
+    let child = std.sys.spawn_io(c, opts)?
+    let start = std.sys.Clock.now()
+    let lines: Vec<str> = []
+    let asked_it = try {
+        child.write_all(question)?
+        loop {
+            let gone = child.wait_within(100_000_000)?
+            let text = std.text.from_utf8_slice(std.sys.Fs.read("$dir/out")?) ?? ""
+            let end = text.rfind("\n") ?? 0
+            lines = [l.clone() for l in text[0..end].lines()]
+            let done = for l in lines { if enough(l) { break true } } else { false }
+            if done || gone is .Some(_) || std.sys.Clock.now() - start > 25_000_000_000 { break }
+        }
+    }
+    child.abort()
+    if asked_it is .Err(e) { if !(e.kind is .BrokenPipe) { fail e } }
+    lines
+}
+
+priv fn stored(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    .Some(std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None })
+}
+
+/// The login that the user stores once for Claude Code.
+priv fn claude_token() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
+    let .Some(root) = std.sys.config_dir() else { fail Broken { why: "there is no config folder" } }
+    let path = "$root/foundry/claude-token"
+    let there = std.sys.Fs.exists(path)?
+    let t = if there { std.sys.Fs.read_text(path)?.trim().clone() } else { "" }
+    if t.is_empty() { fail Broken { why: "Claude Code has no login here. Run `claude setup-token` and save the token in $path" } }
+    t
+}
+
+/// When a token ends, in seconds since 1970, or 0 if it doesn't say.
+pub fn token_end(token: str) -> u64 {
+    let parts = token.split(".")
+    if parts.len() != 3 { return 0 }
+    let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(parts[1]), .UrlNoPad, .Lenient) catch { std.Malformed { .. } => return 0 }
+    let v = std.json.Value.parse(std.text.from_utf8_slice(bytes) ?? "") catch { std.json.Bad { .. } => return 0 }
+    count(v, "exp") ?? 0
+}
+
+/// Codex's login file without what renews it.
+pub fn slim_codex(v: std.json.Value) -> Option<str> {
+    let .Some(tokens) = v.get_view("tokens") else { return .None }
+    if text(tokens, "access_token").is_empty() { return .None }
+    let own: Vec<(str, str)> = [("refresh_token", "\"\"")]
+    for key in ["id_token", "access_token", "account_id", "oauth_provenance", "login_owner_id"] {
+        if tokens.get_view(key) is .Some(t) { own.push((key.clone(), t.encode())) }
+    }
+    // The date keeps Codex from trying to renew it.
+    .Some(object([("auth_mode", "\"chatgpt\""), ("OPENAI_API_KEY", "null"), ("tokens", object(own)), ("last_refresh", "\"2099-01-01T00:00:00Z\"")]))
+}
+
+priv fn codex_login(home: str, minutes: u64) -> (str, str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let path = "${std.sys.Env.var("CODEX_HOME") ?? "$home/.codex"}/auth.json"
+    let missing = "Codex has no login. Run `codex login`"
+    let .Some(v) = stored(path) else { fail Broken { why: missing } }
+    let key = text(v, "OPENAI_API_KEY")
+    if slim_codex(v) is .None && !key.is_empty() {
+        return (key.clone(), object([("auth_mode", "\"apikey\""), ("OPENAI_API_KEY", quoted(key))]), "api.openai.com:443")
+    }
+    let until = now() + (minutes + SPARE_MINUTES) * 60
+    if token_end(deep(v, ["tokens", "access_token"])) < until {
+        // Codex renews its login itself, and tells the other Codex programs.
+        let _ = interview([Harness.Codex.program(), "app-server"], [], "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"foundry\",\"version\":\"0.1.0\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":true}}\n") { l => l.starts_with("{\"id\":2,") }?
+        v = stored(path) ?? fail Broken { why: missing }
+    }
+    let token = deep(v, ["tokens", "access_token"])
+    let .Some(login) = slim_codex(v) else { fail Broken { why: missing } }
+    if token_end(token) < until { fail Broken { why: "Codex's login ends before the job would. Run `codex login`" } }
+    (token, login, "chatgpt.com:443")
+}
+
+/// pi's login file with only `provider`, and without what renews it.
+pub fn slim_pi(v: std.json.Value, provider: str) -> Option<str> {
+    let .Some(entry) = v.get_view(provider) else { return .None }
+    let own: Vec<(str, str)> = [("refresh", "\"\"")]
+    for key in ["type", "access", "expires", "accountId", "projectId"] {
+        if entry.get_view(key) is .Some(t) { own.push((key.clone(), t.encode())) }
+    }
+    .Some(object([(provider.clone(), object(own))]))
+}
+
+priv fn pi_login(home: str, model: str, minutes: u64, state: str) -> (str, str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let provider = model.split("/")[0].clone()
+    if provider == model { fail Broken { why: "pi needs a model, such as openai/gpt-6.1-terra" } }
+    let (host, note) = ("", "")
+    for fresh in [false, true] {
+        for info in (if fresh { ask_agents(state)? } else { known_agents(state) }) {
+            if info.name != "pi" { continue }
+            note = info.note.clone()
+            for m in info.models { if m.id == model { host = m.host.clone() } }
+        }
+        if !host.is_empty() { break }
+    }
+    if host.is_empty() { fail Broken { why: "pi can't use a model \"$model\" now. $note" } }
+    let pi = Harness.Pi.program()
+    let .Some(entry) = stored("${std.sys.Env.var("PI_CODING_AGENT_DIR") ?? "$home/.pi/agent"}/auth.json") else { fail Broken { why: "pi has no login. Run `pi auth login $provider`" } }
+    if deep(entry, [provider.clone(), "type"]) == "oauth" {
+        let token = asked([pi, "auth", "print-bearer-token", "--provider", provider.clone(), "--min-expiry", "${minutes + SPARE_MINUTES}m"])
+        let v = stored("${std.sys.Env.var("PI_CODING_AGENT_DIR") ?? "$home/.pi/agent"}/auth.json")
+        if token is .Some(t) && v is .Some(v) && slim_pi(v, provider) is .Some(login) { return (t.clone(), login.clone(), host) }
+        fail Broken { why: "pi's login for $provider has ended, or ends before the job would. Run `pi auth login $provider`" }
+    }
+    let key = asked([pi, "auth", "print-api-key", "--provider", provider.clone()]) ?? ""
+    if key.is_empty() { fail Broken { why: "pi has no login for $provider. Run `pi auth login $provider`" } }
+    (key.clone(), object([(provider.clone(), object([("type", "\"api_key\""), ("key", quoted(key))]))]), host)
+}
+
+/// The agent that `pick` describes, with a login that lasts for `minutes`.
+pub fn hire(pick: Pick, budget_usd: f64, minutes: u64, tools: Tools, state: str) -> Agent needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+    let .Some(h) = harness_named(pick.name) else { fail Broken { why: "there is no agent \"${pick.name}\"" } }
+    if !std.sys.Fs.exists(h.program())? { fail Broken { why: "${h.title()} is not installed in ${h.program()}" } }
+    let (token, login, host) = match h {
+        .Claude => (claude_token()?, "", "api.anthropic.com:443"),
+        .Codex => codex_login(tools.home, minutes)?,
+        .Pi => pi_login(tools.home, pick.model, minutes, state)?,
+    }
+    Agent { harness: h, program: h.program(), token, login, host, model: pick.model.clone(), effort: pick.effort.clone(), fast: pick.fast, budget_usd, limit_ns: minutes * 60_000_000_000 }
+}
+
+/// What the programs said the last time they were asked.
+pub fn known_agents(state: str) -> Vec<AgentInfo> needs { std.sys.Fs } {
+    std.json.decode<Vec<AgentInfo>>(std.sys.Fs.read_text("$state/agents.json") ?? "") catch { std.json.Bad { .. } => [] }
+}
+
+/// Asks one program what it can do. This uses no model, so it costs nothing.
+priv fn ask_agent(h: Harness) -> AgentInfo needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let info = AgentInfo { name: h.name(), title: h.title(), money: h.counts_money() }
+    let there = std.sys.Fs.exists(h.program()) ?? false
+    if !there { info.trouble = "Not installed in ${h.program()}"; return info }
+    let (args, env): (Vec<str>, Vec<str>) = match h {
+        .Claude => {
+            let token = claude_token() catch { Broken { why } => { info.trouble = why; return info }, std.sys.IoError { path, kind } => { info.trouble = "$path: $kind"; return info }, std.Malformed { .. } => { info.trouble = "The login is not text"; return info } }
+            (["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""], ["CLAUDE_CODE_OAUTH_TOKEN=$token"])
+        }
+        .Codex => {
+            if stored("${std.sys.Env.var("CODEX_HOME") ?? "${std.sys.home_dir() ?? ""}/.codex"}/auth.json") is .None { info.trouble = "No login. Run `codex login`"; return info }
+            (["app-server"], [])
+        }
+        .Pi => (["--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-skills"], []),
+    }
+    let argv: Vec<str> = [h.program()]
+    for w in args { argv.push(w.clone()) }
+    let lines = interview(argv, env, h.model_question()) { l => read_models(h, l) is .Some(_) } catch { Broken { why } => { info.trouble = why; return info }, std.sys.IoError { path, kind } => { info.trouble = "$path: $kind"; return info } }
+    for l in lines { if read_models(h, l) is .Some(m) { info.models = m.clone() } }
+    if h == .Pi { drop_dead_logins(mut info) }
+    if info.models.is_empty() && info.trouble.is_empty() { info.trouble = "${h.title()} named no models it can use" }
+    info
+}
+
+/// pi lists the models of every login it has, also of those that have ended.
+priv fn drop_dead_logins(mut info: AgentInfo) needs { std.sys.Process } {
+    let providers: Vec<str> = []
+    for m in info.models { let p = m.id.split("/")[0].clone(); if !providers.contains(p) { providers.push(p) } }
+    let ended: Vec<str> = []
+    for p in providers { if asked([Harness.Pi.program(), "auth", "check", "--provider", p.clone()]) is .None { ended.push(p.clone()) } }
+    if ended.is_empty() { return }
+    info.models.retain { m => !ended.contains(m.id.split("/")[0]) }
+    info.note = "Its login has ended for ${std.text.join(ended, ", ")}. Run `pi auth login ${ended[0]}`"
+}
+
+/// Asks each program and keeps what they say for the desk.
+pub fn ask_agents(state: str) -> Vec<AgentInfo> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let out: Vec<AgentInfo> = []
+    for h in HARNESSES { out.push(ask_agent(h)) }
+    std.sys.Fs.make_dir_all(state)?
+    std.sys.Fs.write_atomic("$state/agents.json", std.json.encode(out))?
+    out
+}

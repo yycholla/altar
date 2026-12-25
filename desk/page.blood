@@ -45,8 +45,7 @@ priv fn wake(mut p: Page) {
 priv fn page_open(width: f32, height: f32, reduced: bool) -> Page {
     let art: Vec<Picture> = []
     let print = print_kit() { move pixels, w, h => art.push(Picture { pixels, w, h }); ui.ImageId { raw: art.len().to_u32() } }
-    let desk = Desk { state: "", program: "", print, page: true, list: true, cols: ENDLESS }
-    for text in ["","","2","30",""] { desk.settings.push(filled(text)) }
+    let desk = Desk { state: "", program: "", settings: blank_settings(""), print, page: true, list: true, cols: ENDLESS }
     Page { desk, art, surface: ui.web.Surface.open<Action>(width,height,reduced) }
 }
 

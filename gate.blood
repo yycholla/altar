@@ -1,14 +1,14 @@
 namespace foundry
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 1
+pub const RULES: u64 = 2
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
 pub struct Subject { pub commit: str, pub base: str, pub blood: str, pub rules: u64 }
 
 @derive(std.Json)
-pub struct Verdict { pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str> }
+pub struct Verdict { pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
 
 /// The gate could not run, which says nothing about the commit.
 @derive(Show)
@@ -31,7 +31,15 @@ priv fn blood_version(tools: Tools, source: str) -> str needs { std.sys.Process 
     r[0].out.trim().clone()
 }
 
-priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError } {
+/// What `commit` says in its `foundry.json`, if it has one.
+priv fn gate_file(repo: str, commit: str) -> Option<str> needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    if git(repo, ["ls-tree", "--name-only", commit.clone(), "--", GATE_FILE])?.is_empty() { return .None }
+    .Some(git(repo, ["show", "$commit:$GATE_FILE"])?)
+}
+
+priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    // Read from the base, so that a commit can't choose how it is judged.
+    let project = read_project(gate_file(repo, s.base)? ?? "{}")?
     let (head, base) = ("$dir/head", "$dir/base")
     export_commit(repo, s.base, base)?
     let files = paths(git(repo, ["ls-tree", "-r", "-z", "--name-only", s.commit.clone()])?)
@@ -48,8 +56,10 @@ priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs 
         boxed(tools, base, ["--json", "map", "--sig", "--all"]),
     ])?
     r.reverse()
+    let changed = paths(git(repo, ["diff", "--name-only", "--no-renames", "-z", s.base.clone(), s.commit.clone()])?)
+    let next_project = if changed.contains(GATE_FILE) { gate_file(repo, s.commit)? } else { Option<str>.None }
     Evidence {
-        changed: paths(git(repo, ["diff", "--name-only", "--no-renames", "-z", s.base.clone(), s.commit.clone()])?),
+        project, next_project, changed,
         files, manifests,
         check: r.pop() ?? lost(), lint: r.pop() ?? lost(), tests: r.pop() ?? lost(), map: r.pop() ?? lost(),
         base_tests: r.pop() ?? lost(), base_map: r.pop() ?? lost(),
@@ -91,8 +101,14 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools) -> Verdict need
     if git(repo, ["merge-base", s.base.clone(), s.commit.clone()])?.trim() != s.base {
         return Verdict { subject: s, outcome: "fail", fails: ["the commit does not contain the base; rebase it first"], asks: [] }
     }
-    let f = judge(gather(repo, tools, s, dir)?)
-    Verdict { subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks }
+    let e = gather(repo, tools, s, dir)?
+    let f = judge(e)
+    // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
+    if f.fails.is_empty() {
+        let runs = run_all(e.project.checks.filter { c => c.skip.is_empty() }.map { c => check_box(tools, "$dir/head", c) })?
+        judge_checks(e.project, runs, mut f)
+    }
+    Verdict { subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
 }
 
 priv fn record_path(state: str, s: Subject) -> str { "$state/${s.commit}-${s.base}.json" }

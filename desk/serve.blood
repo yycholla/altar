@@ -46,7 +46,7 @@ priv fn allowed(login: Option<str>, users: Vec<str>) -> bool {
     !who.is_empty() && users.contains(who)
 }
 
-priv layer Counter(state: str, program: str, users: Vec<str>, assets: Vec<Asset>): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv layer Counter(state: str, config: str, program: str, users: Vec<str>, assets: Vec<Asset>): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get,"/",0)?
         b.add(.Get,"/{name}",1)?
@@ -73,7 +73,7 @@ priv layer Counter(state: str, program: str, users: Vec<str>, assets: Vec<Asset>
         let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
         if req.route_id == 2 {
             let want = std.json.decode<Want>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not a question.\n")) }
-            let seen = look(state,program,want)
+            let seen = look(state,config,program,want)
             let now = seen.now
             // The time always changes, so it does not count as news.
             seen.now = 0
@@ -116,7 +116,9 @@ pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host } {
     let .Some(root) = std.sys.state_dir() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
     let home = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
     let assets = load_assets("$home/foundry-page") catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 } }
-    provide { Counter("$root/foundry","$home/foundry",post.users,assets) } {
+    provide { Counter("$root/foundry","${std.sys.config_dir() ?? ""}/foundry","$home/foundry",post.users,assets) } {
+        let trouble = carry_out("$root/foundry","$home/foundry",Order { verb: "agents" })
+        if !trouble.is_empty() { std.sys.Stdio.eprintln(trouble) }
         std.sys.Stdio.eprintln("the desk waits on 127.0.0.1:${post.port}")
         try { http.serve(post.port)? } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 }

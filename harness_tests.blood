@@ -1,0 +1,120 @@
+namespace foundry.harness_tests
+
+priv fn worker(h: foundry.Harness) -> foundry.Agent {
+    foundry.Agent { harness: h, program: "", token: "", host: "", model: "m", effort: "high", fast: true, budget_usd: 1.0, limit_ns: 1 }
+}
+
+priv fn heard(mut t: foundry.Talk, lines: Vec<str>) { for l in lines { t.hear(l) } }
+
+test "Claude Code rests only after its last answer, and its costs add up as it says" {
+    let t = foundry.Talk { harness: .Claude }
+    assert !t.resting(1)
+    heard(mut t, ["{\"type\":\"assistant\"}"])
+    assert !t.resting(1)
+    heard(mut t, ["{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"One\",\"num_turns\":2,\"total_cost_usd\":0.5}", "{\"type\":\"system\"}"])
+    assert t.resting(1) && t.ok
+    heard(mut t, ["{\"type\":\"assistant\"}"])
+    assert !t.resting(1)
+    heard(mut t, ["{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Two\",\"num_turns\":1,\"total_cost_usd\":0.75}"])
+    assert t.said == "Two" && t.turns == 3 && t.cost_usd == 0.75
+}
+
+test "Codex gets a message when it can take one, as a new turn or into the one at work" {
+    let a = worker(.Codex)
+    let t = foundry.Talk { harness: .Codex }
+    assert foundry.greeting(a).lines().len() == 3 && foundry.greeting(a).contains("\"ephemeral\":true")
+    assert t.pass(a, 0, "Go") is .None
+    heard(mut t, ["{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"thread\":{\"id\":\"T\"}}}"])
+    let first = t.pass(a, 0, "Say \"hi\"") ?? ""
+    assert first == "{\"id\":10,\"method\":\"turn/start\",\"params\":{\"threadId\":\"T\",\"input\":[{\"type\":\"text\",\"text\":\"Say \\\"hi\\\"\"}],\"effort\":\"high\",\"serviceTier\":\"priority\"}}\n"
+    // The second one waits until the first is taken.
+    assert t.pass(a, 1, "More") is .None
+    heard(mut t, ["{\"id\":10,\"result\":{\"turn\":{\"id\":\"U\",\"status\":\"inProgress\"}}}"])
+    let second = t.pass(a, 1, "More") ?? ""
+    assert second.contains("turn/steer") && second.contains("\"expectedTurnId\":\"U\"") && !t.resting(1)
+    // It ended before the message came, so the message is refused and has to go out again.
+    heard(mut t, ["{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"completed\",\"error\":null}}}"])
+    assert !t.resting(2)
+    heard(mut t, ["{\"id\":11,\"error\":{\"code\":-1,\"message\":\"no active turn\"}}"])
+    assert t.refused == [1u64] && t.resting(2) && (t.pass(a, 2, "More") ?? "").contains("turn/start")
+}
+
+test "Codex's log gives its last word, its tokens and its errors" {
+    let done = [
+        "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"text\":\"All done.\"}}}",
+        "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"tokenUsage\":{\"total\":{\"totalTokens\":2100}}}}",
+        "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"completed\",\"error\":null}}}",
+    ]
+    let r = foundry.read_reply(.Codex, std.text.join([l.clone() for l in done], "\n"))
+    assert r.ok && r.why == "All done." && r.tokens == 2100 && r.turns == 1
+    let limit = foundry.read_reply(.Codex, "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"status\":\"failed\",\"error\":{\"message\":\"You have hit your usage limit.\"}}}}")
+    assert !limit.ok && limit.why == "You have hit your usage limit."
+    let t = foundry.Talk { harness: .Codex }
+    heard(mut t, ["{\"id\":2,\"error\":{\"message\":\"no such model\"}}"])
+    assert t.broken.contains("no such model")
+}
+
+test "pi steers while it works, and its log gives the cost" {
+    let a = worker(.Pi)
+    let t = foundry.Talk { harness: .Pi }
+    assert t.pass(a, 0, "Go") == Option.Some("{\"id\":\"0\",\"type\":\"prompt\",\"message\":\"Go\"}\n")
+    heard(mut t, ["{\"id\":\"0\",\"type\":\"response\",\"command\":\"prompt\",\"success\":true,\"data\":{\"disposition\":\"started\"}}"])
+    assert (t.pass(a, 1, "More") ?? "").contains("\"streamingBehavior\":\"steer\"")
+    heard(mut t, [
+        "{\"id\":\"1\",\"type\":\"response\",\"command\":\"prompt\",\"success\":true,\"data\":{\"disposition\":\"queued\"}}",
+        "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"All done.\"}],\"usage\":{\"totalTokens\":1050,\"cost\":{\"total\":0.25}},\"stopReason\":\"stop\"}}",
+    ])
+    assert !t.resting(2) && t.cost_usd == 0.25 && t.tokens == 1050
+    heard(mut t, ["{\"type\":\"agent_settled\",\"aborted\":false}"])
+    assert t.resting(2) && t.ok && t.said == "All done."
+    heard(mut t, ["{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"stopReason\":\"error\",\"errorMessage\":\"401\"}}"])
+    assert !t.ok && t.said == "401"
+}
+
+test "every program starts without the user's connected tools" {
+    let codex = foundry.agent_args(worker(.Codex))
+    for name in ["apps", "plugins", "browser_use", "computer_use"] { assert codex.contains(name) }
+    assert codex.contains("web_search=\"disabled\"") && codex[codex.len() - 1] == "app-server"
+    let pi = foundry.agent_args(worker(.Pi))
+    for name in ["--no-extensions", "--no-mcp", "--no-approve", "m", "high"] { assert pi.contains(name) }
+    let claude = foundry.agent_args(worker(.Claude))
+    for name in ["--strict-mcp-config", "{\"fastMode\":true}", "--effort", "high"] { assert claude.contains(name) }
+}
+
+test "the programs name their models" {
+    let claude = foundry.read_models(.Claude, "{\"type\":\"control_response\",\"response\":{\"response\":{\"models\":[{\"value\":\"default\",\"displayName\":\"Default\",\"description\":\"Opus 9 · For all\",\"supportedEffortLevels\":[\"low\"],\"supportsFastMode\":true},{\"value\":\"haiku\",\"displayName\":\"Haiku\"}]}}}") ?? []
+    assert claude.len() == 2 && claude[0].id.is_empty() && claude[0].title == "Default, Opus 9" && claude[0].fast && claude[0].efforts == ["low"]
+    assert claude[1].id == "haiku" && !claude[1].fast && claude[1].efforts.is_empty()
+    let codex = foundry.read_models(.Codex, "{\"id\":2,\"result\":{\"data\":[{\"id\":\"g\",\"displayName\":\"G\",\"hidden\":false,\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"}],\"additionalSpeedTiers\":[\"fast\"]},{\"id\":\"h\",\"displayName\":\"H\",\"hidden\":true}]}}") ?? []
+    assert codex.len() == 2 && codex[0].id.is_empty() && codex[1].id == "g" && codex[1].fast && codex[1].efforts == ["high"]
+    let pi = foundry.read_models(.Pi, "{\"id\":\"models\",\"data\":{\"models\":[{\"id\":\"x\",\"provider\":\"p\",\"name\":\"X\",\"baseUrl\":\"https://api.p.com/v1\",\"reasoning\":true,\"thinkingLevelMap\":{\"minimal\":null,\"max\":\"max\"}},{\"id\":\"y\",\"provider\":\"q\",\"name\":\"Y\",\"baseUrl\":\"http://localhost:1\",\"reasoning\":false}]}}") ?? []
+    assert pi[0].id == "p/x" && pi[0].host == "api.p.com:443" && pi[0].efforts == ["low", "medium", "high", "max"]
+    assert pi[1].host.is_empty() && pi[1].efforts.is_empty()
+    assert foundry.read_models(.Pi, "{\"type\":\"agent_start\"}") is .None
+}
+
+test "a login goes into the sandbox without what renews it" {
+    let codex = foundry.slim_codex(std.json.Value.parse("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"AAA\",\"refresh_token\":\"RRR\",\"id_token\":\"III\",\"account_id\":\"x\"}}")?) ?? ""
+    assert codex.contains("AAA") && codex.contains("III") && !codex.contains("RRR")
+    let both = std.json.Value.parse("{\"p\":{\"type\":\"oauth\",\"access\":\"AAA\",\"refresh\":\"RRR\",\"expires\":5},\"other\":{\"type\":\"api_key\",\"key\":\"KKK\"}}")?
+    let pi = foundry.slim_pi(both, "p") ?? ""
+    assert pi.contains("AAA") && pi.contains("\"expires\":5") && !pi.contains("RRR") && !pi.contains("KKK")
+    assert foundry.slim_pi(both, "none") is .None
+    // {"exp":1798231486}
+    assert foundry.token_end("x.eyJleHAiOjE3OTgyMzE0ODZ9.y") == 1798231486 && foundry.token_end("opaque") == 0
+}
+
+test "settings take only what makes sense, and a new model drops what it can't do" {
+    let known: Vec<foundry.AgentInfo> = [foundry.AgentInfo { name: "codex", title: "Codex", models: [foundry.Model { id: "a", title: "A", efforts: ["low"] }, foundry.Model { id: "b", title: "B", efforts: ["ultra"], fast: true }] }]
+    let p = foundry.Prefs {}
+    for (key, value) in [("agent", "codex"), ("budget", "5"), ("codex.model", "b"), ("codex.effort", "ultra"), ("codex.speed", "fast")] { p.put(key, value, known)? }
+    let k = p.pick("codex")
+    assert p.agent == "codex" && p.budget == "5" && k.model == "b" && k.effort == "ultra" && k.fast && p.pick("pi").model.is_empty()
+    p.put("codex.model", "a", known)?
+    assert p.pick("codex").effort.is_empty() && !p.pick("codex").fast && p.picks.len() == 1
+    for (key, value) in [("agent", "gpt"), ("budget", "nan"), ("budget", "-1"), ("minutes", "0"), ("codex.colour", "x"), ("gpt.model", "x"), ("codex.speed", "warp")] {
+        let refused = try { p.put(key, value, known)?; false } catch { foundry.Broken { .. } => true }
+        assert refused
+    }
+    assert std.json.decode<foundry.Prefs>(std.json.encode(p))?.pick("codex").model == "a"
+}

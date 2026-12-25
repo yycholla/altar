@@ -18,11 +18,11 @@ priv struct After {
 /// Runs one job on a small repository, with `script` in place of Claude Code. The user's checkout
 /// has an edit that is not committed.
 priv fn job(script: str, limit_ns: u64) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
-    job_with(script, limit_ns, ":")?
+    job_with(.Claude, script, limit_ns, ":")?
 }
 
 /// The same, while the shell runs `meanwhile` in the job's folder as soon as there is one.
-priv fn job_with(script: str, limit_ns: u64, meanwhile: str) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
+priv fn job_with(h: foundry.Harness, script: str, limit_ns: u64, meanwhile: str) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
     let t = std.r#test.TempDir.with_prefix("foundry-job")?
     defer t.close_quiet()
     let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
@@ -35,7 +35,7 @@ priv fn job_with(script: str, limit_ns: u64, meanwhile: str) -> After needs { st
     let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
     std.sys.write_text("$repo/a.txt", "not committed\n")?
     let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
-    let agent = foundry.Agent { program, token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
+    let agent = foundry.Agent { harness: h, program, token: TOKEN, login: if h == .Claude { "" } else { "{\"key\":\"$TOKEN\"}" }, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
     let person = std.sys.command("/usr/bin/sh")
     person.args = ["-c", "until cd $state/jobs/*/ 2>/dev/null && test -e agent.jsonl; do sleep 0.05; done; $meanwhile"]
     let quiet = std.sys.SpawnOptions.piped()
@@ -98,24 +98,59 @@ test "an agent that never ends is stopped" {
 
 test "a message reaches the agent while it works" {
     provide { std.sys.Host } {
-        let r = job_with("read -r task; read -r more; echo \"$$more\" > a.txt; $DONE", MINUTE, "echo '[\"Use tabs\"]' > inbox.json")?
+        let r = job_with(.Claude, "read -r task; read -r more; echo \"$$more\" > a.txt; $DONE", MINUTE, "echo '[\"Use tabs\"]' > inbox.json")?
         assert r.job.status == "committed" && r.branch.contains("Use tabs")
+    }
+}
+
+/// Codex as far as foundry needs it: it reads a line, and answers it.
+priv const CODEX: str = r#"
+read -r a; read -r b; echo '{"id":1,"result":{}}'; read -r c; echo '{"id":2,"result":{"thread":{"id":"T"}}}'
+read -r task; echo '{"id":10,"result":{"turn":{"id":"U"}}}'
+read -r more; echo '{"id":11,"result":{"turnId":"U"}}'
+{ echo "$task"; echo "$more"; } > a.txt
+echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"All done."}}}'
+echo '{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"totalTokens":2100}}}}'
+echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+read -r end || echo closed >> a.txt
+"#
+
+test "Codex gets its task and a message, and ends when it has answered both" {
+    provide { std.sys.Host } {
+        let r = job_with(.Codex, CODEX, MINUTE, "echo '[\"Use tabs\"]' > inbox.json")?
+        assert r.job.status == "committed" && r.job.why == "All done." && r.job.tokens == 2100 && r.job.agent == "codex"
+        assert r.branch.contains("turn/start") && r.branch.contains("Change a.txt") && r.branch.contains("turn/steer") && r.branch.contains("Use tabs") && r.branch.contains("+closed")
+    }
+}
+
+test "pi is stopped when its budget is spent" {
+    provide { std.sys.Host } {
+        let script = r#"
+read -r task; echo '{"id":"0","type":"response","success":true,"data":{"disposition":"started"}}'; echo two > a.txt
+echo '{"type":"message_end","message":{"role":"assistant","content":[],"usage":{"totalTokens":9,"cost":{"total":1.5}},"stopReason":"toolUse"}}'
+sleep 300"#
+        let r = job_with(.Pi, script, MINUTE, ":")?
+        assert r.job.status == "failed" && r.job.why == "the agent used up its budget" && r.job.cost_usd == 1.5 && r.branches == "main\n"
+    }
+}
+
+test "a login that an agent reads from its file is not committed" {
+    provide { std.sys.Host } {
+        let script = r#"
+read -r task; echo '{"id":"0","type":"response","success":true,"data":{"disposition":"started"}}'; cp ~/.pi/agent/auth.json a.txt
+echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done"}],"stopReason":"stop"}}'
+echo '{"type":"agent_settled"}'"#
+        let r = job_with(.Pi, script, MINUTE, ":")?
+        assert r.job.status == "failed" && r.job.why.contains("login") && r.branches == "main\n"
     }
 }
 
 test "a stopped agent leaves no commit" {
     provide { std.sys.Host } {
-        let r = job_with("echo two > a.txt; sleep 300", MINUTE, "touch stop")?
+        let r = job_with(.Claude, "echo two > a.txt; sleep 300", MINUTE, "touch stop")?
         assert r.job.status == "stopped" && r.job.why == "you stopped the agent"
         assert r.branches == "main\n"
     }
-}
-
-test "an agent rests only after its last answer" {
-    let said = "{\"type\":\"assistant\"}\n"
-    let result = "{\"type\":\"result\"}\n"
-    assert !foundry.resting("") && !foundry.resting(said) && foundry.resting("$said$result")
-    assert foundry.resting("$said$result{\"type\":\"system\"}\n") && !foundry.resting("$said$result$said")
 }
 
 test "a job merges only as judged, onto the base it was judged on" {

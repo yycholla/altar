@@ -126,3 +126,25 @@ test "a verdict stops counting when the base or the commit moves" {
         assert foundry.recall(repo, "work", "main~1", tools, state)? is .None
     }
 }
+
+test "a project's checks come from the base, and see only the commit" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        defer t.close_quiet()
+        let repo = t.path()
+        project(repo)?
+        // Without the file nothing more is checked, and a commit that adds it has to be approved.
+        commit(repo, "foundry.json", "{\"guard\":[\"tools\"],\"checks\":[{\"name\":\"writes\",\"run\":\"echo x > new; test ! -e other; blood build tiny.lib -o x || true\"},{\"name\":\"limit\",\"run\":\"touch other; if grep -q triple lib.blood; then echo too many; exit 4; fi\"},{\"name\":\"walls\",\"run\":\"test ! -e $repo; test ! -e /etc/passwd; test -r ~/note\",\"reads\":[\"~/.blood/bin\"]}]}")?
+        let first = gate(repo)?
+        assert first.asks == ["foundry.json changed"] && first.passed.is_empty()
+        let _ = foundry.git(repo, ["checkout", "-q", "main"])?
+        let _ = foundry.git(repo, ["merge", "-q", "--ff-only", "work"])?
+        let _ = foundry.git(repo, ["checkout", "-q", "work"])?
+        // The commit drops the rule that it breaks.
+        commit(repo, "lib.blood", "$CODE\npub fn triple(x: u64) -> u64 { x * 3 }\n")?
+        commit(repo, "foundry.json", "{}")?
+        let v = gate(repo)?
+        assert v.asks == ["foundry.json changed"] && v.passed == ["writes"]
+        assert v.fails.len() == 2 && v.fails[0] == "limit failed with 4: too many" && v.fails[1].starts_with("walls failed with 1")
+    }
+}

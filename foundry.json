@@ -1,0 +1,8 @@
+{
+  "checks": [
+    { "name": "window tests", "run": "desk/build test", "reads": ["~/.local/wgpu-native"] },
+    { "name": "window lint", "run": "desk/build lint", "reads": ["~/.local/wgpu-native"] },
+    { "name": "window build", "run": "desk/build", "reads": ["~/.local/wgpu-native"] }
+  ],
+  "guard": ["desk/build", "desk/wgpu-cc"]
+}

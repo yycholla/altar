@@ -1,0 +1,111 @@
+namespace foundry
+
+// What a person wants unless they say otherwise. `run` and the desk start from it.
+
+/// How one of the programs should work. Nothing stands for its own choice.
+@derive(std.Json)
+pub struct Pick { pub name: str, pub model: str = "", pub effort: str = "", pub fast: bool = false }
+
+@derive(std.Json)
+pub struct Prefs {
+    pub agent: str = "claude",
+    pub budget: str = "2", pub minutes: str = "30",
+    pub picks: Vec<Pick> = [],
+    /// Folders of projects, in the order they were added.
+    pub projects: Vec<str> = [],
+}
+
+pub fn Prefs.pick(p: Prefs, name: str) -> Pick {
+    for k in p.picks { if k.name == name { return k.clone() } }
+    Pick { name: name.clone() }
+}
+
+pub fn budget_of(text: str) -> f64 fails { Broken } {
+    let n = std.num.parse_f64(text) ?? 0.0
+    // The comparison also refuses what is not a number at all.
+    if !(n > 0.0 && n <= 1000.0) { fail Broken { why: "a budget is a number of dollars up to 1000, not \"$text\"" } }
+    n
+}
+
+pub fn minutes_of(text: str) -> u64 fails { Broken } {
+    let n = std.num.parse_u64(text) ?? 0
+    if n == 0 || n > 1440 { fail Broken { why: "the time is 1 to 1440 minutes, not \"$text\"" } }
+    n
+}
+
+/// Changes one setting: `agent`, `budget`, `minutes`, or `model`, `effort` or `speed` of a program,
+/// such as `codex.model`. `known` says what the programs can do, as far as anyone has asked.
+pub fn Prefs.put(mut p: Prefs, key: str, value: str, known: Vec<AgentInfo>) fails { Broken } {
+    match key {
+        "agent" => { if harness_named(value) is .None { fail Broken { why: "there is no agent \"$value\"" } }; p.agent = value.clone(); return }
+        "budget" => { let _ = budget_of(value)?; p.budget = value.clone(); return }
+        "minutes" => { let _ = minutes_of(value)?; p.minutes = value.clone(); return }
+        _ => {}
+    }
+    let parts = key.split(".")
+    if parts.len() != 2 || harness_named(parts[0]) is .None { fail Broken { why: "there is no setting \"$key\"" } }
+    let k = p.pick(parts[0])
+    let own = value == "default"
+    match parts[1] {
+        "model" => {
+            k.model = if own { "" } else { value.clone() }
+            // Another model may not think as hard, or as fast.
+            for info in known {
+                if info.name != k.name { continue }
+                for m in info.models {
+                    if m.id != k.model { continue }
+                    if !m.efforts.contains(k.effort) { k.effort = "" }
+                    if !m.fast { k.fast = false }
+                }
+            }
+        }
+        "effort" => { k.effort = if own { "" } else { value.clone() } }
+        "speed" => { k.fast = fast_of(value)? }
+        _ => fail Broken { why: "there is no setting \"$key\"" },
+    }
+    p.picks.retain { x => x.name != k.name }
+    p.picks.push(k)
+}
+
+pub fn fast_of(text: str) -> bool fails { Broken } {
+    match text { "fast" => true, "normal" | "default" => false, _ => fail Broken { why: "the speed is normal or fast, not \"$text\"" } }
+}
+
+priv fn prefs_path() -> str needs { std.sys.Env } fails { Broken } {
+    let .Some(root) = std.sys.config_dir() else { fail Broken { why: "there is no config folder" } }
+    "$root/foundry/settings.json"
+}
+
+/// A file with a mistake is an error, because it would otherwise be written over.
+pub fn load_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
+    let path = prefs_path()?
+    if !std.sys.Fs.exists(path)? { return Prefs {} }
+    let stored = std.sys.Fs.read_text(path)?
+    std.json.decode<Prefs>(stored) catch { std.json.Bad { expected, .. } => fail Broken { why: "$path: expected $expected" } }
+}
+
+pub enum Change { Put { key: str, value: str, known: Vec<AgentInfo> }, Add { dir: str }, Forget { dir: str } }
+
+/// Changes the stored settings, one change at a time.
+pub fn change_prefs(change: Change) needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
+    let path = prefs_path()?
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.with_lock("$path.lock", .Exclusive) {
+        let p = load_prefs()?
+        match change {
+            .Put { key, value, known } => p.put(key, value, known)?,
+            .Add { dir } => if !p.projects.contains(dir) { p.projects.push(dir.clone()) },
+            .Forget { dir } => { p.projects = p.projects.filter { x => x != dir } },
+        }
+        std.sys.Fs.write_atomic(path, std.json.encode(p))?
+    }?
+}
+
+/// The top folder of the Blood project at `dir`.
+pub fn project_root(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { fail Broken { why: "there is no folder $dir" } }
+    let top = git(dir, ["rev-parse", "--show-toplevel"]) catch { GitError { .. } => fail Broken { why: "$dir is not in a Git repository" }, _ => ? }
+    let at = top.trim().clone()
+    if !std.sys.Fs.exists("$at/package.blood")? && !std.sys.Fs.exists("$at/workspace.blood")? { fail Broken { why: "$at has no package.blood or workspace.blood" } }
+    at
+}

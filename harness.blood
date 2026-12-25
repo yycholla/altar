@@ -1,0 +1,331 @@
+namespace foundry
+
+// What differs between the programs that can do the work. Nothing here does I/O.
+
+@derive(Copy, Eq)
+pub enum Harness { Claude, Codex, Pi }
+
+pub const HARNESSES: [Harness; 3] = [.Claude, .Codex, .Pi]
+
+/// What a person types and what files say.
+pub fn Harness.name(h: Harness) -> str { match h { .Claude => "claude", .Codex => "codex", .Pi => "pi" } }
+pub fn Harness.title(h: Harness) -> str { match h { .Claude => "Claude Code", .Codex => "Codex", .Pi => "pi" } }
+pub fn Harness.program(h: Harness) -> str { "/usr/bin/${h.name()}" }
+/// The author of its commits.
+pub fn Harness.email(h: Harness) -> str { match h { .Claude => "noreply@anthropic.com", .Codex => "noreply@openai.com", .Pi => "pi@localhost" } }
+/// Whether it says what its work costs. Without that there is no budget to keep to.
+pub fn Harness.counts_money(h: Harness) -> bool { h != .Codex }
+
+pub fn harness_named(name: str) -> Option<Harness> {
+    for h in HARNESSES { if h.name() == name { return .Some(h) } }
+    .None
+}
+
+/// A model as its program describes it.
+@derive(std.Json)
+pub struct Model {
+    /// What the program calls it. Nothing stands for the program's own choice.
+    pub id: str, pub title: str,
+    pub efforts: Vec<str> = [],
+    pub fast: bool = false,
+    /// The host it is reached at, if that depends on the model.
+    pub host: str = "",
+}
+
+/// What is known about one of the programs.
+@derive(std.Json)
+pub struct AgentInfo {
+    pub name: str, pub title: str,
+    /// Why it can't work now, or nothing.
+    pub trouble: str = "",
+    /// What else a person should know, such as a login that has ended.
+    pub note: str = "",
+    pub money: bool = true,
+    pub models: Vec<Model> = [],
+}
+
+/// The tools of Codex that reach beyond the sandbox, such as the user's connected accounts, or that
+/// start agents of their own.
+priv const CODEX_OFF: [str; 7] = ["apps", "plugins", "browser_use", "computer_use", "image_generation", "multi_agent", "goals"]
+
+/// Where the sandbox shows the login, for a program that reads it from a file.
+pub fn Harness.login_place(h: Harness) -> str {
+    match h { .Claude => "", .Codex => "/home/agent/.codex/auth.json", .Pi => "/home/agent/.pi/agent/auth.json" }
+}
+/// Where it looks for the Blood skill.
+pub fn Harness.skill_place(h: Harness) -> str {
+    match h { .Claude => "/home/agent/.claude/skills/blood", .Codex => "/home/agent/.codex/skills/blood", .Pi => "/home/agent/.pi/agent/skills/blood" }
+}
+
+/// The arguments that start the program, ready to be told what to do on its input.
+pub fn agent_args(a: Agent) -> Vec<str> {
+    let args: Vec<str> = []
+    match a.harness {
+        .Claude => {
+            args = [
+                "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages",
+                "--no-session-persistence", "--strict-mcp-config",
+                "--tools", "Bash,Edit,Read,Write,Skill", "--allowedTools", "Bash,Edit,Read,Write,Skill",
+                "--max-budget-usd", "${a.budget_usd}",
+            ]
+            for (name, value) in [("--model", a.model.clone()), ("--effort", a.effort.clone()), ("--settings", if a.fast { "{\"fastMode\":true}" } else { "" })] {
+                if !value.is_empty() { args.push(name.clone()); args.push(value.clone()) }
+            }
+        }
+        // The model and the effort are part of what it is told.
+        .Codex => {
+            args = ["-c", "web_search=\"disabled\""]
+            for name in CODEX_OFF { args.push("--disable"); args.push(name.clone()) }
+            args.push("app-server")
+        }
+        .Pi => {
+            args = ["--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-approve", "--offline", "--tools", "read,bash,edit,write"]
+            for (name, value) in [("--model", a.model.clone()), ("--thinking", a.effort.clone())] {
+                if !value.is_empty() { args.push(name.clone()); args.push(value.clone()) }
+            }
+        }
+    }
+    args
+}
+
+/// A JSON object of fields whose values are JSON already.
+priv fn object(fields: Vec<(str, str)>) -> str {
+    "{${std.text.join(["${quoted(k)}:$v" for (k, v) in fields], ",")}}"
+}
+priv fn quoted(text: str) -> str { std.json.encode(text.clone()) }
+priv fn text_part(text: str) -> str { "[${object([("type", "\"text\""), ("text", quoted(text))])}]" }
+
+/// Messages to Codex have the numbers from here on. The first ones belong to the greeting.
+priv const FIRST: u64 = 10
+
+/// Where a conversation stands, as far as its log has been read.
+pub struct Talk {
+    pub harness: Harness,
+    /// Codex's names for the conversation and for what it does now.
+    pub thread: str = "", pub turn: str = "",
+    /// Whether it works on something, and whether it has finished something since it last began.
+    pub working: bool = false, pub ended: bool = false,
+    /// How many messages it has answered for, and which of them it did not take.
+    pub heard: u64 = 0, pub refused: Vec<u64> = [],
+    /// Why it can't go on at all.
+    pub broken: str = "",
+    pub ok: bool = false, pub said: str = "",
+    pub cost_usd: f64 = 0.0, pub turns: u64 = 0, pub tokens: u64 = 0,
+}
+
+/// What the program has to be sent before the first message.
+pub fn greeting(a: Agent) -> str {
+    if a.harness != .Codex { return "" }
+    let hello = object([
+        ("clientInfo", "{\"name\":\"foundry\",\"version\":\"0.1.0\"}"),
+        // The whole text follows each of these anyway.
+        ("capabilities", "{\"optOutNotificationMethods\":[\"item/agentMessage/delta\",\"item/commandExecution/outputDelta\",\"item/fileChange/outputDelta\",\"item/reasoning/textDelta\",\"item/reasoning/summaryTextDelta\"]}"),
+    ])
+    // foundry's own sandbox stands around all of it.
+    let start: Vec<(str, str)> = [("cwd", "\"/work\""), ("approvalPolicy", "\"never\""), ("sandbox", "\"danger-full-access\""), ("ephemeral", "true")]
+    if !a.model.is_empty() { start.push(("model", quoted(a.model))) }
+    if a.fast { start.push(("serviceTier", "\"priority\"")) }
+    "${object([("id", "1"), ("method", "\"initialize\""), ("params", hello)])}\n{\"method\":\"initialized\"}\n${object([("id", "2"), ("method", "\"thread/start\""), ("params", object(start))])}\n"
+}
+
+/// The line that passes message `k` to the agent, or nothing if it can't take one yet.
+pub fn Talk.pass(t: Talk, a: Agent, k: u64, text: str) -> Option<str> {
+    if t.harness == .Claude { return .Some("${object([("type", "\"user\""), ("message", object([("role", "\"user\""), ("content", text_part(text))]))])}\n") }
+    // What it makes of the last message decides how to send the next one.
+    if t.heard < k { return .None }
+    if t.harness == .Pi {
+        let fields: Vec<(str, str)> = [("id", "\"$k\""), ("type", "\"prompt\""), ("message", quoted(text))]
+        if t.working { fields.push(("streamingBehavior", "\"steer\"")) }
+        return .Some("${object(fields)}\n")
+    }
+    if t.thread.is_empty() || t.working && t.turn.is_empty() { return .None }
+    let params: Vec<(str, str)> = [("threadId", quoted(t.thread)), ("input", text_part(text))]
+    if t.working { params.push(("expectedTurnId", quoted(t.turn))) } else {
+        if !a.effort.is_empty() { params.push(("effort", quoted(a.effort))) }
+        if a.fast { params.push(("serviceTier", "\"priority\"")) }
+    }
+    .Some("${object([("id", "${FIRST + k}"), ("method", if t.working { "\"turn/steer\"" } else { "\"turn/start\"" }), ("params", object(params))])}\n")
+}
+
+/// Whether the agent has answered all `sent` messages and waits for more.
+pub fn Talk.resting(t: Talk, sent: u64) -> bool { t.ended && !t.working && (t.harness == .Claude || t.heard >= sent) }
+
+/// Takes in one line of the log.
+pub fn Talk.hear(mut t: Talk, line: str) {
+    // Most of pi's lines repeat a word at a time what a later one says at once.
+    if line.starts_with("{\"type\":\"message_update\"") { return }
+    let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return }
+    match t.harness { .Claude => hear_claude(mut t, v), .Codex => hear_codex(mut t, v), .Pi => hear_pi(mut t, v) }
+}
+
+/// Every message that Claude Code is sent can add a result. The cost in each counts from the start.
+priv fn hear_claude(mut t: Talk, v: std.json.Value) {
+    if text(v, "type") == "assistant" { t.ended = false; return }
+    if text(v, "type") != "result" { return }
+    t.ended = true
+    let bad = if v.get_view("is_error") is .Some(b) { b.as_bool() ?? true } else { true }
+    t.ok = !bad && text(v, "subtype") == "success"
+    t.said = if text(v, "result").is_empty() { text(v, "subtype") } else { text(v, "result") }
+    t.cost_usd = number(v, "total_cost_usd")
+    t.turns += count(v, "num_turns") ?? 0
+}
+
+priv fn number(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 } }
+
+/// The text at the end of `path`, or nothing.
+priv fn deep(v: std.json.Value, path: Vec<str>) -> str {
+    let key = path[0].clone()
+    if path.len() == 1 { return text(v, key) }
+    let .Some(inner) = v.get_view(key) else { return "" }
+    deep(inner, [path[i].clone() for i in 1..path.len()])
+}
+
+priv fn hear_codex(mut t: Talk, v: std.json.Value) {
+    if count(v, "id") is .Some(id) {
+        let complaint = deep(v, ["error", "message"])
+        let failed = v.get_view("error") is .Some(_)
+        if id < FIRST {
+            if failed { t.broken = "Codex did not start: $complaint" }
+            if id == 2 { t.thread = deep(v, ["result", "thread", "id"]) }
+            return
+        }
+        t.heard += 1
+        if failed { t.refused.push(id - FIRST); t.said = complaint; return }
+        // Only the answer to a message that began something names a whole turn.
+        let turn = deep(v, ["result", "turn", "id"])
+        if !turn.is_empty() { t.turn = turn; t.working = true; t.ended = false }
+        return
+    }
+    let .Some(p) = v.get_view("params") else { return }
+    match text(v, "method") {
+        "turn/completed" => {
+            t.working = false
+            t.ended = true
+            t.ok = deep(p, ["turn", "status"]) == "completed"
+            let complaint = deep(p, ["turn", "error", "message"])
+            if !complaint.is_empty() { t.said = complaint } else if !t.ok { t.said = "Codex ended with \"${deep(p, ["turn", "status"])}\"" }
+        }
+        "item/completed" => if deep(p, ["item", "type"]) == "agentMessage" { t.said = deep(p, ["item", "text"]) }
+        "thread/tokenUsage/updated" => {
+            t.turns += 1
+            if p.get_view("tokenUsage") is .Some(use_) && use_.get_view("total") is .Some(all) { t.tokens = count(all, "totalTokens") ?? t.tokens }
+        }
+        _ => {}
+    }
+}
+
+priv fn hear_pi(mut t: Talk, v: std.json.Value) {
+    match text(v, "type") {
+        "response" => {
+            let ok = if v.get_view("success") is .Some(b) { b.as_bool() ?? false } else { false }
+            let id = std.num.parse_u64(text(v, "id")) ?? { if !ok { t.broken = "pi did not start: ${text(v, "error")}" }; return }
+            t.heard += 1
+            if !ok { t.refused.push(id); t.said = text(v, "error") }
+            else if deep(v, ["data", "disposition"]) == "started" { t.working = true; t.ended = false }
+        }
+        "agent_settled" => { t.working = false; t.ended = true }
+        "message_end" => {
+            let .Some(m) = v.get_view("message") else { return }
+            if text(m, "role") != "assistant" { return }
+            t.turns += 1
+            if m.get_view("usage") is .Some(use_) {
+                t.tokens += count(use_, "totalTokens") ?? 0
+                if use_.get_view("cost") is .Some(cost) { t.cost_usd += number(cost, "total") }
+            }
+            let said = parts_text(m)
+            if !said.is_empty() { t.said = said }
+            t.ok = text(m, "stopReason") == "stop"
+            let complaint = text(m, "errorMessage")
+            if !complaint.is_empty() { t.said = complaint }
+        }
+        _ => {}
+    }
+}
+
+/// The text in a message's content.
+priv fn parts_text(m: std.json.Value) -> str {
+    let .Some(.List { items }) = m.get_view("content") else { return "" }
+    let out: Vec<str> = []
+    for i in 0..items.len() { if text(items[i], "type") == "text" { out.push(text(items[i], "text")) } }
+    std.text.join(out, "\n\n")
+}
+
+/// What the agent said when it ended, from its whole log.
+pub fn read_reply(h: Harness, log: str) -> Reply {
+    let t = Talk { harness: h }
+    for line in log.lines() { t.hear(line) }
+    if !t.ended { return Reply { ok: false, why: if t.broken.is_empty() { "the agent ended without a result" } else { t.broken.clone() }, cost_usd: t.cost_usd, turns: t.turns, tokens: t.tokens } }
+    Reply { ok: t.ok, why: t.said.clone(), cost_usd: t.cost_usd, turns: t.turns, tokens: t.tokens }
+}
+
+// ---- What each program says about its models
+
+priv fn flag(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(b) { b.as_bool() ?? false } else { false } }
+
+priv fn strings(v: std.json.Value, key: str) -> Vec<str> {
+    let .Some(.List { items }) = v.get_view(key) else { return [] }
+    [items[i].as_str() ?? "" for i in 0..items.len()]
+}
+
+/// The line that asks for the models, after `greeting` or something like it.
+pub fn Harness.model_question(h: Harness) -> str {
+    match h {
+        .Claude => "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n"
+        .Codex => "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"foundry\",\"version\":\"0.1.0\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"model/list\",\"params\":{}}\n"
+        .Pi => "{\"id\":\"models\",\"type\":\"get_available_models\"}\n"
+    }
+}
+
+/// The models in one line of the answer, or nothing if it is about something else.
+pub fn read_models(h: Harness, line: str) -> Option<Vec<Model>> {
+    let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return .None }
+    let path: Vec<str> = match h { .Claude => ["response", "response", "models"], .Codex => ["result", "data"], .Pi => ["data", "models"] }
+    if h == .Codex && count(v, "id") != Option<u64>.Some(2) { return .None }
+    let items = std.json.Value.parse(list_at(v, path)) catch { std.json.Bad { .. } => return .None }
+    let out: Vec<Model> = []
+    let .List { items } = items else { return .None }
+    for i in 0..items.len() {
+        let m = items[i]
+        match h {
+            .Claude => {
+                let own = text(m, "value") == "default"
+                let title = if own { "Default, ${text(m, "description").split(" · ")[0]}" } else { text(m, "displayName") }
+                out.push(Model { id: if own { "" } else { text(m, "value") }, title, efforts: strings(m, "supportedEffortLevels"), fast: flag(m, "supportsFastMode") })
+            }
+            .Codex => {
+                if flag(m, "hidden") { continue }
+                let efforts: Vec<str> = []
+                if m.get_view("supportedReasoningEfforts") is .Some(.List { items }) { for k in 0..items.len() { efforts.push(text(items[k], "reasoningEffort")) } }
+                let fast = strings(m, "additionalSpeedTiers").contains("fast")
+                if flag(m, "isDefault") { out.push(Model { id: "", title: "Default, ${text(m, "displayName")}", efforts: efforts.clone(), fast }) }
+                out.push(Model { id: text(m, "id"), title: text(m, "displayName"), efforts, fast })
+            }
+            .Pi => out.push(Model { id: "${text(m, "provider")}/${text(m, "id")}", title: text(m, "name"), efforts: pi_efforts(m), host: host_of(text(m, "baseUrl")) })
+        }
+    }
+    .Some(out)
+}
+
+priv fn list_at(v: std.json.Value, path: Vec<str>) -> str {
+    let .Some(inner) = v.get_view(path[0]) else { return "" }
+    if path.len() == 1 { inner.encode() } else { list_at(inner, [path[i].clone() for i in 1..path.len()]) }
+}
+
+/// pi names the levels that differ from the usual ones. The two highest exist only where it names them.
+priv fn pi_efforts(m: std.json.Value) -> Vec<str> {
+    if !flag(m, "reasoning") { return [] }
+    let out: Vec<str> = []
+    for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+        let named: Option<bool> = .None
+        if m.get_view("thinkingLevelMap") is .Some(map) && map.get_view(level) is .Some(l) { named = .Some(!l.is_null()) }
+        if named ?? (level != "xhigh" && level != "max") { out.push(level.clone()) }
+    }
+    out
+}
+
+/// The host and port of an https address, or nothing for any other.
+priv fn host_of(url: str) -> str {
+    let rest = std.text.strip_prefix(url, "https://") ?? return ""
+    let name = rest.split("/")[0].clone()
+    if name.is_empty() || name.contains(":") { name } else { "$name:443" }
+}

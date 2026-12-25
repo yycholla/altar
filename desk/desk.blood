@@ -3,7 +3,8 @@ namespace desk
 priv enum Action {
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
-    Setting(u64,ui.FieldChange), Project(str),
+    Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
+    Setup, Adding(ui.FieldChange), Add(str), Forget(str),
     Stop, Merge, Confirm(bool), Again, List,
 }
 
@@ -52,8 +53,7 @@ priv fn print_kit(put: |move Vec<u8>, u64, u64| -> ui.ImageId) -> PrintKit {
 }
 
 /// The fields below a new task.
-priv const SETTINGS: [str; 5] = ["Project folder", "Branch", "Dollars", "Minutes", "Model"]
-priv const BLANKS: [str; 5] = ["", "checked out", "", "", "default"]
+priv const SETTINGS: [str; 8] = ["Project", "Branch", "Dollars", "Minutes", "Model", "Agent", "Effort", "Speed"]
 
 priv struct Row { priv job: Job, priv stage: Stage }
 
@@ -64,8 +64,9 @@ priv struct Part { priv id: str, priv read: u64 = 0, priv events: Vec<Event> = [
 priv struct Kept { priv id: str, priv text: str }
 
 priv struct Desk {
-    /// The state folder of `foundry`, and the program itself.
+    /// The state and settings folders of `foundry`, and the program itself.
     priv state: str
+    priv config: str = ""
     priv program: str
     priv print: PrintKit = PrintKit {}
     /// Newest first.
@@ -91,6 +92,20 @@ priv struct Desk {
     /// Letters that fit on a line of the message.
     priv cols: u64 = 88
     priv settings: Vec<ui.TextField> = []
+    /// The setting whose list is open, or `NONE`, where its field stands and what the disk offers.
+    priv menu: u64 = NONE
+    priv spot: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    priv offers: Vec<Choice> = []
+    /// What is typed under the open list.
+    priv other: ui.TextField = ui.TextField {}
+    /// Whether the settings are open, and the folder typed there.
+    priv setup: bool = false
+    priv adding: ui.TextField = ui.TextField {}
+    /// The person's settings and what the programs can do, each with the mark of its text.
+    priv prefs: Prefs = Prefs {}
+    priv prefs_mark: str = ""
+    priv known: Vec<AgentInfo> = []
+    priv known_mark: str = ""
     /// Messages sent from here that the agent has not repeated yet.
     priv sent: Vec<str> = []
     priv confirm: bool = false
@@ -176,9 +191,14 @@ priv fn open_job(mut s: Desk, id: str) {
     s.starting = false
     s.note = ""
     s.list = false
+    s.menu = NONE
+    s.setup = false
     s.jump = true
     s.grown += 1
 }
+
+/// What the program should be told about a setting that is left to it.
+priv fn or_default(value: str) -> str { if value.is_empty() { "default" } else { value.clone() } }
 
 priv fn setting(s: Desk, i: u64) -> str { s.settings[i].value.trim().clone() }
 
@@ -191,15 +211,17 @@ priv fn submit(mut s: Desk) -> Option<Order> {
     if stage == .Judging { s.note = "The gate is judging this commit. Send your message when it is done."; return .None }
     if stage == .Working { return .Some(Order { verb: "tell", job: s.open.clone(), text }) }
     .Some(Order {
-        verb: "run", job: s.open.clone(), text, repo: setting(s,0), base: setting(s,1)
-        budget: setting(s,2), minutes: setting(s,3), model: setting(s,4)
+        verb: "run", job: s.open.clone(), text, repo: setting(s,PROJECT), base: setting(s,BRANCH)
+        budget: setting(s,DOLLARS), minutes: setting(s,MINUTES), agent: setting(s,AGENT), model: or_default(setting(s,MODEL))
+        effort: or_default(setting(s,EFFORT)), speed: if setting(s,SPEED) == "fast" { "fast" } else { "normal" }
     })
 }
 
 /// Shows what came of an order. `note` is the complaint, or nothing when it was carried out.
 priv fn settle(mut s: Desk, o: Order, note: str) {
     s.waiting = false
-    if o.text.is_empty() || !note.is_empty() { s.note = note.clone(); return }
+    if o.verb == "add" && note.is_empty() { s.adding.set("") }
+    if o.verb != "run" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
     // The person may have opened another chat or typed on in the meantime.
     s.kept = s.kept.filter { k => k.id != o.job || k.text.trim() != o.text }
     if s.open != o.job { return }
@@ -212,7 +234,7 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     s.grown += 1
 }
 
-priv fn main_id() -> ui.Id { ui.key("desk").child("main") }
+priv fn main_id() -> ui.Id { ui.key("all").child("desk").child("main") }
 priv fn line_id(i: u64) -> ui.Id { main_id().child("composer").child("box").child("lines").child("line$i") }
 priv fn chat_id(id: str) -> ui.Id { main_id().child("chat$id") }
 
@@ -226,6 +248,9 @@ priv fn rewrite(mut s: Desk, text: str, caret: u64, mut cmds: ui.Cmds<Action>) {
 
 /// Puts the caret in line `i` of the message. The page's own field keeps its caret itself.
 priv fn caret_to(s: Desk, mut cmds: ui.Cmds<Action>, i: u64) { if !s.page { cmds.focus(line_id(i)) } }
+
+/// Puts the caret back in the message when a list closes. The settings have none.
+priv fn to_message(s: Desk, mut cmds: ui.Cmds<Action>) { if !s.setup { caret_to(s,mut cmds,s.draft.len()-1) } }
 
 /// The timer runs faster while there is something to animate.
 priv fn moving(s: Desk) -> bool { s.starting || if current(s) is .Some(r) { r.stage.busy() } else { false } }
@@ -252,18 +277,50 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Beat(_) => {}
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
-        .List => { s.list = true; s.confirm = false }
+        .List => { s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
+        .Setup => {
+            s.setup = true
+            s.list = false
+            s.menu = NONE
+            s.note = ""
+            s.confirm = false
+            // The programs may have learned new models or lost a login since they were asked last.
+            return .Some(Order { verb: "agents" })
+        }
+        .Adding(change) => { let _ = s.adding.apply_change(change) }
+        .Add(dir) => {
+            if dir.trim().starts_with("/") { return .Some(Order { verb: "add", text: dir.trim().clone() }) }
+            s.note = "Type the whole folder, such as /home/me/project."
+        }
+        .Forget(dir) => return .Some(Order { verb: "forget", text: dir })
         .Tab(i) => { s.tab = i; s.confirm = false; s.watched = 0 }
         .Fold(key) => if s.unfolded.contains(key) { s.unfolded = s.unfolded.filter { k => k != key } } else { s.unfolded.push(key) }
         .Again => {
             let .Some(row) = current(s) else { return .None }
             let text = row.job.task.trim().clone()
-            if row.job.repo.starts_with("/") { s.settings[0].set(row.job.repo) }
-            if !row.job.into.is_empty() { s.settings[1].set(row.job.into) }
+            if row.job.repo.starts_with("/") { s.settings[PROJECT].set(row.job.repo) }
+            if !row.job.into.is_empty() { s.settings[BRANCH].set(row.job.into) }
+            for (i,value) in [(AGENT,row.job.agent),(MODEL,row.job.model),(EFFORT,row.job.effort),(SPEED,if row.job.fast { "fast" } else { "" })] { s.settings[i].set(value) }
             open_job(mut s,"")
             rewrite(mut s,text,text.len(),mut cmds)
         }
-        .Project(repo) => { s.settings[0].set(repo); s.settings[1].set(""); caret_to(s,mut cmds,s.draft.len()-1) }
+        .Project(repo) => { let _ = choose(mut s,PROJECT,repo); caret_to(s,mut cmds,s.draft.len()-1) }
+        .Menu(i) => {
+            toggle(mut s,i)
+            // On a phone the field would bring up the keyboard and hide the list.
+            if s.menu == NONE { to_message(s,mut cmds) } else if s.menu < AGENT && !s.page { cmds.focus(other_id()) }
+        }
+        .Choose(i,value) => {
+            to_message(s,mut cmds)
+            return choose(mut s,i,value)
+        }
+        .Setting(change) => { let _ = s.other.apply_change(change) }
+        .Typed => {
+            to_message(s,mut cmds)
+            let (i,typed) = (s.menu,!s.other.value.trim().is_empty())
+            if typed && i != NONE { let value = meant(s); return choose(mut s,i,value) }
+            s.menu = NONE
+        }
         .Edit(i,change) => {
             let _ = s.draft[i].field.apply_change(change)
             let text = draft_text(s.draft)
@@ -291,7 +348,6 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         }
         .Up(i) => if i > 0 { cmds.focus(line_id(i-1)) }
         .Down(i) => if i+1 < s.draft.len() { cmds.focus(line_id(i+1)) }
-        .Setting(i,change) => { let _ = s.settings[i].apply_change(change) }
         .Submit => return submit(mut s)
         .Stop => return .Some(Order { verb: "stop", job: s.open.clone() })
         .Confirm(on) => {
@@ -324,10 +380,11 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         cmds.after(std.time.millis(if quick { 60 } else { 450 }),.Beat(s.beat))
         return move cmds
     }
-    let look = msg is .Open(_) || msg is .Merge
+    let look = msg is .Open(_) || msg is .Merge || msg is .Menu(_) || msg is .Setup
     if change(mut s,move msg,mut cmds) is .Some(order) {
         let note = carry_out(s.state,s.program,order)
         settle(mut s,order,note)
+        if s.setup { look = true }
     }
     if look { let _ = refresh(mut s) }
     move cmds
@@ -342,10 +399,10 @@ priv fn first_project(rows: Vec<Row>, otherwise: str) -> str {
 priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let root = std.sys.state_dir()?
     let own = std.sys.Process.self_path() ?? return .None
-    let s = Desk { state: "$root/foundry", program: "${std.path.parent(own) ?? "."}/foundry" }
+    let s = Desk { state: "$root/foundry", config: "${std.sys.config_dir() ?? ""}/foundry", settings: blank_settings(""), program: "${std.path.parent(own) ?? "."}/foundry" }
     let _ = refresh(mut s)
-    let project = first_project(s.rows,"${std.sys.home_dir() ?? ""}/Projects/")
-    for text in [project,"","2","30",""] { s.settings.push(filled(text)) }
+    s.settings[PROJECT].set(first_project(s.rows,"${std.sys.home_dir() ?? ""}/Projects/"))
+    s.note = carry_out(s.state,s.program,Order { verb: "agents" })
     .Some(s)
 }
 
@@ -353,6 +410,7 @@ priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs
 /// end stays there when it grows or the window changes, and one that was scrolled up stays put.
 priv fn follow(mut s: Desk, mut w: ui.Scene<Action>) {
     if !s.page && w.rect_of(main_id()) is .Some(r) { s.cols = letters(r.w) }
+    if s.menu != NONE { for id in field_ids(s.menu) { if w.rect_of(id) is .Some(r) { s.spot = r } } }
     if s.tab != 0 || s.open.is_empty() { return }
     let id = chat_id(s.open)
     // A chat that has not been drawn yet has no layout, so it stays due.

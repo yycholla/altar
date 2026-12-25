@@ -19,6 +19,7 @@ priv fn clean() -> foundry.Evidence {
         changed: ["app/a.blood"], files: ["app/a.blood"], manifests: [("app", "Package { name: \"app\" }")],
         check: answer(0, ""), lint: answer(0, ""), tests: answer(0, report(["t.one", "t.two"])),
         map: sigs("fn f()", "app.f"), base_tests: answer(0, report(["t.one"])), base_map: sigs("fn f()", "app.f"),
+        project: foundry.Project {}, next_project: .None,
     }
 }
 
@@ -109,4 +110,38 @@ test "only a package's own caps count" {
     assert foundry.declares_caps("Package {\n    name: \"a\"\n    caps: []\n}")
     assert !foundry.declares_caps("Package { deps: [Dep { name: \"h\", caps: [.Net] }] }")
     assert !foundry.declares_caps("Package {\n    // caps: []\n    name: \"caps: []\"\n    test_caps: [.Fs]\n}")
+}
+
+priv fn broken(text: str) -> str { foundry.read_project(text) catch { foundry.Broken { why } => return why }; "" }
+
+test "a gate file with a mistake is refused" {
+    assert broken("{}") == "" && broken("{\"checks\":[{\"name\":\"a\",\"run\":\"true\"}],\"guard\":[\"tools\"]}") == ""
+    assert broken("{\"cheks\":[]}") != ""
+    assert broken("{\"checks\":[{\"name\":\"a\",\"run\":\"true\",\"blocks\":false}]}") != ""
+    assert broken("{\"checks\":[{\"name\":\"a\"}]}").contains("either `run` or `skip`")
+    assert broken("{\"checks\":[{\"name\":\"a\",\"run\":\"x\"},{\"name\":\"a\",\"run\":\"y\"}]}").contains("two checks")
+    assert broken("{\"checks\":[{\"name\":\"a\",\"run\":\"x\",\"minutes\":61}]}").contains("minutes")
+    assert broken("{\"checks\":[{\"name\":\"a\",\"run\":\"x\",\"reads\":[\"~/../b\"]}]}").contains("full path")
+    assert broken("{\"guard\":[\"tools/*\"]}").contains("guard")
+}
+
+test "guarded paths and the gate file ask, and a broken gate file fails" {
+    let e = clean()
+    e.project.guard = ["tools/", "bench.txt"]
+    e.changed = ["tools/fuzz.py", "bench.txt", "toolsmith.txt", "app/bench.txt", "foundry.json"]
+    assert foundry.judge(e).asks == ["tools/fuzz.py changed", "bench.txt changed", "foundry.json changed"]
+    e.next_project = .Some("{\"check\":[]}")
+    assert foundry.judge(e).outcome() == .Fail
+}
+
+test "a check that fails stops the merge, asks, or was not run" {
+    let p = foundry.read_project("{\"checks\":[{\"name\":\"good\",\"run\":\"a\"},{\"name\":\"live\",\"skip\":\"needs Docker\"},{\"name\":\"slow\",\"run\":\"b\",\"block\":false},{\"name\":\"bad\",\"run\":\"c\"}]}")?
+    let f = foundry.Findings { fails: [], asks: [] }
+    let stopped = foundry.Run { code: .None, out: "", err: "" }
+    foundry.judge_checks(p, [answer(0, ""), stopped, answer(3, "seed 7")], mut f)
+    assert f.passed == ["good"] && f.fails == ["bad failed with 3: seed 7"]
+    assert f.asks == ["live was not run: needs Docker", "slow was stopped. It may run for 10 minutes"]
+    let g = foundry.Findings { fails: [], asks: [] }
+    foundry.judge_checks(p, [], mut g)
+    assert g.passed.is_empty() && g.fails.len() == 2
 }

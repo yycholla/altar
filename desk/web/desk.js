@@ -116,8 +116,8 @@ function placeField(surfaces) {
 
 // The host names a settings field after its placeholder, but shows none.
 new MutationObserver(() => {
-  for (const input of surface.querySelectorAll('#access input')) input.placeholder = input.getAttribute('aria-label') ?? ''
-}).observe(surface.querySelector('#access'), { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label'] })
+  for (const input of surface.querySelectorAll(':is(#access, #access-overlay) input')) input.placeholder = input.getAttribute('aria-label') ?? ''
+}).observe(surface, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label'] })
 
 // ---- The server
 
@@ -186,9 +186,11 @@ function paint(ctx, frame, width, height, scale) {
   const { surfaces } = frame
   queueMicrotask(() => {
     if (broken) return
+    const was = field.hidden
     placeField(surfaces)
     carry()
-    if (chat !== opened) { opened = chat; look() }
+    // The field also goes away for a list, which may need what is on the disk.
+    if (chat !== opened || field.hidden !== was) { opened = chat; look() }
   })
 }
 
