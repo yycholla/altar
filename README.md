@@ -97,6 +97,25 @@ If `tailscale serve` asks for root and you can't give it, `desk/door.py 10443 87
 
 `desk/build` changes a few lines in its copy of the host scripts of `ui.web`, and stops if a new version no longer has them. `desk/web` adds what those scripts lack: pictures, strokes, text of several lines, scrolling with a finger and a message field. Letters are painted, so a chat can't be selected or searched, and a screen reader finds the buttons and fields but not the text.
 
+A page that is open reloads itself when the server has another build, and comes back with the same chat, tab, settings and unsent text. It waits until nobody types and no order is on its way. While you change the desk, `desk/build watch` makes the page again after every save; a build that fails leaves the last good one in place.
+
+`foundry-web` reads the page only when it starts, so something has to restart it. An order that is on its way still finishes. With systemd, beside a `foundry-web.service`:
+
+```ini
+# ~/.config/systemd/user/foundry-web-new.path
+[Path]
+PathChanged=%h/Projects/foundry/foundry-web
+[Install]
+WantedBy=default.target
+
+# ~/.config/systemd/user/foundry-web-new.service
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user restart foundry-web.service
+```
+
 ## What fails the gate
 
 - The commit does not contain the base.

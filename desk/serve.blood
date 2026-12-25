@@ -5,8 +5,8 @@ namespace desk
 
 priv struct Asset { priv name: str, priv kind: str, priv bytes: Vec<u8>, priv tag: str }
 
-priv const ASSETS: [(str, str); 13] = [
-    ("index.html","text/html; charset=utf-8"), ("desk.js","text/javascript"), ("art.js","text/javascript"), ("lines.js","text/javascript"), ("touch.js","text/javascript"),
+priv const ASSETS: [(str, str); 15] = [
+    ("index.html","text/html; charset=utf-8"), ("desk.js","text/javascript"), ("art.js","text/javascript"), ("lines.js","text/javascript"), ("build.js","text/javascript"), ("reload.js","text/javascript"), ("touch.js","text/javascript"),
     ("abi.js","text/javascript"), ("editor.js","text/javascript"), ("host.js","text/javascript"),
     ("render.js","text/javascript"), ("trap.js","text/javascript"), ("window.js","text/javascript"),
     ("surface.wasm","application/wasm"), ("icon.svg","image/svg+xml"),
@@ -46,7 +46,7 @@ priv fn allowed(login: Option<str>, users: Vec<str>) -> bool {
     !who.is_empty() && users.contains(who)
 }
 
-priv layer Counter(state: str, config: str, program: str, users: Vec<str>, assets: Vec<Asset>): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv layer Counter(state: str, config: str, program: str, users: Vec<str>, assets: Vec<Asset>, build: str): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get,"/",0)?
         b.add(.Get,"/{name}",1)?
@@ -72,7 +72,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, asset
         if req.header("X-Foundry") is .None { return guarded(http.Response.text(403,"Only the desk itself may ask this.\n")) }
         let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
         if req.route_id == 2 {
-            let want = std.json.decode<Want>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not a question.\n")) }
+            let want = std.json.decode<Want>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not a question.\n").with_header("X-Build",build)) }
             let seen = look(state,config,program,want)
             let now = seen.now
             // The time always changes, so it does not count as news.
@@ -80,7 +80,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, asset
             let text = std.json.encode(seen)
             let tag = tag_of(std.bytes.of_str(text))
             let r = if (req.header("If-None-Match") ?? "") == tag { http.Response.empty(304) } else { http.Response.text(200,text).with_content_type("application/json") }
-            return guarded((move r).with_header("ETag",tag).with_header("X-Now","$now"))
+            return guarded((move r).with_header("ETag",tag).with_header("X-Now","$now").with_header("X-Build",build))
         }
         let order = std.json.decode<Order>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not an order.\n")) }
         guarded(http.Response.text(200,carry_out(state,program,order)))
@@ -116,11 +116,21 @@ pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host } {
     let .Some(root) = std.sys.state_dir() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
     let home = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
     let assets = load_assets("$home/foundry-page") catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 } }
-    provide { Counter("$root/foundry","${std.sys.config_dir() ?? ""}/foundry","$home/foundry",post.users,assets) } {
-        let trouble = carry_out("$root/foundry","$home/foundry",Order { verb: "agents" })
-        if !trouble.is_empty() { std.sys.Stdio.eprintln(trouble) }
-        std.sys.Stdio.eprintln("the desk waits on 127.0.0.1:${post.port}")
-        try { http.serve(post.port)? } catch {
+    // A page of another build reloads itself.
+    let build = (std.sys.Fs.read_text("$home/foundry-page/build") ?? "").trim().clone()
+    provide { Counter("$root/foundry","${std.sys.config_dir() ?? ""}/foundry","$home/foundry",post.users,assets,build) } {
+        try {
+            let listener = http.listen(post.port)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int,.Term])?
+            defer { signals.close() ?? () }
+            // This takes seconds, and meanwhile the pages wait in line instead of being turned away.
+            let trouble = carry_out("$root/foundry","$home/foundry",Order { verb: "agents" })
+            if !trouble.is_empty() { std.sys.Stdio.eprintln(trouble) }
+            std.sys.Stdio.eprintln("the desk waits on 127.0.0.1:${post.port}")
+            // A new build ends this program, but not an order, which may take 20 seconds.
+            http.serve_on_signals(listener,signals,http.ServeOptions { drain_ms: 25000 },{ _ => .Continue })?
+        } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 }
             other => { std.sys.Stdio.eprintln("two routes clash: ${std.text.show(other)}"); return 2 }
         }

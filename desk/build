@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds ../foundry-desk, the window, and ../foundry-web with ../foundry-page, the same desk for a
-# browser. `./build window` and `./build page` make only one, and `./build test` runs the tests. The
+# browser. `./build window` and `./build page` make only one, `./build watch` makes the page
+# again after every change, and `./build test` runs the tests. The
 # ui package has C sources, so all of it is built as a member of a workspace of its own, the way
 # Bloodpath does it.
 set -euo pipefail
@@ -66,7 +67,11 @@ page() {
   17: '500 {s}px Cond,monospace',"
   wait $wasm
   wait $web
+  # An open page compares this with what the server says, and reloads when it differs.
+  local id; id=$(cd "$out" && sha256sum * | sha256sum | cut -c1-16)
+  echo "export const BUILD = '$id'" > "$out/build.js"
   gzip -9n "$out"/*
+  echo "$id" > "$out/build"
   rm -rf "$top/foundry-page"
   mv "$out" "$top/foundry-page"
   mv "$top/foundry-web.new" "$top/foundry-web"
@@ -81,5 +86,13 @@ case "${1:-}" in
   test|check|lint) verb=$1; shift; cd "$root"; exec blood "$verb" --db "$root/.blood/store-main" app/ "$@" ;;
   page) page ;;
   window) shift; window "$@" ;;
+  watch)
+    # A build that fails leaves the last good one in place.
+    last=
+    while true; do
+      now=$(cat build ./*.blood package.lock web/* assets/* | sha256sum)
+      if [[ $now != "$last" ]]; then last=$now; "$here/build" page || true; echo "waiting for changes in desk/"; fi
+      sleep 0.5
+    done ;;
   *) window "$@" & page; wait $! ;;
 esac

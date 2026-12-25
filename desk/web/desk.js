@@ -2,6 +2,8 @@
 // adds what they lack, which is pictures, a finger, a message field and the server.
 import { painter } from './art.js'
 import { touchScroll } from './touch.js'
+import { BUILD } from './build.js'
+import { reloader } from './reload.js'
 
 const frameEl = document.getElementById('frame')
 const notice = document.getElementById('notice')
@@ -139,13 +141,16 @@ async function look() {
   try {
     const want = text('desk_want')
     const r = await ask('/api/look', want, tag && tag.want === want ? { 'If-None-Match': tag.tag } : {})
+    const stale = newer.seen(r.headers.get('X-Build'))
+    if (stale && !r.ok && r.status !== 304) return
     if (r.status !== 200 && r.status !== 304) throw Error(r.status === 403 ? 'You may not use this desk.' : `The server says ${r.status}.`)
     ui.exports.desk_time(ui.handle, BigInt(r.headers.get('X-Now') || 0))
     if (r.status === 200) {
       const seen = JSON.parse(await r.text())
       seen.now = Number(r.headers.get('X-Now'))
       tag = { want, tag: r.headers.get('ETag') }
-      if (!give('desk_look', JSON.stringify(seen))) throw Error('The server answers in riddles.')
+      // The server of another build may know things that this page does not.
+      if (!give('desk_look', JSON.stringify(seen)) && !stale) throw Error('The server answers in riddles.')
       send()
       // What the desk has now may make it want more, such as the log of a chat.
       again ||= text('desk_want') !== want
@@ -155,9 +160,10 @@ async function look() {
   } catch (err) {
     failures++
     if (failures > 1) tell(err.name === 'TypeError' || err.name === 'TimeoutError' ? 'No connection. Trying again.' : err.message)
+  } finally {
+    looking = false
+    timer = setTimeout(look, again ? 0 : Math.min(8000, 700 * 2 ** failures))
   }
-  looking = false
-  timer = setTimeout(look, again ? 0 : Math.min(8000, 700 * 2 ** failures))
 }
 
 /// Sends the desk's order, if it has one.
@@ -176,6 +182,13 @@ async function carry() {
   send()
   look()
 }
+
+const newer = reloader(BUILD, {
+  // Nothing in the middle of an order or of a letter.
+  keep: () => composing || broken ? '' : text('desk_keep'),
+  restore: kept => give('desk_restore', kept),
+  field,
+})
 
 // ---- The frame
 
@@ -218,11 +231,13 @@ try {
       send = s
       paintArt = painter(pictures())
       surface.append(field)
+      newer.restore()
     },
     paint,
   })
   look()
 } catch (err) {
   broken = true
+  newer.rescue()
   tell(`The desk did not start: ${err.message}`)
 }
