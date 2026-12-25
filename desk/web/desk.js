@@ -192,7 +192,7 @@ const newer = reloader(BUILD, {
 
 // ---- The frame
 
-let opened = null
+let opened = null, listed = ''
 function paint(ctx, frame, width, height, scale) {
   paintArt(ctx, frame, width, height, scale)
   // Not before the host is done with the frame: a call into the module can move its memory.
@@ -202,8 +202,9 @@ function paint(ctx, frame, width, height, scale) {
     const was = field.hidden
     placeField(surfaces)
     carry()
-    // The field also goes away for a list, which may need what is on the disk.
-    if (chat !== opened || field.hidden !== was) { opened = chat; look() }
+    // The field also goes away for a list. A list or a folder needs what is on the disk.
+    const { menu, repo } = JSON.parse(text('desk_want')), list = `${menu} ${repo}`
+    if (chat !== opened || field.hidden !== was || list !== listed) { opened = chat; listed = list; look() }
   })
 }
 

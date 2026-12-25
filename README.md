@@ -74,7 +74,7 @@ desk/build window   # makes ./foundry-desk, which has to stay beside ./foundry
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
 
-Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered.
+Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 
 The window reads the job folder and runs `foundry` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look, and part of its art, come from Bloodpath.
 

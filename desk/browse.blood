@@ -1,0 +1,157 @@
+namespace desk
+
+// A way to a project's folder without typing it.
+
+// What a folder is, as the note of its choice.
+priv const BLOOD: str = "blood"
+priv const GIT: str = "git"
+priv const SHUT: str = "shut"
+
+priv const MOST_FOLDERS: u64 = 500
+
+priv fn kind_of(dir: str) -> str needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("$dir/.git") ?? false) { return "" }
+    if (std.sys.Fs.exists("$dir/package.blood") ?? false) || (std.sys.Fs.exists("$dir/workspace.blood") ?? false) { BLOOD } else { GIT }
+}
+
+/// `dir` itself, and then the folders in it. Hidden ones are left out.
+priv fn find_folders(dir: str) -> Vec<Choice> needs { std.sys.Fs } {
+    if !dir.starts_with("/") { return [] }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [Choice { value: dir.clone(), title: project_name(dir), note: SHUT }] }
+    let out: Vec<Choice> = []
+    for e in entries {
+        if e.name.starts_with(".") || e.kind != .Dir && e.kind != .Symlink { continue }
+        let path = std.path.join(dir,e.name)
+        // A link may lead to a file, or nowhere.
+        if e.kind == .Symlink && !(std.sys.Fs.exists("$path/.") ?? false) { continue }
+        out.push(Choice { value: path, title: e.name.clone() })
+    }
+    out.sort_by() { a, b => std.text.cmp(std.text.lower(a.title),std.text.lower(b.title)) }
+    while out.len() > MOST_FOLDERS { let _ = out.pop() ?? break }
+    for c in mut out { c.note = kind_of(c.value) }
+    let all = [Choice { value: dir.clone(), title: project_name(dir), note: kind_of(dir) }]
+    for c in out { all.push(c.clone()) }
+    all
+}
+
+/// Where to begin: beside the first project, or at home, which holds the settings folder.
+priv fn first_folder(projects: Vec<str>, config: str) -> str {
+    for p in projects { if p.starts_with("/") { return std.path.parent(p) ?? "/" } }
+    std.path.parent(std.path.parent(config) ?? "") ?? "/"
+}
+
+/// Walks to `dir`, or to where it began if that is nothing.
+priv fn walk(mut s: Desk, dir: str) {
+    s.browse = true
+    s.folder = dir.clone()
+    s.offers.clear()
+    s.note = ""
+}
+
+/// Back to the settings, which list projects and not folders.
+priv fn stop_browsing(mut s: Desk) {
+    if !s.browse { return }
+    s.browse = false
+    s.folder = ""
+    s.offers.clear()
+    s.note = ""
+}
+
+/// Adds a Blood project, or says that it was added.
+priv fn add_button(s: Desk, c: Choice, hot: bool, mut v: ui.View<Action>) {
+    if c.note != BLOOD { return }
+    if s.prefs.projects.contains(c.value) { v.text("added","Added",ink(mut v,13.0,mint())) } else { action(mut v,s.print,"keep","Add",hot,.Add(c.value.clone())) }
+}
+
+priv fn browse_view(s: Desk, main: f32, mut v: ui.View<Action>) {
+    let (tight,width) = (small(mut v),measure(main))
+    let side = ui.Insets.xy((main-width)*0.5,0.0)
+    v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 12.0, pad: side }) { mut v =>
+        action(mut v,s.print,"back","‹ Settings",false,.Browsed)
+        v.text("title","ADD A PROJECT",heading(mut v,if tight { 17.0 } else { 20.0 }))
+    }
+    rule(mut v,"under",false)
+    if s.offers.is_empty() {
+        v.row("wait",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v => v.text("text","Looking…",ink(mut v,14.0,grey(130))) }
+        return
+    }
+    let here = s.offers[0].clone()
+    let tall: f32 = if tight { 50.0 } else { 36.0 }
+    v.row("here",ui.Box { h: .Fixed(58.0), align: .Center, gap: 12.0, pad: side }) { mut v =>
+        if here.value != "/" { action(mut v,s.print,"up","‹ Up",false,.Browse(std.path.parent(here.value) ?? "/")) }
+        v.text("path",path_end(here.value,((width-190.0)/8.6).to_u64()),ink(mut v,14.0,grey(236)))
+        v.space()
+        add_button(s,here,true,mut v)
+    }
+    if here.note == GIT {
+        v.row("why",ui.Box { pad: ui.Insets.xy((main-width)*0.5,6.0) }) { mut v =>
+            v.col("text",ui.Box { w: .Fixed(width) }) { mut v => prose(mut v,"text","${here.title} can't be added. It has no package.blood or workspace.blood at its top, and foundry works on Blood projects only.",accent()) }
+        }
+    }
+    v.scroll("in${here.value}",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,6.0) }) { mut v =>
+        v.col("list",ui.Box { w: .Fixed(width) }) { mut v =>
+            if s.offers.len() == 1 { prose(mut v,"none",if here.note == SHUT { "This folder can't be read." } else { "There are no folders in here." },grey(130)) }
+            for i in 1..s.offers.len() { folder_line(s,s.offers[i],width,tall,mut v) }
+            if s.offers.len() > MOST_FOLDERS { prose(mut v,"more","Only the first $MOST_FOLDERS folders are shown.",grey(130)) }
+        }
+    }
+    complaint(s,main,mut v)
+}
+
+/// A folder to walk into. A project can be added from here too.
+priv fn folder_line(s: Desk, c: Choice, width: f32, tall: f32, mut v: ui.View<Action>) {
+    v.row("folder${c.value}",ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: 8.0 }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(28)), radius: 5.0, pad: ui.Insets.xy(8.0,0.0) })
+        v.row("open",ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, style }) { mut v =>
+            v.text("name",cut(c.title,((width-120.0)/9.0).to_u64()),ink(mut v,15.0,grey(if c.note == BLOOD { 249 } else { 190 })))
+            v.space()
+            if c.note == GIT { v.text("kind","Not Blood",ink(mut v,12.0,grey(115))) }
+            v.text("sign","›",ink(mut v,15.0,grey(115)))
+        }
+        v.on_click(.Browse(c.value.clone()))
+        add_button(s,c,false,mut v)
+    }
+}
+
+test "folders are listed with what they are, and hidden ones and files are not" {
+    provide { std.sys.MemFs } {
+        for f in ["/p/b/.git/HEAD","/p/b/package.blood","/p/A/.git/HEAD","/p/c/x","/p/.d/x","/p/file"] {
+            std.sys.Fs.make_dir_all(std.path.parent(f)?)?
+            std.sys.write_text(f,"x")?
+        }
+        let all = find_folders("/p")
+        assert [c.title.clone() for c in all] == ["p","A","b","c"] && [c.note.clone() for c in all] == ["",GIT,BLOOD,""]
+        assert find_folders("/nope")[0].note == SHUT && find_folders("p").is_empty()
+    }
+    assert first_folder(["/home/me/x/one"],"/home/me/.config/foundry") == "/home/me/x" && first_folder([],"/home/me/.config/foundry") == "/home/me"
+}
+
+test "walking to a project adds it, and the settings never show folders as projects" {
+    provide { std.sys.Host } {
+        for wide in [1360.0f32,390.0] {
+            let p = page_open(wide,860.0,true)
+            let s = p.desk
+            let _ = page_update(mut s,.Setup,ui.Cmds.new<Action>())
+            settle(mut s,s.order.clone(),"")
+            let _ = page_update(mut s,.Browse(""),ui.Cmds.new<Action>())
+            assert asked(s) == ("folders","")
+            take(mut s,Look { menu: "folders", offers: [Choice { value: "/p", title: "p" },Choice { value: "/p/a", title: "a", note: GIT },Choice { value: "/p/b", title: "b", note: BLOOD }] })
+            let book = ui.Scene.open<Action>(512,wide,860.0)
+            defer book.close()
+            let shell = ui.FakeShell {}
+            let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+            let list = main_id().child("in/p").child("list")
+            book.input_with(mut s,.Activate { id: list.child("folder/p/b").child("keep") },draw,page_update)
+            assert s.order == Order { verb: "add", text: "/p/b" }
+            settle(mut s,s.order.clone(),"")
+            assert s.browse && book.rect_of(list.child("folder/p/a").child("keep")) is .None
+            book.input_with(mut s,.Activate { id: list.child("folder/p/a").child("open") },draw,page_update)
+            assert asked(s) == ("folders","/p/a") && s.offers.is_empty()
+            // An answer for the folder before comes too late.
+            take(mut s,Look { menu: "folders", repo: "/p", offers: [Choice { value: "/p", title: "p" }] })
+            assert s.offers.is_empty()
+            let _ = page_update(mut s,.Browsed,ui.Cmds.new<Action>())
+            assert asked(s) == ("projects","") && s.setup
+        }
+    }
+}

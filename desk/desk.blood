@@ -4,7 +4,7 @@ priv enum Action {
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
-    Setup, Adding(ui.FieldChange), Add(str), Forget(str),
+    Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Stop, Merge, Confirm(bool), Again, List,
 }
 
@@ -101,6 +101,9 @@ priv struct Desk {
     /// Whether the settings are open, and the folder typed there.
     priv setup: bool = false
     priv adding: ui.TextField = ui.TextField {}
+    /// Whether a folder is being looked for in the settings, and where. Nothing leaves that to the disk.
+    priv browse: bool = false
+    priv folder: str = ""
     /// The person's settings and what the programs can do, each with the mark of its text.
     priv prefs: Prefs = Prefs {}
     priv prefs_mark: str = ""
@@ -193,6 +196,7 @@ priv fn open_job(mut s: Desk, id: str) {
     s.list = false
     s.menu = NONE
     s.setup = false
+    stop_browsing(mut s)
     s.jump = true
     s.grown += 1
 }
@@ -277,8 +281,9 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Beat(_) => {}
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
-        .List => { s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
+        .List => { stop_browsing(mut s); s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
         .Setup => {
+            stop_browsing(mut s)
             s.setup = true
             s.list = false
             s.menu = NONE
@@ -292,6 +297,8 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             if dir.trim().starts_with("/") { return .Some(Order { verb: "add", text: dir.trim().clone() }) }
             s.note = "Type the whole folder, such as /home/me/project."
         }
+        .Browse(dir) => walk(mut s,dir)
+        .Browsed => stop_browsing(mut s)
         .Forget(dir) => return .Some(Order { verb: "forget", text: dir })
         .Tab(i) => { s.tab = i; s.confirm = false; s.watched = 0 }
         .Fold(key) => if s.unfolded.contains(key) { s.unfolded = s.unfolded.filter { k => k != key } } else { s.unfolded.push(key) }
@@ -380,7 +387,7 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         cmds.after(std.time.millis(if quick { 60 } else { 450 }),.Beat(s.beat))
         return move cmds
     }
-    let look = msg is .Open(_) || msg is .Merge || msg is .Menu(_) || msg is .Setup
+    let look = msg is .Open(_) || msg is .Merge || msg is .Menu(_) || msg is .Setup || msg is .Browse(_) || msg is .Browsed
     if change(mut s,move msg,mut cmds) is .Some(order) {
         let note = carry_out(s.state,s.program,order)
         settle(mut s,order,note)

@@ -686,9 +686,10 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
                 if !more.is_empty() { v.row("found",ui.Box { pad: ui.Insets.xy(0.0,6.0) }) { mut v => v.text("text",if s.prefs.projects.is_empty() { "Found beside your last projects" } else { "Also found" },ink(mut v,12.0,grey(130))) } }
                 for c in more { project_line(s,c.value,false,width,mut v) }
             }
-            if more.is_empty() && s.prefs.projects.is_empty() { prose(mut v,"none","No Blood projects were found yet. Add the folder of one.",grey(130)) }
+            if more.is_empty() && s.prefs.projects.is_empty() { prose(mut v,"none","No Blood projects were found yet. Look for the folder of one.",grey(130)) }
+            v.row("look",ui.Box { gap: 8.0 }) { mut v => action(mut v,s.print,"button","Browse folders",true,.Browse("")) }
             v.row("add",ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text_field("folder","Folder of a Blood project",s.adding,ui.FieldSpec { h: .Fixed(if tight { 40.0 } else { 31.0 }), style: field_style(mut v,13.0,s.adding.value.is_empty()) }) { move change => .Adding(move change) }
+                v.text_field("folder","Or type the folder of a Blood project",s.adding,ui.FieldSpec { h: .Fixed(if tight { 40.0 } else { 31.0 }), style: field_style(mut v,13.0,s.adding.value.is_empty()) }) { move change => .Adding(move change) }
                 v.on_key(.Enter,ui.Mods {},.Add(s.adding.value.clone()))
                 action(mut v,s.print,"button","Add",false,.Add(s.adding.value.clone()))
             }
@@ -819,7 +820,7 @@ priv fn desk_view(s: Desk, mut v: ui.View<Action>) {
         if tight && s.list { return }
         if !tight { rule(mut v,"split",true) }
         v.col("main",ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.setup { setup_view(s,main,mut v) } else if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
+            if s.setup && s.browse { browse_view(s,main,mut v) } else if s.setup { setup_view(s,main,mut v) } else if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
         }
     }
 }

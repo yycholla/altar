@@ -22,6 +22,11 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
     out.menu = want.menu.clone()
     out.repo = want.repo.clone()
     if want.menu == "branches" { out.offers = find_branches(want.repo) }
+    if want.menu == "folders" {
+        let near = out.prefs.projects.clone()
+        for seen in out.jobs { near.push(seen.job.repo.clone()) }
+        out.offers = find_folders(if want.repo.is_empty() { first_folder(near,config) } else { want.repo })
+    }
     if want.menu == "projects" {
         let known = out.prefs.projects.clone()
         if !want.repo.is_empty() && !known.contains(want.repo) { known.push(want.repo.clone()) }

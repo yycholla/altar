@@ -8,7 +8,7 @@ namespace desk
 /// `live` asks for the files of an agent that still works.
 @derive(std.Json)
 priv struct Want { priv parts: Vec<Mark> = [], priv shown: str = "", priv live: bool = false, priv mark: str = "",
-    /// The list that is open, `projects` or `branches`, and the project that is chosen.
+    /// The list that is open, `projects`, `branches` or `folders`, and the project or folder that is chosen.
     priv menu: str = "", priv repo: str = "",
     /// What it knows about the programs, as a mark.
     priv known: str = "",
@@ -86,6 +86,7 @@ priv fn want(s: Desk) -> Want {
 
 /// Which list needs the disk, and for which project.
 priv fn asked(s: Desk) -> (str,str) {
+    if s.setup && s.browse { return ("folders",s.folder.clone()) }
     if s.setup && s.menu == NONE { return ("projects","") }
     match s.menu { 0 => ("projects",setting(s,PROJECT)), 1 => ("branches",setting(s,PROJECT)), _ => ("","") }
 }

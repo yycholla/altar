@@ -41,10 +41,12 @@ export function lineRuns(runs) {
     const fit = Math.max(1, Math.floor(r.w / (r.size * (r.face === 17 ? 0.525 : 0.6)) + 0.01))
     const lines = breakLines(r.text, fit)
     const top = r.y + (r.h - lines.length * high) / 2
-    const [, by, , bh] = r.bounds
+    // Bounds without a size mean that nothing cuts the text off.
+    const [, by, bw, bh] = r.bounds
+    const free = !(bw > 0 && bh > 0)
     lines.forEach((text, i) => {
       const y = top + i * high
-      if (text && y < by + bh && y + high > by) out.push({ ...r, text, y, h: high })
+      if (text && (free || y < by + bh && y + high > by)) out.push({ ...r, text, y, h: high })
     })
   }
   return out

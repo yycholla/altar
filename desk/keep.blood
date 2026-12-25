@@ -9,6 +9,7 @@ priv struct Stay {
     priv settings: Vec<str> = [], priv unfolded: Vec<str> = [], priv sent: Vec<str> = [], priv note: str = "",
     /// Whether the settings are open, the folder typed there, and the defaults that `settings` started from.
     priv setup: bool = false, priv adding: str = "", priv prefs: str = "",
+    priv browse: bool = false, priv folder: str = "",
 }
 /// A message that waits in another chat.
 @derive(std.Json)
@@ -20,7 +21,7 @@ priv fn stay(s: Desk) -> Option<Stay> {
     .Some(Stay {
         open: s.open.clone(), tab: s.tab, list: s.list, draft: draft_text(s.draft), others: [Held { id: k.id.clone(), text: k.text.clone() } for k in s.kept],
         settings: [f.value.clone() for f in s.settings], unfolded: s.unfolded.clone(), sent: s.sent.clone(), note: s.note.clone()
-        setup: s.setup, adding: s.adding.value.clone(), prefs: s.prefs_mark.clone(),
+        setup: s.setup, adding: s.adding.value.clone(), prefs: s.prefs_mark.clone(), browse: s.browse, folder: s.folder.clone(),
     })
 }
 
@@ -36,6 +37,8 @@ priv fn come_back(mut s: Desk, was: Stay) {
     // Else the defaults would count as new and replace the settings.
     if (try std.json.decode<Prefs>(was.prefs)) is .Ok(p) { s.prefs = p; s.prefs_mark = was.prefs.clone() }
     s.setup = was.setup
+    s.browse = was.browse
+    s.folder = was.folder.clone()
     s.adding.set(was.adding)
     s.unfolded = was.unfolded.clone()
     s.sent = was.sent.clone()
