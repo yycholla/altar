@@ -1,26 +1,45 @@
 namespace foundry
 
-priv const USAGE: str = "usage: foundry gate|status COMMIT [--base REF] [--repo DIR] [--json]\n\n  gate    judge COMMIT as the next state of the base (default: main)\n  status  show the stored verdict, if it still counts\n\nexit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that counts\n"
+priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--repo DIR] [--json]
+       foundry run TASK [--base REF] [--repo DIR] [--json] [--budget USD] [--minutes N] [--model NAME]
 
-priv struct Args { priv verb: str, priv commit: str, priv base: str, priv repo: str, priv json: bool }
+  gate    judge COMMIT as the next state of the base (default: main)
+  status  show the stored verdict, if it still counts
+  run     let Claude Code do TASK on a new branch, then judge the result
 
-priv fn parse(argv: Vec<str>) -> Option<Args> {
-    let a = Args { verb: "", commit: "", base: "main", repo: ".", json: false }
+exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that counts, 5 the agent made no commit
+"#
+
+priv struct Args {
+    priv verb: str, priv subject: str, priv base: str, priv repo: str, priv json: bool,
+    priv budget: f64, priv minutes: u64, priv model: str,
+}
+
+priv fn parse(argv: Vec<str>) -> Option<Args> fails { std.Malformed, std.Overflow } {
+    let a = Args { verb: "", subject: "", base: "main", repo: ".", json: false, budget: 2.0, minutes: 30, model: "" }
     let i: u64 = 0
     while i < argv.len() {
         let w = argv[i].clone()
         if w == "--json" { a.json = true }
-        else if w == "--base" || w == "--repo" {
+        else if w.starts_with("-") {
             i += 1
             let .Some(value) = argv.get_cloned(i) else { return .None }
-            if w == "--base" { a.base = value } else { a.repo = value }
-        } else if w.starts_with("-") { return .None }
+            match w {
+                "--base" => { a.base = value },
+                "--repo" => { a.repo = value },
+                "--model" => { a.model = value },
+                "--budget" => { a.budget = std.num.parse_f64(value)? },
+                "--minutes" => { a.minutes = std.num.parse_u64(value)? },
+                _ => return .None,
+            }
+        }
         else if a.verb.is_empty() { a.verb = w }
-        else if a.commit.is_empty() { a.commit = w }
+        else if a.subject.is_empty() { a.subject = w }
         else { return .None }
         i += 1
     }
-    if a.commit.is_empty() || (a.verb != "gate" && a.verb != "status") { return .None }
+    let known = a.verb == "gate" || a.verb == "status" || a.verb == "run"
+    if !known || a.subject.trim().is_empty() || !(a.budget > 0.0) || a.minutes == 0 || a.minutes > 1440 { return .None }
     .Some(a)
 }
 
@@ -34,29 +53,77 @@ pub fn describe(v: Verdict) -> str {
     out
 }
 
-priv fn run(a: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError } {
+/// What a person reads about a job: how it ended, what it cost and what the agent said.
+pub fn Job.describe(j: Job) -> str {
+    let cents = (j.cost_usd * 100.0 + 0.5).to_u64()
+    let pad = if cents % 100 < 10 { "0" } else { "" }
+    let out = "${j.status}  job ${j.id}, ${j.turns} turns, about $$${cents / 100}.$pad${cents % 100}\n"
+    if !j.branch.is_empty() { out.push("branch ${j.branch}\n") }
+    for l in j.why.lines() { out.push("  $l\n") }
+    out
+}
+
+@derive(std.Json)
+priv struct Report { priv job: Job, priv verdict: Option<Verdict> }
+
+priv fn exit_code(v: Verdict) -> u8 { match v.outcome { "pass" => 0, "ask" => 3, _ => 1 } }
+
+/// The login for the agent, which the user stores once.
+priv fn token() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
+    let .Some(root) = std.sys.config_dir() else { fail Broken { why: "there is no config folder" } }
+    let path = "$root/foundry/claude-token"
+    let there = std.sys.Fs.exists(path)?
+    let t = if there { std.sys.Fs.read_text(path)?.trim().clone() } else { "" }
+    if t.is_empty() { fail Broken { why: "no login for the agent. Run `claude setup-token` and save the token in $path" } }
+    t
+}
+
+priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+    let agent = Agent {
+        program: "/usr/bin/claude", token: token()?, host: "api.anthropic.com:443", model: a.model.clone(),
+        budget_usd: a.budget, limit_ns: a.minutes * 60_000_000_000,
+    }
+    let j = run_job(a.repo, a.base, a.subject, tools, agent, state)?
+    if !a.json { std.sys.Stdio.write_out(j.describe())? }
+    let verdict: Option<Verdict> = .None
+    let code: u8 = 5
+    if j.status == "committed" {
+        let v = run_gate(a.repo, j.commit, j.base, tools)?
+        save(state, v)?
+        if !a.json { std.sys.Stdio.write_out(describe(v))? }
+        code = exit_code(v)
+        verdict = .Some(v)
+    }
+    if a.json { std.sys.Stdio.write_out("${std.json.encode(Report { job: j, verdict })}\n")? }
+    code
+}
+
+priv fn run(a: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
     let state = "$root/foundry"
+    if a.verb == "run" { return work(a, tools, state)? }
     let found = if a.verb == "gate" {
-        let v = run_gate(a.repo, a.commit, a.base, tools)?
+        let v = run_gate(a.repo, a.subject, a.base, tools)?
         save(state, v)?
         Option.Some(v)
-    } else { recall(a.repo, a.commit, a.base, tools, state)? }
+    } else { recall(a.repo, a.subject, a.base, tools, state)? }
     let .Some(v) = found else {
-        std.sys.Stdio.eprintln("no verdict counts for ${a.commit} on ${a.base}; run `foundry gate`")
+        std.sys.Stdio.eprintln("no verdict counts for ${a.subject} on ${a.base}; run `foundry gate`")
         return 4
     }
     std.sys.Stdio.write_out(if a.json { "${std.json.encode(v)}\n" } else { describe(v) })?
-    match v.outcome { "pass" => 0, "ask" => 3, _ => 1 }
+    exit_code(v)
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let .Some(a) = parse(std.os.args()) else { std.sys.Stdio.eprintln(USAGE); return 2 }
+        let args: Option<Args> = parse(std.os.args()) catch { std.Malformed { .. } | std.Overflow { .. } => Option<Args>.None }
+        let .Some(a) = args else { std.sys.Stdio.eprintln(USAGE); return 2 }
         try { run(a)? } catch {
             GitError { why } | Broken { why } => { std.sys.Stdio.eprintln("foundry: $why"); 2 },
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("foundry: $path: $kind"); 2 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("foundry: a file is not UTF-8 text"); 2 },
         }
     }
 }

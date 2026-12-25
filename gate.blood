@@ -58,15 +58,19 @@ priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs 
 
 priv fn lost() -> Run { Run { code: .None, out: "", err: "" } }
 
-priv fn make_dir() -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+/// A new private folder in `parent`.
+pub fn make_dir_in(parent: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
     let c = std.sys.command("/usr/bin/mktemp")
-    c.args = ["-d", "-t", "foundry.XXXXXXXX"]
+    c.args = ["-d", "-p", parent.clone(), "XXXXXXXX"]
     let out = std.sys.Process.run_status(c)?
-    if out.stdout.trim().is_empty() { fail Broken { why: "no temporary folder: ${out.stderr.trim()}" } }
+    if out.stdout.trim().is_empty() { fail Broken { why: "no folder in $parent: ${out.stderr.trim()}" } }
     out.stdout.trim().clone()
 }
 
-priv fn drop_dir(dir: str) needs { std.sys.Process } {
+/// A temporary folder. Its path is short because a socket's path may have only 108 bytes.
+pub fn make_dir() -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } { make_dir_in("/tmp")? }
+
+pub fn drop_dir(dir: str) needs { std.sys.Process } {
     let c = std.sys.command("/usr/bin/rm")
     c.args = ["-rf", "--", dir.clone()]
     let _ = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return }

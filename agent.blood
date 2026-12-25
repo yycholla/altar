@@ -1,0 +1,121 @@
+namespace foundry
+
+/// How to start the coding agent.
+pub struct Agent {
+    pub program: str,
+    /// The agent's login. It is passed in the environment, so it never shows in a process list.
+    pub token: str,
+    /// The only host and port the agent can reach.
+    pub host: str,
+    pub model: str,
+    pub budget_usd: f64,
+    pub limit_ns: u64,
+}
+
+/// What the agent said when it ended.
+pub struct Reply { pub ok: bool, pub why: str, pub cost_usd: f64, pub turns: u64 }
+
+/// Opens the way out on port 443, then gives up every privilege before the agent starts.
+priv const ENTER: str = r#"
+socat TCP-LISTEN:443,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/tunnel & way=$!
+until grep -q '0100007F:01BB 00000000:0000 0A' /proc/net/tcp; do kill -0 $way || exit 97; sleep 0.02; done
+exec bwrap --unshare-user --uid 1000 --gid 1000 --cap-drop ALL --dev-bind / / /agent "$@" </task
+"#
+
+/// The agent in its sandbox. It can write `dir/work` and its own temporary folders, and reach
+/// only the tunnel. `dir` also holds `task`, `hosts` and the tunnel's socket `up`.
+priv fn agent_box(tools: Tools, a: Agent, dir: str, log: str) -> std.sys.Command {
+    let c = std.sys.command("/usr/bin/bwrap")
+    c.args = [
+        "--unshare-all", "--uid", "0", "--gid", "0", "--cap-add", "ALL",
+        "--die-with-parent", "--new-session",
+        "--ro-bind", "/usr", "/usr",
+        "--symlink", "usr/bin", "/bin",
+        "--symlink", "usr/lib", "/lib",
+        "--symlink", "usr/lib", "/lib64",
+        "--ro-bind-try", "/etc/ssl", "/etc/ssl",
+        "--ro-bind-try", "/etc/ca-certificates", "/etc/ca-certificates",
+        "--ro-bind", "$dir/hosts", "/etc/hosts",
+        "--ro-bind", "$dir/up", "/tunnel",
+        "--ro-bind", "$dir/task", "/task",
+        "--ro-bind", a.program.clone(), "/agent",
+        "--ro-bind", tools.blood.clone(), "/blood",
+        "--ro-bind-try", tools.packages.clone(), "/packages",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home/agent",
+        "--symlink", "/blood", "/home/agent/.blood",
+        "--ro-bind-try", tools.skill.clone(), "/home/agent/.claude/skills/blood",
+        "--bind", "$dir/work", "/work",
+        "--tmpfs", "/work/.blood",
+        "--chdir", "/work",
+        "sh", "-c", ENTER, "sh",
+        "-p", "--output-format", "stream-json", "--verbose",
+        "--no-session-persistence", "--strict-mcp-config",
+        "--tools", "Bash,Edit,Read,Write,Skill", "--allowedTools", "Bash,Edit,Read,Write,Skill",
+        "--max-budget-usd", "${a.budget_usd}",
+    ]
+    if !a.model.is_empty() { c.args.push("--model"); c.args.push(a.model.clone()) }
+    c.env = .Some([
+        "PATH=/blood/bin:/usr/bin", "HOME=/home/agent",
+        "BLOOD_DB=/tmp/store", "BLOOD_OFFLINE=1", "BLOOD_PKG_CACHE=/packages",
+        "CLAUDE_CODE_OAUTH_TOKEN=${a.token}",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+    ])
+    c.stdout = .File { path: log.clone() }
+    c.stderr = .File { path: "$log.err" }
+    c.timeout_ns = a.limit_ns
+    c
+}
+
+/// Listens on `dir/up` and passes each connection to `host`, and nowhere else. Its own process
+/// namespace makes sure nothing outlives foundry.
+priv fn open_tunnel(host: str, dir: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let c = std.sys.command("/usr/bin/bwrap")
+    c.args = ["--dev-bind", "/", "/", "--unshare-pid", "--die-with-parent", "socat", "UNIX-LISTEN:$dir/up,fork", "TCP:$host"]
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stdout = .Null
+    opts.stderr = .Null
+    let child = std.sys.spawn_io(c, opts)?
+    for _ in 0..250 {
+        let up = std.sys.Fs.exists("$dir/up") ?? false
+        if up { return child }
+        // Doubles as the pause between looks.
+        let gone = child.wait_within(20_000_000) ?? .None
+        if gone is .Some(_) { break }
+    }
+    child.abort()
+    fail Broken { why: "the tunnel to $host did not open" }
+}
+
+/// Reads the agent's last word from its log. Without one, the agent did not finish.
+pub fn read_reply(log: str) -> Reply {
+    let r = Reply { ok: false, why: "the agent ended without a result", cost_usd: 0.0, turns: 0 }
+    for line in log.lines() {
+        if !line.contains("\"result\"") { continue }
+        let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
+        if text(v, "type") != "result" { continue }
+        let bad = if v.get_view("is_error") is .Some(b) { b.as_bool() ?? true } else { true }
+        r.ok = !bad && text(v, "subtype") == "success"
+        r.why = if text(v, "result").is_empty() { text(v, "subtype") } else { text(v, "result") }
+        if v.get_view("total_cost_usd") is .Some(n) { r.cost_usd = n.as_f64() ?? 0.0 }
+        r.turns = count(v, "num_turns") ?? 0
+    }
+    r
+}
+
+/// Runs the agent on `dir/work` until it ends or its time is up.
+pub fn run_agent(tools: Tools, a: Agent, dir: str, log: str) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Broken } {
+    let name = a.host.split(":")[0].clone()
+    std.sys.write_text("$dir/hosts", "127.0.0.1 localhost $name\n")?
+    let tunnel = open_tunnel(a.host, dir)?
+    let ended = try std.sys.Process.run_status(agent_box(tools, a, dir, log))
+    tunnel.abort()
+    let late = match ended {
+        .Ok(o) => o.timed_out,
+        .Err(e) => if e.kind is .TimedOut { true } else { fail e },
+    }
+    let r = read_reply(std.sys.Fs.read_text(log)?)
+    if late { r.ok = false; r.why = "the agent ran out of time" }
+    r
+}

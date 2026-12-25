@@ -1,0 +1,122 @@
+namespace foundry.job_tests
+
+priv const TOKEN: str = "secret-token-for-tests"
+priv const DONE: str = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"All done.","total_cost_usd":0.25,"num_turns":3}'"#
+priv const MINUTE: u64 = 60_000_000_000
+
+/// What a test looks at after a job. `git` runs in the user's repository.
+priv struct After {
+    priv job: foundry.Job, priv log: str,
+    /// `git status`, then the text of `a.txt` in the user's checkout.
+    priv checkout: str,
+    /// The new commit's patch and the paths on its branch, or nothing without a branch.
+    priv branch: str,
+    priv files: str,
+    priv branches: str, priv parent: str,
+}
+
+/// Runs one job on a small repository, with `script` in place of Claude Code. The user's checkout
+/// has an edit that is not committed.
+priv fn job(script: str, limit_ns: u64) -> After needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
+    let t = std.r#test.TempDir.with_prefix("foundry-job")?
+    defer t.close_quiet()
+    let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
+    std.sys.Fs.make_dir_all(repo)?
+    std.sys.write_text(program, "#!/bin/sh\n$script\n")?
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/chmod", "+x", program.clone()]))?
+    let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+    std.sys.write_text("$repo/a.txt", "one\n")?
+    let _ = foundry.git(repo, ["add", "-A"])?
+    let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
+    std.sys.write_text("$repo/a.txt", "not committed\n")?
+    let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
+    let agent = foundry.Agent { program, token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
+    let j = foundry.run_job(repo, "main", "Change a.txt", tools, agent, state)?
+    let made = !j.branch.is_empty()
+    After {
+        log: std.sys.Fs.read_text("$state/jobs/${j.id}/agent.jsonl")?,
+        checkout: "${foundry.git(repo, ["status", "--porcelain"])?}${std.sys.Fs.read_text("$repo/a.txt")?}",
+        branch: if made { foundry.git(repo, ["log", "-1", "--format=", "-p", "-U0", "--no-ext-diff", j.branch.clone()])? } else { "" },
+        files: if made { foundry.git(repo, ["ls-tree", "-r", "--name-only", j.branch.clone()])? } else { "" },
+        parent: if made { foundry.git(repo, ["rev-parse", "${j.branch}^"])?.trim().clone() } else { "" },
+        branches: foundry.git(repo, ["for-each-ref", "--format=%(refname:short)"])?,
+        job: j,
+    }
+}
+
+test "a change becomes a commit on its own branch" {
+    provide { std.sys.Host } {
+        let r = job("echo two > a.txt; echo new > b.txt; $DONE", MINUTE)?
+        assert r.job.status == "committed" && r.job.why == "All done."
+        assert r.job.turns == 3 && r.job.cost_usd == 0.25
+        assert r.branch.contains("\n+two\n") && r.branch.contains("\n+new\n") && r.parent == r.job.base
+        assert r.branches == "${r.job.branch}\nmain\n"
+        assert r.checkout == " M a.txt\nnot committed\n"
+    }
+}
+
+test "empty files left by Claude Code are not committed" {
+    provide { std.sys.Host } {
+        let r = job("touch .env package.json; mkdir sub; touch sub/keep; : > a.txt; $DONE", MINUTE)?
+        assert r.job.status == "committed" && r.files == "a.txt\nsub/keep\n"
+    }
+}
+
+test "no change makes no commit" {
+    provide { std.sys.Host } {
+        let r = job("touch .env; $DONE", MINUTE)?
+        assert r.job.status == "unchanged" && r.branches == "main\n"
+    }
+}
+
+test "an error result makes no commit" {
+    provide { std.sys.Host } {
+        let r = job(r#"echo two > a.txt; echo '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key","num_turns":1}'"#, MINUTE)?
+        assert r.job.status == "failed" && r.job.why == "Invalid API key" && r.branches == "main\n"
+    }
+}
+
+test "an agent that never ends is stopped" {
+    provide { std.sys.Host } {
+        let r = job("echo two > a.txt; sleep 300", 2_000_000_000)?
+        assert r.job.status == "failed" && r.job.why == "the agent ran out of time"
+        assert r.branches == "main\n"
+    }
+}
+
+test "the agent's own Git folder is not used" {
+    provide { std.sys.Host } {
+        let r = job("mv .git /tmp/old; echo junk > .git; echo two > a.txt; $DONE", MINUTE)?
+        assert r.job.status == "committed" && r.branch.contains("\n+two\n")
+    }
+}
+
+test "a nested Git folder is refused" {
+    provide { std.sys.Host } {
+        let r = job("mkdir -p sub/.git; echo two > a.txt; $DONE", MINUTE)?
+        assert r.job.status == "failed" && r.job.why.contains("nested Git")
+        assert r.branches == "main\n"
+    }
+}
+
+test "a leaked login is not committed" {
+    provide { std.sys.Host } {
+        let r = job("echo \"x$$CLAUDE_CODE_OAUTH_TOKEN\" > a.txt; $DONE", MINUTE)?
+        assert r.job.status == "failed" && r.job.why.contains("login")
+        assert r.branches == "main\n"
+    }
+}
+
+test "the agent has no privileges and no other way out" {
+    provide { std.sys.Host } {
+        let script = r#"
+id -u; grep CapEff /proc/self/status; tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '
+touch /usr/x 2>/dev/null && echo wrote-usr
+socat -T2 - TCP:1.1.1.1:80,connect-timeout=2 </dev/null 2>/dev/null && echo reached
+ls /home; test -e /run && echo run; tail -n 1
+"#
+        let r = job("$script$DONE", MINUTE)?
+        assert r.job.status == "unchanged"
+        assert r.log.starts_with("1000\nCapEff:\t0000000000000000\nlo\nagent\nChange a.txt\n")
+    }
+}

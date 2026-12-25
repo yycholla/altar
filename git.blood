@@ -4,7 +4,8 @@ namespace foundry
 @derive(Show)
 pub struct GitError { pub why: str }
 
-priv fn git_env(repo: str, env: Vec<str>, args: Vec<str>) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+/// Runs Git in `repo` with `env` added to the environment.
+pub fn git_env(repo: str, env: Vec<str>, args: Vec<str>) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
     let c = std.sys.command("/usr/bin/env")
     for e in env { c.args.push(e.clone()) }
     for a in ["git", "-C", repo.clone()] { c.args.push(a.clone()) }

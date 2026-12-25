@@ -1,0 +1,140 @@
+namespace foundry
+
+/// One task given to the agent once. It is written when the job starts and again when it ends,
+/// so a job that still says `running` after foundry has gone was interrupted.
+@derive(std.Json)
+pub struct Job {
+    pub id: str, pub repo: str, pub base: str, pub task: str,
+    /// `running`, `failed`, `unchanged` or `committed`.
+    pub status: str,
+    pub why: str, pub branch: str, pub commit: str,
+    pub cost_usd: f64, pub turns: u64,
+}
+
+priv const RULES_FOR_AGENT: str = r#"You are making one change to the Blood project in /work. Nobody can answer questions, so decide for yourself and say what you decided at the end.
+
+- Your result is the files you leave in /work. Commits you make are thrown away.
+- Add tests for what you change. Do not remove, rename or weaken a test.
+- Leave package.blood, workspace.blood, package.lock and blood-lint.json alone unless the task needs it. A person must approve such a change.
+- Before you finish, `blood test`, `blood check` and `blood lint` must pass.
+- There is no network. The blood skill describes the language.
+
+The task:
+
+"#
+
+pub fn Job.save(j: Job, state: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$state/jobs/${j.id}/job.json", std.json.encode(j))?
+}
+
+/// A one-commit repository with the files of `base`, for the agent to work in.
+priv fn prepare(repo: str, base: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError } {
+    let work = "$dir/work"
+    export_commit(repo, base, work)?
+    let _ = git(work, ["init", "-q", "-b", "work"])?
+    let _ = git(work, ["config", "user.name", "agent"])?
+    let _ = git(work, ["config", "user.email", "agent@localhost"])?
+    let _ = git(work, ["add", "-A", "-f"])?
+    let _ = git(work, ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "Base"])?
+}
+
+/// Whether any file in `tree` contains the text stored at `secret`.
+priv fn holds(repo: str, tree: str, secret: str) -> bool needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let out = std.sys.Process.run_status(std.sys.argv_command(["git", "-C", repo.clone(), "grep", "-q", "-a", "-F", "-f", secret.clone(), tree.clone()]))?
+    match out.status {
+        .Code { code: 0 } => true,
+        .Code { code: 1 } => false,
+        _ => fail Broken { why: "the agent's files could not be searched for its login: ${out.stderr.trim()}" },
+    }
+}
+
+/// Empty files at the top of `work` that `base` does not have. Claude Code hides the login from the
+/// commands it runs with a sandbox of its own, which leaves such files (`.env`, `package.json`).
+priv fn leftovers(repo: str, base: str, work: str) -> Vec<str> needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    let find = std.sys.command("/usr/bin/find")
+    find.args = [work.clone(), "-maxdepth", "1", "-type", "f", "-empty", "-printf", "%f\\0"]
+    let known = paths(git(repo, ["ls-tree", "-z", "--name-only", base.clone()])?)
+    paths(std.sys.Process.run_status(find)?.stdout).filter { p => !known.contains(p) }
+}
+
+/// Stores the agent's files as a tree in `repo`. The agent could have written anything into its
+/// `.git`, and Git runs commands named there, so that folder is never read.
+priv fn collect(repo: str, base: str, dir: str) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let work = "$dir/work"
+    let find = std.sys.command("/usr/bin/find")
+    find.args = [work.clone(), "-mindepth", "2", "-name", ".git", "-print", "-quit"]
+    let inner = std.sys.Process.run_status(find)?
+    if inner.status != (std.sys.Exit.Code { code: 0 }) || !inner.stdout.is_empty() {
+        fail Broken { why: "the agent left a nested Git repository or a folder that can't be read" }
+    }
+    let git_dir = git(repo, ["rev-parse", "--absolute-git-dir"])?.trim().clone()
+    let env: Vec<str> = ["GIT_DIR=$git_dir", "GIT_WORK_TREE=$work", "GIT_INDEX_FILE=$dir/new.index"]
+    let _ = git_env(work, env, ["read-tree", base.clone()])?
+    let add: Vec<str> = ["-c", "core.fsmonitor=false", "add", "-A", "--", "."]
+    for p in leftovers(repo, base, work)? { add.push(":(exclude,literal)$p") }
+    let _ = git_env(work, env, add)?
+    git_env(work, env, ["write-tree"])?.trim().clone()
+}
+
+/// The first line of the task, short enough for a commit title.
+pub fn title(task: str) -> str {
+    let line = task.trim().lines()[0].clone()
+    if line.len() <= 72 { return line }
+    let end = line.floor_char_boundary(69)
+    "${line[0..end]}..."
+}
+
+/// Gives `task` to the agent on a copy of `base` and commits what it leaves to a new branch.
+/// Nothing else in `repo` changes.
+pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    std.sys.Fs.make_dir_all("$state/jobs")?
+    let home = make_dir_in("$state/jobs")?
+    let j = Job {
+        id: base_name(home), repo: repo.clone(), base: commit_id(repo, base)?, task: task.clone(),
+        status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
+    }
+    j.save(state)?
+    let dir = make_dir()?
+    defer drop_dir(dir)
+    let done = try work_on(mut j, tools, a, dir, "$home/agent.jsonl")
+    if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
+    j.save(state)?
+    j
+}
+
+/// Every way a job can go wrong ends as text in its record.
+priv fn work_on(mut j: Job, tools: Tools, a: Agent, dir: str, log: str) needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    try { attempt(mut j, tools, a, dir, log)? } catch {
+        GitError { why } | Broken { why } => fail Broken { why },
+        std.sys.IoError { path, kind } => fail Broken { why: "$path: $kind" },
+        std.Malformed { .. } => fail Broken { why: "the agent's log is not text" },
+    }
+}
+
+priv fn attempt(mut j: Job, tools: Tools, a: Agent, dir: str, log: str) needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, std.Malformed, Broken } {
+    prepare(j.repo, j.base, dir)?
+    std.sys.write_text("$dir/task", "$RULES_FOR_AGENT${j.task}\n")?
+    let r = run_agent(tools, a, dir, log)?
+    j.cost_usd = r.cost_usd
+    j.turns = r.turns
+    j.why = r.why.clone()
+    if !r.ok { j.status = "failed"; return }
+    let tree = collect(j.repo, j.base, dir)?
+    if tree == git(j.repo, ["rev-parse", "${j.base}^{tree}"])?.trim() { j.status = "unchanged"; return }
+    std.sys.write_text("$dir/secret", a.token)?
+    if holds(j.repo, tree, "$dir/secret")? {
+        fail Broken { why: "the agent's login is in its files, so nothing was committed" }
+    }
+    let who: Vec<str> = [
+        "GIT_AUTHOR_NAME=Claude Code", "GIT_AUTHOR_EMAIL=noreply@anthropic.com",
+        "GIT_COMMITTER_NAME=foundry", "GIT_COMMITTER_EMAIL=foundry@localhost",
+    ]
+    let message = "${title(j.task)}\n\n${j.task.trim()}\n\nFoundry-Job: ${j.id}"
+    let id = git_env(j.repo, who, ["commit-tree", tree, "-p", j.base.clone(), "-m", message])?.trim().clone()
+    let branch = "foundry/${j.id}"
+    // The empty old value makes Git refuse a branch that already exists.
+    let _ = git(j.repo, ["update-ref", "refs/heads/$branch", id.clone(), ""])?
+    j.commit = id
+    j.branch = branch
+    j.status = "committed"
+}
