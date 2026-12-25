@@ -70,8 +70,10 @@ This is the same desk, compiled to WebAssembly. Below 900 points of width it sho
 
 Whoever can use the page can start agents and merge. So `foundry-web` listens on 127.0.0.1 only and answers nobody but the `--user`s (repeat it for more than one), which it knows by the `Tailscale-User-Login` header that `tailscale serve` sets. That makes two rules:
 
-- Put nothing in front of it but `tailscale serve`, because any other proxy would pass on a header that a visitor made up. Programs on the same machine can make it up too.
+- Put nothing in front of it but `tailscale serve` or `desk/door.py`, because any other proxy would pass on a header that a visitor made up. Programs on the same machine can make it up too.
 - A device with a tag has no user, so it can't open the page.
+
+If `tailscale serve` asks for root and you can't give it, `desk/door.py 10443 8790` does its part for this one page: it listens on the tailnet address, asks Tailscale who is there and sets the header itself. The link is plain `http` then. Tailscale still encrypts it between the devices.
 
 `desk/build` changes a few lines in its copy of the host scripts of `ui.web`, and stops if a new version no longer has them. `desk/web` adds what those scripts lack: pictures, strokes, text of several lines, scrolling with a finger and a message field. Letters are painted, so a chat can't be selected or searched, and a screen reader finds the buttons and fields but not the text.
 
