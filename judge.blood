@@ -1,0 +1,225 @@
+namespace foundry
+
+/// What one Blood command answered.
+pub struct Run { pub code: Option<u8>, pub out: str, pub err: str }
+
+/// Everything the verdict depends on. `judge` reads nothing else.
+pub struct Evidence {
+    pub changed: Vec<str>,
+    pub files: Vec<str>,
+    /// Each `package.blood` of the commit: its folder (empty for the root) and text.
+    pub manifests: Vec<(str, str)>,
+    pub check: Run,
+    pub lint: Run,
+    pub tests: Run,
+    pub map: Run,
+    pub base_tests: Run,
+    pub base_map: Run,
+}
+
+/// `Pass` can merge. `Ask` needs a person to approve what `asks` lists.
+@derive(Copy, Eq)
+pub enum Outcome { Pass, Fail, Ask }
+
+pub struct Findings { pub fails: Vec<str>, pub asks: Vec<str> }
+
+pub fn Findings.outcome(f: Findings) -> Outcome {
+    if f.fails.len() > 0 { .Fail } else if f.asks.len() > 0 { .Ask } else { .Pass }
+}
+
+pub fn Run.ok(r: Run) -> bool { r.code is .Some(c) && c == 0 }
+
+/// The first lines of what a failed command said.
+pub fn Run.said(r: Run) -> str {
+    let text = if r.err.trim().is_empty() { r.out.trim() } else { r.err.trim() }
+    let end = text.floor_char_boundary(std.num.min(text.len(), 600))
+    if r.code is .None { return "it was stopped" }
+    text[0..end].clone()
+}
+
+priv fn count(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(n) = v.get_view(key) else { return .None }
+    n.as_u64()
+}
+
+/// The test names in a report of `blood --json test`, or `None` if it isn't a complete report.
+priv fn test_names(report: str) -> Option<Set<str>> {
+    let v = std.json.Value.parse(report) catch { std.json.Bad { .. } => return .None }
+    let .Some(choices) = v.get_view("choices") else { return .None }
+    let .Some(refusals) = v.get_view("refusals") else { return .None }
+    if refusals.len() > 0 { return .None }
+    let names: Set<str> = Set.new()
+    for i in 0..choices.len() {
+        let .Some(c) = choices.at_view(i) else { return .None }
+        let .Some(name) = c.get_view("name") else { return .None }
+        names.insert(name.as_str() ?? "")
+    }
+    .Some(names)
+}
+
+priv fn text(v: std.json.Value, key: str) -> str {
+    let .Some(t) = v.get_view(key) else { return "" }
+    t.as_str() ?? ""
+}
+
+priv fn finished(choice: std.json.Value) -> bool {
+    let .Some(seen) = choice.get_view("observation") else { return false }
+    text(seen, "stop") == "Complete"
+}
+
+/// A test's name and why it failed, without the backtrace.
+priv fn failure(choice: std.json.Value) -> str {
+    let out = text(choice, "name")
+    let .Some(seen) = choice.get_view("observation") else { return out }
+    for line in text(seen, "detail").lines() {
+        if line == "backtrace:" { break }
+        if !line.is_empty() { out.push(": $line") }
+    }
+    out
+}
+
+priv fn judge_tests(e: Evidence, mut f: Findings) {
+    let .Some(now) = test_names(e.tests.out) else {
+        f.fails.push("blood test gave no complete report: ${e.tests.said()}")
+        return
+    }
+    let v = std.json.Value.parse(e.tests.out) catch { std.json.Bad { .. } => return }
+    let picked = count(v, "picked") ?? 0
+    let passed = count(v, "passed") ?? 0
+    if picked == 0 { f.fails.push("there are no tests") }
+    else if !e.tests.ok() || passed != picked || (count(v, "omitted") ?? 1) != 0 {
+        f.fails.push("$passed of $picked tests passed")
+    }
+    if v.get_view("choices") is .Some(choices) {
+        for i in 0..choices.len() {
+            if choices.at_view(i) is .Some(c) && !finished(c) { f.fails.push("test failed: ${failure(c)}") }
+        }
+    }
+    let .Some(before) = test_names(e.base_tests.out) else {
+        f.asks.push("the base's tests can't be listed, so a removed test would go unnoticed")
+        return
+    }
+    for name in before.items_view() {
+        if !now.contains(name) { f.fails.push("test is gone: $name") }
+    }
+}
+
+pub fn base_name(path: str) -> str { path[(folder(path).len() + (if path.contains("/") { 1 } else { 0 }))..path.len()].clone() }
+
+/// The folder of `path`, empty at the root.
+pub fn folder(path: str) -> str {
+    let parts = path.split("/")
+    parts.truncate(parts.len() - 1)
+    std.text.join(parts, "/")
+}
+
+/// Files that decide what code may do, what it is built from or how it is judged.
+priv fn guarded(path: str) -> bool {
+    let n = base_name(path)
+    n == "package.blood" || n == "workspace.blood" || n == "package.lock" || n == "blood-lint.json" || n == ".gitattributes"
+}
+
+/// The folder of the innermost package that holds `file`.
+priv fn home(manifests: Vec<(str, str)>, file: str) -> str {
+    let best = ""
+    for (dir, _) in manifests {
+        if file.starts_with("$dir/") && dir.len() > best.len() { best = dir.clone() }
+    }
+    best
+}
+
+/// Whether a manifest's own `caps` field is there. Fields of a `Dep` or `Grant` don't count.
+pub fn declares_caps(manifest: str) -> bool {
+    let depth: u64 = 0
+    let i: u64 = 0
+    let quoted = false
+    while i < manifest.len() {
+        let c = manifest.byte(i)
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true }
+        else if c == '/' && i + 1 < manifest.len() && manifest.byte(i + 1) == '/' {
+            while i < manifest.len() && manifest.byte(i) != '\n' { i += 1 }
+        } else if c == '{' || c == '[' { depth += 1 }
+        else if (c == '}' || c == ']') && depth > 0 { depth -= 1 }
+        else if depth == 1 && c == 'c' && i > 0 && !word(manifest.byte(i - 1)) && manifest[i..manifest.len()].starts_with("caps") {
+            let j = i + 4
+            while j < manifest.len() && (manifest.byte(j) == ' ' || manifest.byte(j) == '\n') { j += 1 }
+            if j < manifest.len() && manifest.byte(j) == ':' { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// The services a signature names in its `needs { .. }`.
+pub fn needs_of(sig: str) -> Vec<str> {
+    let start = (sig.find("needs {") catch { NotFound { .. } => return [] }) + 7
+    let end = sig.find_from("}", start) catch { NotFound { .. } => return [] }
+    let out: Vec<str> = []
+    let list = sig[start..end].clone()
+    for part in list.split(",") { if !part.trim().is_empty() { out.push(part.trim().clone()) } }
+    out
+}
+
+/// `folder service` for every service a package's public functions need, and `folder main` for
+/// every package with a program.
+priv fn authority(map: Run, manifests: Vec<(str, str)>) -> Option<Set<str>> {
+    if !map.ok() { return .None }
+    let v = std.json.Value.parse(map.out) catch { std.json.Bad { .. } => return .None }
+    let .Some(sigs) = v.get_view("sigs") else { return .None }
+    let out: Set<str> = Set.new()
+    for i in 0..sigs.len() {
+        let .Some(s) = sigs.at_view(i) else { return .None }
+        let .Some(file) = s.get_view("file") else { return .None }
+        let .Some(name) = s.get_view("name") else { return .None }
+        let .Some(sig) = s.get_view("sig") else { return .None }
+        let dir = home(manifests, file.as_str() ?? "")
+        for need in needs_of(sig.as_str() ?? "") { out.insert("$dir $need") }
+        if (name.as_str() ?? "").ends_with(".main") { out.insert("$dir main") }
+    }
+    .Some(out)
+}
+
+priv fn label(dir: str) -> str { if dir.is_empty() { "the root package" } else { dir.clone() } }
+
+priv fn judge_authority(e: Evidence, mut f: Findings) {
+    let .Some(now) = authority(e.map, e.manifests) else {
+        f.fails.push("blood map gave no signatures: ${e.map.said()}")
+        return
+    }
+    for (dir, text) in e.manifests {
+        if now.contains("$dir main") && !declares_caps(text) {
+            f.asks.push("${label(dir)} has a program but no `caps`, so the program may use anything")
+        }
+    }
+    let .Some(before) = authority(e.base_map, e.manifests) else {
+        f.asks.push("the base's signatures can't be read, so new access would go unnoticed")
+        return
+    }
+    for item in now.items_view() {
+        let at = item.find(" ") ?? 0
+        let need = item[at + 1..item.len()].clone()
+        if need != "main" && !before.contains(item) { f.asks.push("${label(item[0..at].clone())} now needs $need") }
+    }
+}
+
+/// Decides from the evidence alone, so the same evidence always gives the same findings.
+pub fn judge(e: Evidence) -> Findings {
+    let f = Findings { fails: [], asks: [] }
+    for p in e.files {
+        if p.starts_with(".blood/") || p.contains("/.blood/") { f.fails.push("a Blood store is committed: $p") }
+    }
+    if e.check.ok() {
+        if !e.lint.ok() { f.fails.push("blood lint: ${e.lint.said()}") }
+        judge_tests(e, mut f)
+        judge_authority(e, mut f)
+    } else {
+        // Every other command stops at the same error, so repeating it would only add noise.
+        f.fails.push("blood check: ${e.check.said()}")
+    }
+    for p in e.changed { if guarded(p) { f.asks.push("$p changed") } }
+    f
+}

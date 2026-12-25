@@ -1,0 +1,112 @@
+namespace foundry.judge_tests
+
+priv fn answer(code: u8, out: str) -> foundry.Run { foundry.Run { code: .Some(code), out: out.clone(), err: "" } }
+
+/// A report as `blood --json test` writes it, with every test passed.
+priv fn report(names: Vec<str>) -> str {
+    let list = std.text.join(names.map { n => "{\"name\":\"$n\",\"observation\":{\"stop\":\"Complete\"}}" }, ",")
+    let n = names.len()
+    "{\"choices\":[$list],\"refusals\":[],\"picked\":$n,\"passed\":$n,\"omitted\":0}"
+}
+
+priv fn sigs(sig: str, name: str) -> foundry.Run {
+    answer(0, "{\"sigs\":[{\"name\":\"$name\",\"file\":\"app/a.blood\",\"sig\":\"$sig\"}]}")
+}
+
+/// Evidence for a change that breaks no rule.
+priv fn clean() -> foundry.Evidence {
+    foundry.Evidence {
+        changed: ["app/a.blood"], files: ["app/a.blood"], manifests: [("app", "Package { name: \"app\" }")],
+        check: answer(0, ""), lint: answer(0, ""), tests: answer(0, report(["t.one", "t.two"])),
+        map: sigs("fn f()", "app.f"), base_tests: answer(0, report(["t.one"])), base_map: sigs("fn f()", "app.f"),
+    }
+}
+
+test "a clean change passes" { assert foundry.judge(clean()).outcome() == .Pass }
+
+test "each failed command fails the change" {
+    let a = clean()
+    a.check = answer(1, "bad type")
+    assert foundry.judge(a).fails == ["blood check: bad type"]
+    let b = clean()
+    b.lint = answer(1, "warning")
+    assert foundry.judge(b).fails == ["blood lint: warning"]
+    let c = clean()
+    c.check = foundry.Run { code: .None, out: "", err: "" }
+    assert foundry.judge(c).fails == ["blood check: it was stopped"]
+}
+
+test "a success status without a full report is not a pass" {
+    let e = clean()
+    for out in ["", "{}", "{\"choices\":[]}", "{\"choices\":[{\"name\":\"t.one\"}],\"refusals\":[\"x\"],\"picked\":1,\"passed\":1,\"omitted\":0}"] {
+        e.tests = answer(0, out)
+        assert foundry.judge(e).outcome() == .Fail
+    }
+}
+
+test "no tests, a failed test and an omitted test fail" {
+    let e = clean()
+    e.base_tests = answer(2, report([]))
+    e.tests = answer(2, report([]))
+    assert foundry.judge(e).fails == ["there are no tests"]
+    e.tests = answer(1, "{\"choices\":[{\"name\":\"t\",\"observation\":{\"stop\":\"Failed\",\"detail\":\"assert failed\\n4 != 5\\nbacktrace:\\n #0\"}}],\"refusals\":[],\"picked\":1,\"passed\":0,\"omitted\":0}")
+    assert foundry.judge(e).fails == ["0 of 1 tests passed", "test failed: t: assert failed: 4 != 5"]
+    e.tests = answer(0, report(["t"]).replace("\"omitted\":0", "\"omitted\":1"))
+    assert foundry.judge(e).fails == ["1 of 1 tests passed"]
+}
+
+test "a test that never ran fails even when the totals look right" {
+    let e = clean()
+    e.tests = answer(0, "{\"choices\":[{\"name\":\"t.one\",\"observation\":null}],\"refusals\":[],\"picked\":1,\"passed\":1,\"omitted\":0}")
+    assert foundry.judge(e).fails == ["test failed: t.one"]
+}
+
+test "a test that disappears fails even when the count grows" {
+    let e = clean()
+    e.tests = answer(0, report(["t.two", "t.three", "t.four"]))
+    assert foundry.judge(e).fails == ["test is gone: t.one"]
+}
+
+test "new access asks, known access does not" {
+    let e = clean()
+    e.map = sigs("fn f() needs { std.sys.Net, std.sys.Fs } fails { E }", "app.f")
+    e.base_map = sigs("fn f() needs { std.sys.Fs }", "app.f")
+    assert foundry.judge(e).asks == ["app now needs std.sys.Net"]
+}
+
+test "a program without caps asks" {
+    let e = clean()
+    e.map = sigs("fn main()", "app.main")
+    e.base_map = sigs("fn main()", "app.main")
+    assert foundry.judge(e).outcome() == .Ask
+    e.manifests = [("app", "Package { name: \"app\"\n caps: [] }")]
+    assert foundry.judge(e).outcome() == .Pass
+}
+
+test "an unreadable base asks" {
+    let e = clean()
+    e.base_tests = answer(1, "")
+    e.base_map = answer(1, "")
+    assert foundry.judge(e).asks.len() == 2
+}
+
+test "guarded files ask and failure wins over asking" {
+    let e = clean()
+    e.changed = ["package.blood", "x/package.lock", "workspace.blood", "blood-lint.json", "my_package.blood"]
+    let f = foundry.judge(e)
+    assert f.asks.len() == 4 && f.outcome() == .Ask
+    e.check = answer(1, "no")
+    assert foundry.judge(e).outcome() == .Fail
+}
+
+test "a committed store fails" {
+    let e = clean()
+    e.files = ["app/.blood/pkgs/x"]
+    assert foundry.judge(e).outcome() == .Fail
+}
+
+test "only a package's own caps count" {
+    assert foundry.declares_caps("Package {\n    name: \"a\"\n    caps: []\n}")
+    assert !foundry.declares_caps("Package { deps: [Dep { name: \"h\", caps: [.Net] }] }")
+    assert !foundry.declares_caps("Package {\n    // caps: []\n    name: \"caps: []\"\n    test_caps: [.Fs]\n}")
+}

@@ -1,0 +1,38 @@
+namespace foundry
+
+/// A Git command that failed, with what Git said.
+@derive(Show)
+pub struct GitError { pub why: str }
+
+priv fn git_env(repo: str, env: Vec<str>, args: Vec<str>) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    let c = std.sys.command("/usr/bin/env")
+    for e in env { c.args.push(e.clone()) }
+    for a in ["git", "-C", repo.clone()] { c.args.push(a.clone()) }
+    for a in args { c.args.push(a.clone()) }
+    let out = std.sys.Process.run_status(c)?
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail GitError { why: "git ${args[0]}: ${out.stderr.trim()}" } }
+    out.stdout
+}
+
+pub fn git(repo: str, args: Vec<str>) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    git_env(repo, [], args)?
+}
+
+/// The full id of the commit that `name` stands for.
+pub fn commit_id(repo: str, name: str) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    git(repo, ["rev-parse", "--verify", "--end-of-options", "$name^{commit}"])?.trim().clone()
+}
+
+/// Writes the files of `commit` into `dir`. It uses an index of its own, so the repository's
+/// index and working tree stay as they are.
+pub fn export_commit(repo: str, commit: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError } {
+    let index: Vec<str> = ["GIT_INDEX_FILE=$dir.index"]
+    let _ = git_env(repo, index, ["read-tree", commit.clone()])?
+    std.sys.Fs.make_dir_all("$dir/.blood")?
+    let _ = git_env(repo, index, ["checkout-index", "--all", "--prefix=$dir/"])?
+}
+
+/// The paths in a NUL-separated Git listing.
+pub fn paths(listing: str) -> Vec<str> {
+    listing.split("\0").filter { p => !p.is_empty() }
+}

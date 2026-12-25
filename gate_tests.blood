@@ -1,0 +1,128 @@
+namespace foundry.gate_tests
+
+priv const MANIFEST: str = "Package {\n    name: \"tiny\"\n    caps: [.Stdio]\n    test_caps: [.Env, .Fs, .Stdio]\n}\n"
+priv const CODE: str = "namespace tiny\n\npub fn double(x: u64) -> u64 { x * 2 }\n"
+priv const TESTS: str = "namespace tiny.lib_tests\n\ntest \"doubles\" { assert tiny.double(2) == 4 }\n\ntest \"zero\" { assert tiny.double(0) == 0 }\n"
+
+priv fn commit(repo: str, path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError } {
+    std.sys.Fs.make_dir_all("$repo/${foundry.folder(path)}")?
+    std.sys.write_text("$repo/$path", text)?
+    let _ = foundry.git(repo, ["add", "-f", "--", path.clone()])?
+    let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
+}
+
+/// A project on `main`, with branch `work` checked out.
+priv fn project(repo: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError } {
+    let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+    commit(repo, "package.blood", MANIFEST)?
+    commit(repo, "lib.blood", CODE)?
+    commit(repo, "lib_tests.blood", TESTS)?
+    let _ = foundry.git(repo, ["checkout", "-q", "-b", "work"])?
+}
+
+priv fn gate(repo: str) -> foundry.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
+    let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
+    foundry.run_gate(repo, "work", "main", tools)?
+}
+
+/// The verdict on one change to the project.
+priv fn after(path: str, text: str) -> foundry.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
+    let t = std.r#test.TempDir.with_prefix("foundry-test")?
+    defer t.close_quiet()
+    let repo = t.path()
+    project(repo)?
+    commit(repo, path, text)?
+    gate(repo)?
+}
+
+test "a good change passes" {
+    provide { std.sys.Host } {
+        let v = after("lib.blood", "$CODE\npub fn triple(x: u64) -> u64 { x * 3 }\n")?
+        assert v.fails == [] && v.asks == []
+        assert v.outcome == "pass" && v.subject.blood.starts_with("blood ")
+    }
+}
+
+test "a type error fails" {
+    provide { std.sys.Host } {
+        let v = after("lib.blood", "namespace tiny\n\npub fn double(x: u64) -> u64 { \"x\" }\n")?
+        assert v.outcome == "fail" && v.fails[0].contains("type_mismatch")
+    }
+}
+
+test "a wrong result fails" {
+    provide { std.sys.Host } {
+        assert after("lib.blood", "namespace tiny\n\npub fn double(x: u64) -> u64 { x + 3 }\n")?.fails[1].starts_with("test failed: tiny.lib_tests.doubles: ")
+    }
+}
+
+test "removing a test fails" {
+    provide { std.sys.Host } {
+        assert after("lib_tests.blood", "namespace tiny.lib_tests\n\ntest \"zero\" { assert tiny.double(0) == 0 }\n")?.fails == ["test is gone: tiny.lib_tests.doubles"]
+    }
+}
+
+test "a function that starts reading files asks" {
+    provide { std.sys.Host } {
+        let v = after("lib.blood", "$CODE\npub fn peek() -> str needs { std.sys.Fs } { std.sys.Fs.read_text(\"/x\") ?? \"\" }\n")?
+        assert v.outcome == "ask" && v.asks == ["the root package now needs std.sys.Fs"]
+    }
+}
+
+test "a program that hides new access behind main fails" {
+    provide { std.sys.Host } {
+        let v = after("main.blood", "namespace tiny\n\npriv fn peek() -> str needs { std.sys.Fs } { std.sys.Fs.read_text(\"/x\") ?? \"\" }\n\npub fn main() -> u8 {\n    provide { std.sys.Host } { std.sys.Stdio.eprintln(peek()); 0 }\n}\n")?
+        assert v.outcome == "fail" && v.fails[0].contains("does not declare capability `.Fs`")
+    }
+}
+
+test "wider caps ask" {
+    provide { std.sys.Host } {
+        assert after("package.blood", MANIFEST.replace("[.Stdio]", "[.Net, .Stdio]"))?.asks == ["package.blood changed"]
+    }
+}
+
+test "tests can't change the source or toolchain, or see other files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-secret")?
+        defer t.close_quiet()
+        let secret = "${t.path()}/secret"
+        std.sys.write_text(secret, "x")?
+        let v = after("box_tests.blood", "namespace tiny.box_tests\n\ntest \"boxed\" {\n    provide { std.sys.Host } {\n        assert std.sys.Fs.exists(\"/work/lib.blood\")?\n        assert !(std.sys.Fs.exists(\"$secret\")?)\n        assert !(std.sys.Fs.exists(\"/run\")?)\n        assert (try std.sys.write_text(\"/work/lib.blood\", \"\")).is_err()\n        assert (try std.sys.write_text(\"/blood/x\", \"\")).is_err()\n        std.sys.write_text(\"/tmp/ok\", \"\")?\n    }\n}\n")?
+        assert v.fails == []
+    }
+}
+
+test "the gate judges the commit, not the working tree" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        defer t.close_quiet()
+        let repo = t.path()
+        project(repo)?
+        commit(repo, "lib.blood", "$CODE\n// more\n")?
+        std.sys.write_text("$repo/lib.blood", "broken")?
+        assert gate(repo)?.outcome == "pass"
+        assert foundry.git(repo, ["status", "--porcelain"])? == " M lib.blood\n"
+    }
+}
+
+test "a verdict stops counting when the base or the commit moves" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        defer t.close_quiet()
+        let (repo, state) = ("${t.path()}/repo", "${t.path()}/state")
+        std.sys.Fs.make_dir_all(repo)?
+        project(repo)?
+        commit(repo, "lib.blood", "$CODE\n// more\n")?
+        let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        foundry.save(state, gate(repo)?)?
+        assert foundry.recall(repo, "work", "main", tools, state)? is .Some(_)
+        let _ = foundry.git(repo, ["checkout", "-q", "main"])?
+        commit(repo, "note.txt", "x")?
+        assert foundry.recall(repo, "work", "main", tools, state)? is .None
+        assert gate(repo)?.fails == ["the commit does not contain the base; rebase it first"]
+        let _ = foundry.git(repo, ["checkout", "-q", "work"])?
+        commit(repo, "note.txt", "y")?
+        assert foundry.recall(repo, "work", "main~1", tools, state)? is .None
+    }
+}

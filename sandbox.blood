@@ -1,0 +1,43 @@
+namespace foundry
+
+/// The folders on this machine that a sandbox may read.
+pub struct Tools { pub blood: str, pub packages: str }
+
+/// The longest one Blood command may run.
+priv const LIMIT_NS: u64 = 600_000_000_000
+
+pub fn Tools.find() -> Option<Tools> needs { std.sys.Env } {
+    let .Some(home) = std.sys.home_dir() else { return .None }
+    let packages = std.sys.Env.var("BLOOD_PKG_CACHE") ?? "$home/.cache/blood/pkgs"
+    .Some(Tools { blood: "$home/.blood", packages })
+}
+
+/// `blood ARGS` in a sandbox of its own. It has no network and sees only `/usr`, the toolchain,
+/// the package cache and `source`, all read-only. Its store starts empty, so no earlier verdict
+/// is reused. The home folder links to the toolchain, so a project that starts `blood` itself works.
+pub fn boxed(tools: Tools, source: str, args: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command("/usr/bin/bwrap")
+    c.args = [
+        "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+        "--setenv", "PATH", "/blood/bin:/usr/bin",
+        "--setenv", "HOME", "/tmp/home",
+        "--setenv", "BLOOD_DB", "/tmp/store",
+        "--setenv", "BLOOD_OFFLINE", "1",
+        "--setenv", "BLOOD_PKG_CACHE", "/packages",
+        "--ro-bind", "/usr", "/usr",
+        "--symlink", "usr/bin", "/bin",
+        "--symlink", "usr/lib", "/lib",
+        "--symlink", "usr/lib", "/lib64",
+        "--ro-bind", tools.blood.clone(), "/blood",
+        "--ro-bind-try", tools.packages.clone(), "/packages",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--symlink", "/blood", "/tmp/home/.blood",
+        "--ro-bind", source.clone(), "/work",
+        "--tmpfs", "/work/.blood",
+        "--chdir", "/work",
+        "blood",
+    ]
+    for a in args { c.args.push(a.clone()) }
+    c.timeout_ns = LIMIT_NS
+    c
+}

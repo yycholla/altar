@@ -1,0 +1,8 @@
+Package {
+    name: "foundry"
+    version: "0.1.0"
+    entry: "foundry.main"
+    toolchain: "0.0.22"
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

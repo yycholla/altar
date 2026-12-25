@@ -1,0 +1,113 @@
+namespace foundry
+
+/// Changes whenever the gate's rules do, so older verdicts stop counting.
+pub const RULES: u64 = 1
+
+/// What a verdict is about. A verdict counts only while all of it still holds.
+@derive(Eq, std.Json)
+pub struct Subject { pub commit: str, pub base: str, pub blood: str, pub rules: u64 }
+
+@derive(std.Json)
+pub struct Verdict { pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str> }
+
+/// The gate could not run, which says nothing about the commit.
+@derive(Show)
+pub struct Broken { pub why: str }
+
+pub fn Outcome.text(o: Outcome) -> str { match o { .Pass => "pass", .Fail => "fail", .Ask => "ask" } }
+
+priv fn run_all(cmds: Vec<std.sys.Command>) -> Vec<Run> needs { std.sys.Process } fails { std.sys.IoError } {
+    let runs: Vec<Run> = []
+    for o in std.sys.run_batch(cmds, 3)? {
+        let code: Option<u8> = match o.status { .Code { code } => .Some(code), _ => .None }
+        runs.push(Run { code, out: o.stdout.clone(), err: o.stderr.clone() })
+    }
+    runs
+}
+
+priv fn blood_version(tools: Tools, source: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let r = run_all([boxed(tools, source, ["--version"])])?
+    if !r[0].ok() { fail Broken { why: "blood does not start in the sandbox: ${r[0].said()}" } }
+    r[0].out.trim().clone()
+}
+
+priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError } {
+    let (head, base) = ("$dir/head", "$dir/base")
+    export_commit(repo, s.base, base)?
+    let files = paths(git(repo, ["ls-tree", "-r", "-z", "--name-only", s.commit.clone()])?)
+    let manifests: Vec<(str, str)> = []
+    for p in files {
+        if base_name(p) == "package.blood" { manifests.push((folder(p), git(repo, ["show", "${s.commit}:$p"])?)) }
+    }
+    let r = run_all([
+        boxed(tools, head, ["check"]),
+        boxed(tools, head, ["lint"]),
+        boxed(tools, head, ["--json", "test", "--all-reaching"]),
+        boxed(tools, head, ["--json", "map", "--sig", "--all"]),
+        boxed(tools, base, ["--json", "test", "--list", "--all-reaching"]),
+        boxed(tools, base, ["--json", "map", "--sig", "--all"]),
+    ])?
+    r.reverse()
+    Evidence {
+        changed: paths(git(repo, ["diff", "--name-only", "--no-renames", "-z", s.base.clone(), s.commit.clone()])?),
+        files, manifests,
+        check: r.pop() ?? lost(), lint: r.pop() ?? lost(), tests: r.pop() ?? lost(), map: r.pop() ?? lost(),
+        base_tests: r.pop() ?? lost(), base_map: r.pop() ?? lost(),
+    }
+}
+
+priv fn lost() -> Run { Run { code: .None, out: "", err: "" } }
+
+priv fn make_dir() -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let c = std.sys.command("/usr/bin/mktemp")
+    c.args = ["-d", "-t", "foundry.XXXXXXXX"]
+    let out = std.sys.Process.run_status(c)?
+    if out.stdout.trim().is_empty() { fail Broken { why: "no temporary folder: ${out.stderr.trim()}" } }
+    out.stdout.trim().clone()
+}
+
+priv fn drop_dir(dir: str) needs { std.sys.Process } {
+    let c = std.sys.command("/usr/bin/rm")
+    c.args = ["-rf", "--", dir.clone()]
+    let _ = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return }
+}
+
+/// Resolves both names and unpacks the commit into `dir/head`, where the version it pins is read.
+priv fn subject(repo: str, commit: str, base: str, tools: Tools, dir: str) -> Subject needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let id = commit_id(repo, commit)?
+    export_commit(repo, id, "$dir/head")?
+    Subject { base: commit_id(repo, base)?, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES }
+}
+
+/// Judges `commit` as the next state of `base`.
+pub fn run_gate(repo: str, commit: str, base: str, tools: Tools) -> Verdict needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let dir = make_dir()?
+    defer drop_dir(dir)
+    let s = subject(repo, commit, base, tools, dir)?
+    if git(repo, ["merge-base", s.base.clone(), s.commit.clone()])?.trim() != s.base {
+        return Verdict { subject: s, outcome: "fail", fails: ["the commit does not contain the base; rebase it first"], asks: [] }
+    }
+    let f = judge(gather(repo, tools, s, dir)?)
+    Verdict { subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks }
+}
+
+priv fn record_path(state: str, s: Subject) -> str { "$state/${s.commit}-${s.base}.json" }
+
+pub fn save(state: str, v: Verdict) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(state)?
+    std.sys.Fs.write_atomic(record_path(state, v.subject), std.json.encode(v))?
+}
+
+/// The stored verdict for `commit` on `base` as they are now, if there is one.
+pub fn recall(repo: str, commit: str, base: str, tools: Tools, state: str) -> Option<Verdict> needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let dir = make_dir()?
+    defer drop_dir(dir)
+    let s = subject(repo, commit, base, tools, dir)?
+    let path = record_path(state, s)
+    if !std.sys.Fs.exists(path)? { return .None }
+    let v: Verdict = try { std.json.decode<Verdict>(std.sys.Fs.read_text(path)?)? } catch {
+        std.json.Bad { .. } | std.Malformed { .. } => return .None,
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+    }
+    if v.subject == s { .Some(v) } else { .None }
+}
