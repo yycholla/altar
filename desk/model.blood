@@ -52,8 +52,9 @@ pub fn Stage.halted(s: Stage) -> bool {
 /// Whether the job waits for a person.
 pub fn Stage.waiting(s: Stage) -> bool { s == .Ready || s == .Ask }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 priv enum Kind { Say, Tool, You, Trouble, Answer }
+@derive(std.Json)
 priv struct Event { priv kind: Kind, priv label: str, priv text: str }
 
 priv fn field(v: std.json.Value, key: str) -> str {
@@ -85,6 +86,12 @@ priv fn purpose(input: std.json.Value) -> str {
 /// Agents write Markdown. Without its stars it reads well enough here.
 priv fn plain(text: str) -> str { std.text.replace(text.trim(),"**","") }
 
+/// The result repeats the agent's last words, so it takes their place.
+priv fn add(mut out: Vec<Event>, move e: Event) {
+    if e.kind == .Answer && out.len() > 0 && out[out.len()-1].kind == .Say && out[out.len()-1].text == e.text { out.truncate(out.len()-1) }
+    out.push(move e)
+}
+
 /// What one line of the agent's log shows, which is often nothing.
 priv fn read_line(line: str, mut out: Vec<Event>) {
     let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return }
@@ -92,9 +99,7 @@ priv fn read_line(line: str, mut out: Vec<Event>) {
     if kind == "result" {
         let ok = !yes(v,"is_error") && field(v,"subtype") == "success"
         let said = field(v,"result")
-        // The result repeats the agent's last words.
-        if ok && out.len() > 0 && out[out.len()-1].kind == .Say && out[out.len()-1].text == plain(said) { out.truncate(out.len()-1) }
-        out.push(Event { kind: if ok { .Answer } else { .Trouble }, label: if ok { "Done" } else { "Error" }, text: if said.is_empty() { field(v,"subtype") } else { plain(said) } })
+        add(mut out,Event { kind: if ok { .Answer } else { .Trouble }, label: if ok { "Done" } else { "Error" }, text: if said.is_empty() { field(v,"subtype") } else { plain(said) } })
         return
     }
     if kind != "assistant" && kind != "user" { return }

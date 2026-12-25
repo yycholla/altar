@@ -9,7 +9,7 @@ blood build foundry.main -o foundry
 ./foundry run "Add a --quiet flag" --repo ~/Projects/thing --budget 2
 ```
 
-There is a window for all of this too, see [below](#the-window).
+There is a window for all of this too, see [below](#the-window), and the same thing [in a browser](#in-a-browser).
 
 It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. Run `blood pkg fetch` in the project first, because the gate has no network.
 
@@ -50,13 +50,30 @@ Each job keeps `job.json` and the agent's full log in `~/.local/state/foundry/jo
 ## The window
 
 ```sh
-desk/build          # makes ./foundry-desk, which has to stay beside ./foundry
+desk/build window   # makes ./foundry-desk, which has to stay beside ./foundry
 ./foundry-desk
 ```
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
 
 The window reads the job folder and runs `foundry` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look, and part of its art, come from Bloodpath.
+
+## In a browser
+
+```sh
+desk/build page     # makes ./foundry-web and ./foundry-page, which stay beside ./foundry
+./foundry-web --port 8790 --user you@example.com
+tailscale serve --bg --https=10443 http://127.0.0.1:8790
+```
+
+This is the same desk, compiled to WebAssembly. Below 900 points of width it shows one thing at a time, with buttons for a finger and the old lines above the new ones. `foundry-web` reads the job folder for the page and runs `foundry` for its orders.
+
+Whoever can use the page can start agents and merge. So `foundry-web` listens on 127.0.0.1 only and answers nobody but the `--user`s (repeat it for more than one), which it knows by the `Tailscale-User-Login` header that `tailscale serve` sets. That makes two rules:
+
+- Put nothing in front of it but `tailscale serve`, because any other proxy would pass on a header that a visitor made up. Programs on the same machine can make it up too.
+- A device with a tag has no user, so it can't open the page.
+
+`desk/build` changes a few lines in its copy of the host scripts of `ui.web`, and stops if a new version no longer has them. `desk/web` adds what those scripts lack: pictures, strokes, text of several lines, scrolling with a finger and a message field. Letters are painted, so a chat can't be selected or searched, and a screen reader finds the buttons and fields but not the text.
 
 ## What fails the gate
 

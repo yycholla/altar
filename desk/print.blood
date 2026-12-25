@@ -120,7 +120,7 @@ priv fn print_stamp<Msg>(mut v: ui.View<Msg>, kit: PrintKit, key: str, label: st
     let font = ui.Font.sized(12.0,ui.FACE_USER)
     let text = std.text.ascii_upper_str(label)
     let width = v.measure_text(text,font)+2.0*pad
-    let size = ui.Size { w: width, h: 28.0 }
+    let size = ui.Size { w: width, h: if small(mut v) { 40.0 } else { 28.0 } }
     v.stack(key,ui.Box { w: .Fixed(width), h: .Fixed(size.h) }) { mut v =>
         let id = if v.hover_within(v.last_id()) { kit.bright } else { kit.stamp }
         if id.is_none() {

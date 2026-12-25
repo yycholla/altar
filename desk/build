@@ -1,10 +1,13 @@
 #!/bin/bash
-# Builds ../foundry-desk, or runs the tests with `./build test`. The ui package has C sources, so
-# it is built as a member of a workspace of its own, the way Bloodpath does it.
+# Builds ../foundry-desk, the window, and ../foundry-web with ../foundry-page, the same desk for a
+# browser. `./build window` and `./build page` make only one, and `./build test` runs the tests. The
+# ui package has C sources, so all of it is built as a member of a workspace of its own, the way
+# Bloodpath does it.
 set -euo pipefail
 cd "$(dirname "$0")"
 export BLOOD_CC="$PWD/wgpu-cc"
-output="$PWD/../foundry-desk"
+here="$PWD"
+top="$(cd .. && pwd)"
 [[ -d .blood/pkgs && -f package.lock ]] || blood pkg fetch
 root="$PWD/.blood/native-$(sha256sum package.lock | cut -c1-12)"
 mkdir -p "$root/app"
@@ -14,13 +17,68 @@ while read -r hash path; do
     cp -R ".blood/pkgs/$hash/." "$root/$path/"
   fi
 done < <(awk -F'"' '/hash: / {sub("blake3:", "", $2); hash=$2} /path: / {print hash, $2}' package.lock)
-echo 'Workspace { toolchain: "0.0.22", members: ["app", "pkg/**"] }' > "$root/workspace.blood"
+# Only a workspace may hold grants, so they move there.
+{
+  echo 'Workspace { toolchain: "0.0.22", members: ["app", "pkg/**"]'
+  sed -n '/^    grants: \[/,/^    \]/p' package.blood
+  echo '}'
+} > "$root/workspace.blood"
 rsync -a --delete --exclude=ui_hook.blood --include='*.blood' --exclude='*' ./ "$root/app/"
-cp ui_hook.blood "$root/$(cd "$root" && ls -d pkg/ui)/app_hook.blood"
-sed -i '/toolchain:/d;s/, source: .Blood//g;s/, allow_callbacks: \[[^]]*\]//' "$root/app/package.blood"
-cd "$root"
+cp ui_hook.blood "$root/pkg/ui/app_hook.blood"
+sed -i '/toolchain:/d;/^    grants: \[/,/^    \]/d;s/, source: .Blood//g;s/, allow_callbacks: \[[^]]*\]//' "$root/app/package.blood"
+# A browser has no text system to ask, so the page measures with the numbers of our own fonts.
+sed -i 's/ui\.OutlineText {}/ui.MonoText {}/' "$root/pkg/ui/web/surface.blood"
+
+# Changes one line of the host scripts, and fails if a new version of ui.web no longer has it.
+patch() {
+  grep -qF -- "$2" "$1" || { echo "build: $1 has changed: $2" >&2; exit 1; }
+  python3 - "$@" <<'PY'
+import sys
+name, old, new = sys.argv[1:]
+text = open(name).read()
+assert text.count(old) == 1, f"{name}: {old!r} is there {text.count(old)} times"
+open(name, "w").write(text.replace(old, new))
+PY
+}
+
+# make ENTRY OUT [FLAG...]
+# Each program has a store of its own, because builds that run side by side can't share one.
+make() { (cd "$root" && blood build --db "$root/.blood/store-$1" "$1" -o "$2" "${@:3}"); }
+
+page() {
+  local out="$top/foundry-page.new" js="$root/pkg/ui/web/js"
+  rm -rf "$out"
+  mkdir "$out"
+  make desk "$out/surface.wasm" --cdylib --target wasm32-unknown-unknown & local wasm=$!
+  make desk.web.main "$top/foundry-web.new" & local web=$!
+  cp --no-preserve=mode "$js"/{abi,editor,host,render,trap,window}.js "$here"/web/* "$here"/assets/*.ttf "$out/"
+  # The page needs the exports of the module, and to paint each frame itself.
+  patch "$out/window.js" '    get dead() { return dead },' '    exports: e, handle,
+    get dead() { return dead },'
+  patch "$out/host.js" '  runtimeReady = true' '  runtimeReady = true
+  opts.ready?.(ui, send)'
+  patch "$out/host.js" 'lastInterleaved = !!draw(frame, width, height, scale, { baseInk: ink, overlayInk, showShapes, showLabels })' 'opts.paint(ink, frame, width, height, scale)'
+  # A phone drops the graphics device of a page in the background, and plain canvas has none.
+  patch "$out/render.js" "if (typeof navigator !== 'undefined' && navigator.gpu) {" 'if (false) {'
+  patch "$out/render.js" 'const FACES = {' "const FACES = {
+  16: '400 {s}px Kinky,monospace',
+  17: '500 {s}px Cond,monospace',"
+  wait $wasm
+  wait $web
+  gzip -9n "$out"/*
+  rm -rf "$top/foundry-page"
+  mv "$out" "$top/foundry-page"
+  mv "$top/foundry-web.new" "$top/foundry-web"
+}
+
+window() {
+  make desk.main "$top/foundry-desk.new" "$@"
+  mv "$top/foundry-desk.new" "$top/foundry-desk"
+}
+
 case "${1:-}" in
-  test|check|lint) verb=$1; shift; exec blood "$verb" --db "$root/.blood/store-main" app/ "$@" ;;
+  test|check|lint) verb=$1; shift; cd "$root"; exec blood "$verb" --db "$root/.blood/store-main" app/ "$@" ;;
+  page) page ;;
+  window) shift; window "$@" ;;
+  *) window "$@" & page; wait $! ;;
 esac
-blood build --db "$root/.blood/store-main" desk.main -o "$output.new" "$@"
-mv "$output.new" "$output"

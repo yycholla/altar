@@ -2,9 +2,18 @@ namespace desk
 
 priv fn mint() -> ui.Color { ui.Color.srgb(116,220,163,1.0) }
 
+/// Whether the window is a phone's, or as small as one. It shows one column then, and its
+/// buttons are big enough for a finger.
+priv fn small<Msg>(mut v: ui.View<Msg>) -> bool { v.width() < 900.0 }
+/// The space beside what the window shows.
+priv fn margin(main: f32) -> f32 { if main < 600.0 { 14.0 } else { 24.0 } }
+/// How far the agent's side of a chat stands in from the left.
+priv fn inset(main: f32) -> f32 { if main < 600.0 { 0.0 } else { 48.0 } }
+
 priv fn action(mut v: ui.View<Action>, kit: PrintKit, key: str, title: str, hot: bool, move msg: Action) {
-    if hot { print_stamp(mut v,kit,key,title,10.0) } else {
-        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(32)), pad: ui.Insets.xy(9.0,7.0) })
+    if hot { print_stamp(mut v,kit,key,title,if small(mut v) { 14.0 } else { 10.0 }) } else {
+        let pad = if small(mut v) { ui.Insets.xy(12.0,14.0) } else { ui.Insets.xy(9.0,7.0) }
+        let style = v.style(ui.Style { bg: .Some(if small(mut v) { grey(20) } else { paper() }), hover_bg: .Some(grey(32)), pad })
         v.row(key,ui.Box { w: .Hug, style }) { mut v => v.text("text",std.text.ascii_upper_str(title),ink(mut v,12.0,grey(204))) }
     }
     v.on_click(move msg)
@@ -69,11 +78,12 @@ priv fn cut(text: str, most: u64) -> str {
 priv fn short(commit: str) -> str { commit[0..std.num.min(commit.len(),10)].clone() }
 
 priv fn tabs(mut v: ui.View<Action>, kit: PrintKit, key: str, names: Vec<str>, picked: u64, size: f32) {
-    let gap: f32 = 14.0
-    v.col(key,ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+    let gap: f32 = if small(mut v) { 26.0 } else { 14.0 }
+    v.col(key,ui.Box { w: .Hug, gap: if small(mut v) { 0.0 } else { 6.0 } }) { mut v =>
         v.row("tabs",ui.Box { w: .Hug, gap }) { mut v =>
             for i in 0..names.len() {
-                v.col("tab$i",ui.Box { w: .Hug }) { mut v => tab_label(mut v,"label",names[i],i == picked,size) }
+                let pad = if small(mut v) { ui.Insets.xy(0.0,9.0) } else { ui.Insets.unset() }
+                v.col("tab$i",ui.Box { w: .Hug, pad }) { mut v => tab_label(mut v,"label",names[i],i == picked,size) }
                 v.on_click(.Tab(i))
             }
         }
@@ -100,7 +110,7 @@ priv const SIDE: f32 = 288.0
 priv const LETTER: f32 = 9.0
 
 /// The width of the text in a chat.
-priv fn measure(main: f32) -> f32 { std.num.min(main-48.0,860.0) }
+priv fn measure(main: f32) -> f32 { std.num.min(main-2.0*margin(main),860.0) }
 /// How many letters fit on a line of the message box.
 priv fn letters(main: f32) -> u64 { ((measure(main)-44.0)/LETTER).to_u64() }
 
@@ -124,15 +134,16 @@ priv fn prose(mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
 /// The chats, newest first.
 priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
     let back = v.style(ui.Style { bg: .Some(grey(12)) })
-    v.col("side",ui.Box { w: .Fixed(SIDE), h: .Fill, style: back }) { mut v =>
+    let wide = if small(mut v) { v.width() } else { SIDE }
+    v.col("side",ui.Box { w: .Fixed(wide), h: .Fill, style: back }) { mut v =>
         v.row("brand",ui.Box { h: .Fixed(64.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0,0.0) }) { mut v =>
             if !s.print.logo.is_none() { v.image("mark",ui.Size { w: 40.0, h: 32.0 },s.print.logo) }
             v.text("logo","Foundry",heading(mut v,22.0))
             v.space()
-            action(mut v,s.print,"new","+ New",s.open.is_empty() == false,.New)
+            action(mut v,s.print,"new","+ New",!s.open.is_empty() || small(mut v),.New)
         }
         v.scroll("chats",ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0,4.0) }) { mut v =>
-            for i in chats(s.rows) { entry(s,s.rows[i],mut v) }
+            for i in chats(s.rows) { entry(s,s.rows[i],((wide-114.0)/8.4).to_u64(),mut v) }
             if s.rows.is_empty() { v.row("none",ui.Box { pad: ui.Insets.xy(10.0,8.0) }) { mut v => prose(mut v,"text","Your agents will be listed here.",grey(130)) } }
         }
         let spent: f64 = 0.0
@@ -148,21 +159,22 @@ priv fn chat_name(s: Desk, id: str) -> str {
     ""
 }
 
-priv fn entry(s: Desk, r: Row, mut v: ui.View<Action>) {
+/// `most` letters of the name fit.
+priv fn entry(s: Desk, r: Row, most: u64, mut v: ui.View<Action>) {
     let key = "chat${r.job.id}"
     let picked = r.job.id == s.open
     let style = v.style(ui.Style { bg: .Some(if picked { grey(31) } else { grey(12) }), hover_bg: .Some(grey(if picked { 31 } else { 21 })), radius: 6.0 })
-    v.row(key,ui.Box { h: .Fixed(54.0), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+    v.row(key,ui.Box { h: .Fixed(if small(mut v) { 62.0 } else { 54.0 }), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         let star = if r.stage.busy() { s.print.beacon } else if r.stage.waiting() { s.print.point } else { s.print.faint }
         let size: f32 = if r.stage.busy() { 27.0 } else if r.stage.waiting() { 21.0 } else { 15.0 }
         v.row("star",ui.Box { w: .Fixed(27.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
             if !star.is_none() { v.image("light",ui.Size { w: size, h: size },star) }
         }
         v.col("copy",ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            v.text("title",cut(chat_name(s,r.job.id),24),ink(mut v,14.0,grey(if picked { 249 } else { 214 })))
+            v.text("title",cut(chat_name(s,r.job.id),std.num.max(most,24u64)),ink(mut v,14.0,grey(if picked { 249 } else { 214 })))
             v.row("about",ui.Box { gap: 7.0 }) { mut v =>
                 v.text("stage",r.stage.name(),ink(mut v,12.0,tone(r.stage)))
-                if r.job.repo != "." { v.text("project",clip(project_name(r.job.repo),12),ink(mut v,12.0,grey(120))) }
+                if r.job.repo != "." { v.text("project",clip(project_name(r.job.repo),std.num.max(most/2,12u64)),ink(mut v,12.0,grey(120))) }
             }
         }
     }
@@ -196,15 +208,16 @@ priv fn steps(s: Desk, key: str, events: Vec<Event>, from: u64, to: u64, width: 
     let failed: u64 = 0
     for i in from..to { if events[i].kind == .Trouble { failed += 1 } }
     let n = to-from-failed
-    v.col(key,ui.Box { gap: 6.0, pad: ui.Insets { left: 48.0, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(20)), radius: 5.0, pad: ui.Insets.xy(8.0,5.0) })
+    let left = inset(width)
+    v.col(key,ui.Box { gap: 6.0, pad: ui.Insets { left, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(20)), radius: 5.0, pad: ui.Insets.xy(8.0,if small(mut v) { 11.0 } else { 5.0 }) })
         v.row("fold",ui.Box { gap: 9.0, align: .Center, style }) { mut v =>
             v.text("sign",if out { "−" } else { "+" },ink(mut v,13.0,accent()))
             v.text("count","$n ${if n == 1 { "step" } else { "steps" }}",ink(mut v,13.0,grey(170)))
             if !out {
                 let last = events[to-1]
                 let lines = last.text.lines()
-                if lines.len() > 0 { v.text("last",cut("${last.label}  ${lines[0]}",((width-170.0)/8.2).to_u64()),ink(mut v,13.0,grey(112))) }
+                if lines.len() > 0 { v.text("last",cut("${last.label}  ${lines[0]}",((width-122.0-left)/8.2).to_u64()),ink(mut v,13.0,grey(112))) }
             }
         }
         v.on_click(.Fold(key.clone()))
@@ -222,7 +235,7 @@ priv fn steps(s: Desk, key: str, events: Vec<Event>, from: u64, to: u64, width: 
 }
 
 /// How a job ended, and what can be done about it.
-priv fn result_card(s: Desk, r: Row, last: bool, mut v: ui.View<Action>) {
+priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Action>) {
     let j = r.job
     let detail = match r.stage {
         .Ready => "It passed every rule of the gate.", .Ask => "Nothing failed, but you have to approve this:\n${listed(j.asks)}"
@@ -233,7 +246,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, mut v: ui.View<Action>) {
     }
     let style = v.style(ui.Style { bg: .Some(grey(13)), border: .Some(if last && r.stage.waiting() { accent() } else { grey(38) }), border_w: 1.0, radius: 6.0 })
     let plate = plate_index(plate_of(r.stage))
-    v.row("result",ui.Box { pad: ui.Insets { left: 48.0, right: 0.0, top: 2.0, bottom: 0.0 } }) { mut v =>
+    v.row("result",ui.Box { pad: ui.Insets { left: inset(width), right: 0.0, top: 2.0, bottom: 0.0 } }) { mut v =>
         v.row("card",ui.Box { w: .Fill, style, pad: ui.Insets { left: 18.0, right: 1.0, top: 1.0, bottom: 1.0 } }) { mut v =>
             v.col("copy",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
                 v.text("stage",std.text.upper(r.stage.name()),ink(mut v,13.0,tone(r.stage)))
@@ -247,7 +260,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, mut v: ui.View<Action>) {
                     }
                 }
             }
-            if plate < s.print.plates.len() { v.image("plate",ui.Size { w: ART_W.to_f32()*0.8, h: ART_H.to_f32()*0.8 },s.print.plates[plate]) }
+            if width > 520.0 && plate < s.print.plates.len() { v.image("plate",ui.Size { w: ART_W.to_f32()*0.8, h: ART_H.to_f32()*0.8 },s.print.plates[plate]) }
         }
     }
 }
@@ -300,7 +313,7 @@ priv fn chat(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                                 i = to
                             }
                         }
-                        if !row.stage.busy() { result_card(s,row,last,mut v) }
+                        if !row.stage.busy() { result_card(s,row,last,width,mut v) }
                     }
                 }
             }
@@ -351,6 +364,32 @@ priv fn half(mut v: ui.View<Action>, key: str, line: str, other: str, n: u64, ch
     }
 }
 
+/// Rows for a narrow window: the lines that went, and under them the ones that came.
+priv fn stacked(f: FileDiff, from: u64, end: u64, width: f32, mut v: ui.View<Action>) {
+    let i = from
+    while i < end {
+        let start = i
+        while i < end && f.rows[i].changed { i += 1 }
+        for k in start..i {
+            let p = f.rows[k]
+            if p.left != NONE { v.row("old$k",ui.Box {}) { mut v => half(mut v,"line",f.old[p.left],if p.right == NONE { "" } else { f.new[p.right] },p.left,true,true,width) } }
+        }
+        for k in start..i {
+            let p = f.rows[k]
+            if p.right != NONE { v.row("new$k",ui.Box {}) { mut v => half(mut v,"line",f.new[p.right],if p.left == NONE { "" } else { f.old[p.left] },p.right,true,false,width) } }
+        }
+        if i < end { let p = f.rows[i]; v.row("same$i",ui.Box {}) { mut v => half(mut v,"line",f.new[p.right],"",p.right,false,false,width) }; i += 1 }
+    }
+}
+
+/// The end of a path, which says more than its start.
+priv fn path_end(path: str, room: u64) -> str {
+    if path.len() <= room { return path.clone() }
+    let at = path.len()-std.num.max(room,2)+1
+    while at < path.len() && !path.is_char_boundary(at) { at += 1 }
+    "…${path[at..path.len()]}"
+}
+
 /// A file with its old version on the left and its new one on the right. Returns the rows drawn.
 priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Action>) -> u64 {
     let shut = "shut${f.path}"
@@ -358,7 +397,7 @@ priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Ac
     let bar = v.style(ui.Style { bg: .Some(grey(22)), hover_bg: .Some(grey(30)), radius: 5.0, pad: ui.Insets.xy(10.0,7.0) })
     v.row("name",ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
         v.text("sign",if closed { "+" } else { "−" },ink(mut v,13.0,accent()))
-        v.text("path",f.path,ink(mut v,14.0,grey(249)))
+        v.text("path",path_end(f.path,(std.num.max(width-140.0,80.0)/8.4).to_u64()),ink(mut v,14.0,grey(249)))
         v.space()
         if !f.note.is_empty() && f.rows.is_empty() { v.text("note",f.note,ink(mut v,13.0,grey(150))) }
         if f.added > 0 { v.text("added","+${f.added}",ink(mut v,13.0,mint())) }
@@ -366,7 +405,7 @@ priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Ac
     }
     v.on_click(.Fold(shut.clone()))
     if closed { return 0 }
-    let wide = (width-1.0)*0.5
+    let (wide,one) = ((width-1.0)*0.5,small(mut v))
     let n: u64 = 0
     for t in stretches(f.rows) {
         if n >= room { break }
@@ -378,7 +417,9 @@ priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Ac
             n += 1
             continue
         }
-        for i in t.from..std.num.min(t.to,t.from+(room-n)) {
+        let end = std.num.min(t.to,t.from+(room-n))
+        if one { stacked(f,t.from,end,width,mut v); n += end-t.from; continue }
+        for i in t.from..end {
             let p = f.rows[i]
             let old = if p.left == NONE { "" } else { f.old[p.left] }
             let new = if p.right == NONE { "" } else { f.new[p.right] }
@@ -397,12 +438,13 @@ priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     if !s.trouble.is_empty() && s.files.is_empty() { picture(mut v,s.print,"none",.Adrift,cut(s.trouble,90)); return }
     if live && s.files.is_empty() { picture(mut v,s.print,"none",.Forge,"The agent has not changed a file yet."); return }
     if !live && r.job.commit.is_empty() { picture(mut v,s.print,"none",.Adrift,"This agent left no commit."); return }
-    if live { v.row("live",ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 12.0, bottom: 0.0 } }) { mut v => busy_line(s,"Live. ${diff_size(s.files)} so far",mut v) } }
-    v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(24.0,14.0) }) { mut v =>
+    let side: f32 = if small(mut v) { 8.0 } else { 24.0 }
+    if live { v.row("live",ui.Box { pad: ui.Insets { left: side, right: side, top: 12.0, bottom: 0.0 } }) { mut v => busy_line(s,if small(mut v) { "Live, ${s.files.len()} changed so far" } else { "Live. ${diff_size(s.files)} so far" },mut v) } }
+    v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(side,14.0) }) { mut v =>
         let room = DIFF_ROWS
         for i in 0..s.files.len() {
             if room == 0 { break }
-            v.col("file$i",ui.Box {}) { mut v => room -= file_view(s,s.files[i],room,main-48.0,mut v) }
+            v.col("file$i",ui.Box {}) { mut v => room -= file_view(s,s.files[i],room,main-side*2.0,mut v) }
         }
         if room == 0 { prose(mut v,"rest","This is not all of it. Read the rest with: foundry diff ${r.job.id}",grey(140)) }
     }
@@ -466,7 +508,6 @@ priv fn stage_scene(s: Desk, r: Row, width: f32, height: f32, mut v: ui.View<Act
 }
 
 /// An empty field shows its label, which must not pass for a value.
-/// An empty field shows its label, which must not pass for a value.
 priv fn field_style(mut v: ui.View<Action>, size: f32, empty: bool) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size,ui.FACE_USER), bg: .Some(grey(17)), color: .Some(grey(if empty { 105 } else { 237 })), caret_ink: .Some(accent()), pressed_bg: .Some(grey(25)), hover_bg: .Some(grey(23)), pad: ui.Insets.xy(10.0,7.0) })
 }
@@ -477,9 +518,12 @@ priv fn rule(mut v: ui.View<Action>, key: str, tall: bool) {
 }
 
 
+/// Whether the open job can be merged or stopped.
+priv fn has_tools(r: Row) -> bool { r.stage.waiting() || r.stage == .Working }
+
 priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
     if s.confirm {
-        v.text("sure","${r.job.into} moves to this commit.",ink(mut v,13.0,grey(201)))
+        if !small(mut v) { v.text("sure","${r.job.into} moves to this commit.",ink(mut v,13.0,grey(201))) }
         action(mut v,s.print,"cancel","Cancel",false,.Confirm(false))
         action(mut v,s.print,"merge",if r.stage == .Ask { "Approve and merge" } else { "Merge now" },true,.Merge)
     } else if r.stage.waiting() { action(mut v,s.print,"merge","Merge into ${r.job.into}",true,.Confirm(true)) }
@@ -488,6 +532,7 @@ priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
 
 /// Where the message is typed. It stands under a chat and in the middle of a new one.
 priv fn composer(s: Desk, main: f32, hint: str, mut v: ui.View<Action>) {
+    if s.page { page_composer(s,main,mut v); return }
     let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0, radius: 8.0 })
     let dim = s.draft.len() == 1 && s.draft[0].field.value.is_empty()
     let field = v.style(ui.Style { font: ui.Font.sized(15.0,ui.FACE_USER), bg: .Some(grey(15)), color: .Some(grey(if dim { 110 } else { 240 })), caret_ink: .Some(accent()), pressed_bg: .Some(grey(15)), hover_bg: .Some(grey(15)), pad: ui.Insets.xy(8.0,2.0) })
@@ -512,32 +557,110 @@ priv fn composer(s: Desk, main: f32, hint: str, mut v: ui.View<Action>) {
     }
 }
 
+/// The page leaves room for a message field of the browser, because only that has a phone's
+/// keyboard, dictation and corrections. `web/desk.js` puts it there and says how high it is.
+priv fn page_composer(s: Desk, main: f32, mut v: ui.View<Action>) {
+    let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0, radius: 8.0 })
+    let side = margin(main)
+    let tight = small(mut v)
+    v.row("composer",ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top: 6.0, bottom: if tight { 10.0 } else { 16.0 } } }) { mut v =>
+        v.row("box",ui.Box { w: .Fixed(measure(main)), style, gap: 8.0, align: .End, pad: ui.Insets { left: 10.0, right: 8.0, top: 7.0, bottom: 7.0 } }) { mut v =>
+            v.surface("message",MESSAGE,.Fill,.Fixed(std.num.clamp(s.high,if tight { 40.0 } else { 28.0 },std.num.max(40.0,v.height()*0.3))))
+            if s.waiting { v.text("sending","…",ink(mut v,22.0,grey(150))) } else { action(mut v,s.print,"send","Send",true,.Submit) }
+        }
+    }
+}
+
+/// The slot of the message field.
+priv const MESSAGE: u32 = 1
+
 priv fn complaint(s: Desk, main: f32, mut v: ui.View<Action>) {
     if s.note.is_empty() { return }
-    v.row("note",ui.Box { justify: .Center, pad: ui.Insets.xy(24.0,6.0) }) { mut v =>
+    v.row("note",ui.Box { justify: .Center, pad: ui.Insets.xy(margin(main),6.0) }) { mut v =>
         v.col("text",ui.Box { w: .Fixed(measure(main)) }) { mut v => prose(mut v,"text",s.note,accent()) }
     }
 }
 
+/// The way back to the list, where the list has no room of its own.
+priv fn back(mut v: ui.View<Action>, kit: PrintKit) { action(mut v,kit,"back","‹ All",false,.List) }
+
 priv fn open_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
-    v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(24.0,0.0) }) { mut v =>
+    let (tight,side) = (small(mut v),margin(main))
+    v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: if tight { 12.0 } else { 8.0 }, pad: ui.Insets.xy(side,0.0) }) { mut v =>
+        if tight { back(mut v,s.print) }
+        let taken: f32 = if tight { 120.0 } else if s.confirm { 520.0 } else { 240.0 }
         v.col("name",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-            v.text("title",clip(chat_name(s,s.open),((main-(if s.confirm { 520.0f32 } else { 240.0 }))/10.0).to_u64()),heading(mut v,17.0))
+            v.text("title",clip(chat_name(s,s.open),((main-taken)/10.0).to_u64()),heading(mut v,17.0))
             v.row("about",ui.Box { gap: 9.0 }) { mut v =>
                 v.text("stage",r.stage.name(),ink(mut v,13.0,tone(r.stage)))
-                if r.job.repo != "." { v.text("project",project_name(r.job.repo),ink(mut v,13.0,grey(140))) }
+                if r.job.repo != "." { v.text("project",clip(project_name(r.job.repo),20),ink(mut v,13.0,grey(140))) }
             }
         }
-        tools(s,r,mut v)
+        if !tight { tools(s,r,mut v) }
     }
-    v.row("tabs",ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 2.0, bottom: 0.0 } }) { mut v => tabs(mut v,s.print,"strip",["Chat","Changes","Gate"],s.tab,14.0) }
+    if tight && has_tools(r) {
+        if s.confirm { v.row("sure",ui.Box { pad: ui.Insets.xy(side,4.0) }) { mut v => v.text_box("text","${r.job.into} moves to this commit.",.Fill,.Hug,ink(mut v,13.0,grey(201))) } }
+        v.row("tools",ui.Box { gap: 10.0, pad: ui.Insets { left: side, right: side, top: 0.0, bottom: 8.0 } }) { mut v => tools(s,r,mut v) }
+    }
+    v.row("tabs",ui.Box { pad: ui.Insets { left: side, right: side, top: 2.0, bottom: 0.0 } }) { mut v => tabs(mut v,s.print,"strip",["Chat","Changes","Gate"],s.tab,14.0) }
     rule(mut v,"under",false)
     match s.tab { 0 => chat(s,r,main,mut v), 1 => changes(s,r,main,mut v), _ => gate(s,r,main,mut v) }
     complaint(s,main,mut v)
     if s.tab == 0 { composer(s,main,if r.stage == .Working { "Tell the agent something" } else { "Ask for something else, or for a correction" },mut v) }
 }
 
+/// One of the fields below a new task.
+priv fn setting_field(s: Desk, i: u64, w: ui.Sizing, mut v: ui.View<Action>) {
+    let h: f32 = if small(mut v) { 40.0 } else { 31.0 }
+    v.col("setting$i",ui.Box { w, gap: 5.0 }) { mut v =>
+        v.text("name",SETTINGS[i],ink(mut v,12.0,grey(140)))
+        v.text_field("field",if BLANKS[i].is_empty() { SETTINGS[i] } else { BLANKS[i] },s.settings[i],ui.FieldSpec { h: .Fixed(h), style: field_style(mut v,13.0,s.settings[i].value.is_empty()) }) { move change => .Setting(i,move change) }
+    }
+}
+
+/// A new task on a phone: everything scrolls but the message, which stays above the keyboard.
+priv fn small_new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
+    let width = measure(main)
+    let z = width/HALL_W.to_f32()
+    v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(margin(main),0.0) }) { mut v =>
+        back(mut v,s.print)
+        v.text("title",if s.starting { "STARTING AN AGENT" } else { "WHAT SHOULD BE MADE?" },heading(mut v,17.0))
+    }
+    v.scroll("welcome",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(margin(main),4.0) }) { mut v =>
+        if !s.print.hall.is_none() && v.height() > 560.0 {
+            let size = ui.Size { w: HALL_W.to_f32()*z, h: HALL_H.to_f32()*z }
+            let (beat,on) = (s.beat,s.starting)
+            v.stack("hall",ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+                v.image("plate",size,s.print.hall)
+                v.canvas("life",size) { mut c, _ => if on { sparks(mut c,beat) } }
+            }
+        }
+        setting_field(s,0,.Fill,mut v)
+        v.row("names",ui.Box { gap: 10.0 }) { mut v => setting_field(s,1,.Fill,mut v); setting_field(s,4,.Fill,mut v) }
+        v.row("limits",ui.Box { gap: 10.0 }) { mut v => setting_field(s,2,.Fill,mut v); setting_field(s,3,.Fill,mut v) }
+        // The names of the last projects, in as many rows as they need.
+        let names = recent(s.rows)
+        let font = ui.Font.sized(12.0,ui.FACE_USER)
+        let i: u64 = 0
+        while i < names.len() {
+            let to = i
+            let left = width
+            while to < names.len() {
+                let wide = v.measure_text(project_name(names[to]),font)+32.0
+                if to > i && wide > left { break }
+                left -= wide
+                to += 1
+            }
+            v.row("recent$i",ui.Box { gap: 8.0 }) { mut v => for k in i..to { action(mut v,s.print,"to${names[k]}",project_name(names[k]),false,.Project(names[k].clone())) } }
+            i = to
+        }
+    }
+    complaint(s,main,mut v)
+    composer(s,main,"Describe the change",mut v)
+}
+
 priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
+    if small(mut v) { small_new_view(s,main,mut v); return }
     let width = measure(main)
     // Everything but the picture takes about 330 points.
     let z = std.num.clamp(std.num.min(width/HALL_W.to_f32(),(v.height()-330.0)/HALL_H.to_f32()),0.0,1.4)
@@ -559,10 +682,7 @@ priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
             v.row("fields",ui.Box { gap: 10.0 }) { mut v =>
                 for i in 0..s.settings.len() {
                     let wide: f32 = [0.0f32,124.0,64.0,64.0,110.0][i]
-                    v.col("setting$i",ui.Box { w: if i == 0 { .Fill } else { .Fixed(wide) }, gap: 5.0 }) { mut v =>
-                        v.text("name",SETTINGS[i],ink(mut v,12.0,grey(140)))
-                        v.text_field("field",if BLANKS[i].is_empty() { SETTINGS[i] } else { BLANKS[i] },s.settings[i],ui.FieldSpec { h: .Fixed(31.0), style: field_style(mut v,13.0,s.settings[i].value.is_empty()) }) { move change => .Setting(i,move change) }
-                    }
+                    setting_field(s,i,if i == 0 { .Fill } else { .Fixed(wide) },mut v)
                 }
             }
             v.row("recent",ui.Box { gap: 4.0, align: .Center }) { mut v =>
@@ -582,10 +702,12 @@ priv fn recent(rows: Vec<Row>) -> Vec<str> {
 
 priv fn draw(s: Desk, mut v: ui.View<Action>) {
     let back = v.style(ui.Style { bg: .Some(paper()) })
-    let main = v.width()-SIDE-1.0
+    let tight = small(mut v)
+    let main = if tight { v.width() } else { v.width()-SIDE-1.0 }
     v.row("desk",ui.Box { h: .Fill, style: back }) { mut v =>
-        sidebar(s,mut v)
-        rule(mut v,"split",true)
+        if !tight || s.list { sidebar(s,mut v) }
+        if tight && s.list { return }
+        if !tight { rule(mut v,"split",true) }
         v.col("main",ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
         }

@@ -4,7 +4,7 @@ priv enum Action {
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(u64,ui.FieldChange), Project(str),
-    Stop, Merge, Confirm(bool), Again,
+    Stop, Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -28,25 +28,26 @@ priv struct PrintKit {
     priv outside: ui.ImageId = ui.ImageId.none()
 }
 
-priv fn print_kit(mut window: ui.Window) -> PrintKit needs { ui.WindowHost } {
+/// Draws every picture once. `put` keeps the pixels and says what the picture is called from now on.
+priv fn print_kit(put: |move Vec<u8>, u64, u64| -> ui.ImageId) -> PrintKit {
     PrintKit {
-        underline: window.upload_image(underline_pixels(),72,5)
-        logo: window.upload_image(mark_pixels(),120,96)
-        beacon: window.upload_image(beacon_pixels(),33,33)
-        trail: window.upload_image(trail_pixels(.Quiet),56,15)
-        lit: window.upload_image(trail_pixels(.Lit),56,15)
-        scatter: window.upload_image(trail_pixels(.Scatter),56,15)
-        stamp: window.upload_image(stamp_pixels(7,false),108,28)
-        bright: window.upload_image(stamp_pixels(29,true),108,28)
-        wire: window.upload_image(wire_pixels(false),36,7)
-        live: window.upload_image(wire_pixels(true),36,7)
-        faint: window.upload_image(point_pixels(false,124.0),21,21)
-        point: window.upload_image(point_pixels(true,255.0),21,21)
-        face: window.upload_image(face_pixels(),FACE,FACE)
-        plates: [window.upload_image(plate_pixels(p),ART_W,ART_H) for p in PLATES]
-        hall: window.upload_image(hall_pixels(),HALL_W,HALL_H)
-        inside: window.upload_image(lock_pixels(false),HALL_W,HALL_H)
-        outside: window.upload_image(lock_pixels(true),HALL_W,HALL_H)
+        underline: put(underline_pixels(),72,5)
+        logo: put(mark_pixels(),120,96)
+        beacon: put(beacon_pixels(),33,33)
+        trail: put(trail_pixels(.Quiet),56,15)
+        lit: put(trail_pixels(.Lit),56,15)
+        scatter: put(trail_pixels(.Scatter),56,15)
+        stamp: put(stamp_pixels(7,false),108,28)
+        bright: put(stamp_pixels(29,true),108,28)
+        wire: put(wire_pixels(false),36,7)
+        live: put(wire_pixels(true),36,7)
+        faint: put(point_pixels(false,124.0),21,21)
+        point: put(point_pixels(true,255.0),21,21)
+        face: put(face_pixels(),FACE,FACE)
+        plates: [put(plate_pixels(p),ART_W,ART_H) for p in PLATES]
+        hall: put(hall_pixels(),HALL_W,HALL_H)
+        inside: put(lock_pixels(false),HALL_W,HALL_H)
+        outside: put(lock_pixels(true),HALL_W,HALL_H)
     }
 }
 
@@ -78,6 +79,8 @@ priv struct Desk {
     priv patch: str = ""
     /// The commit that `files` shows.
     priv shown: str = ""
+    /// When the files of a working agent were last read.
+    priv watched: u64 = 0
     /// Why the changes could not be read.
     priv trouble: str = ""
     priv tab: u64 = 0
@@ -93,6 +96,16 @@ priv struct Desk {
     priv confirm: bool = false
     /// Whether `foundry run` was started and its job has not appeared yet.
     priv starting: bool = false
+    /// Whether this is the page in a browser. Its message field is the browser's own.
+    priv page: bool = false
+    /// How high the browser wants that field to be.
+    priv high: f32 = 0.0
+    /// Whether a small window shows the list of chats in place of the open one.
+    priv list: bool = false
+    /// The page's order that has no answer yet, and whether it still has to be sent.
+    priv order: Order = Order { verb: "" }
+    priv unsent: bool = false
+    priv waiting: bool = false
     /// The last thing that went wrong, for the person to read.
     priv note: str = ""
     /// How often the chat should jump to its end, and how often it has.
@@ -118,28 +131,6 @@ priv fn filled(text: str) -> ui.TextField {
     f
 }
 
-/// Whether the process is a foundry that still runs. Process numbers are reused, so its name counts too.
-priv fn alive(pid: u64) -> bool needs { std.sys.Fs } {
-    pid > 0 && (std.sys.Fs.read_text("/proc/$pid/comm") ?? "").trim() == "foundry"
-}
-
-/// Inserts at a place that is known to exist.
-priv fn place<T>(mut v: Vec<T>, i: u64, move x: T) { v.insert(i,move x) catch { std.NotFound { .. } => { assert false } } }
-
-priv fn load_rows(state: str) -> Vec<Row> needs { std.sys.Fs } {
-    let rows: Vec<Row> = []
-    for entry in std.sys.Fs.list("$state/jobs") ?? [] {
-        let name = entry.name
-        let stored = std.sys.Fs.read_text("$state/jobs/$name/job.json") ?? ""
-        let job = std.json.decode<Job>(stored) catch { std.json.Bad { .. } => continue }
-        let stage = stage_of(job,alive(job.pid))
-        let at = 0u64
-        while at < rows.len() && (rows[at].job.started > job.started || rows[at].job.started == job.started && rows[at].job.id < job.id) { at += 1 }
-        place(mut rows,at,Row { job, stage })
-    }
-    rows
-}
-
 /// The jobs of the chat that ends in `id`, oldest first.
 priv fn chain(rows: Vec<Row>, id: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -160,50 +151,6 @@ priv fn chats(rows: Vec<Row>) -> Vec<u64> {
     [i for i in 0..rows.len()].filter { i => !gone.contains(rows[i].job.id) }
 }
 
-/// Reads what changed on disk since the last look.
-priv fn refresh(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    s.now = (std.sys.Clock.wall().ns/1_000_000_000).to_u64()
-    let stage = if current(s) is .Some(r) { r.stage } else { Stage.Unjudged }
-    s.rows = load_rows(s.state)
-    let .Some(row) = current(s) else { return }
-    if row.stage != stage { s.grown += 1 }
-    let ids = chain(s.rows,s.open)
-    if s.parts.len() != ids.len() { s.parts = [Part { id: id.clone() } for id in ids]; s.grown += 1 }
-    for k in 0..s.parts.len() {
-        // Only the last job can still write.
-        if k+1 < s.parts.len() && s.parts[k].read > 0 { continue }
-        let log = std.sys.Fs.read("${s.state}/jobs/${s.parts[k].id}/agent.jsonl") ?? Vec.new<u8>()
-        // Cut at the last whole line, so a half written character never counts.
-        let end = log.len()
-        while end > s.parts[k].read && log[end-1] != 10 { end -= 1 }
-        if end <= s.parts[k].read { continue }
-        let more = std.text.from_utf8_slice(log[s.parts[k].read..end]) ?? ""
-        let before = s.parts[k].events.len()
-        let _ = read_log(more,0,mut s.parts[k].events)
-        s.parts[k].read = end
-        s.grown += 1
-        for i in std.num.min(before,s.parts[k].events.len())..s.parts[k].events.len() {
-            let said = s.parts[k].events[i].text.clone()
-            if s.parts[k].events[i].kind == .You { s.sent = s.sent.filter { m => plain(m) != said } }
-        }
-    }
-    if !row.job.commit.is_empty() && s.shown != row.job.commit {
-        s.shown = row.job.commit.clone()
-        read_diff(mut s)
-    }
-}
-
-/// Asks `foundry` for the changes of the open job. Between two looks at a working agent a file may
-/// be half written, so a failure then keeps what was there.
-priv fn read_diff(mut s: Desk) needs { std.sys.Process } {
-    let c = std.sys.command(s.program)
-    c.args = ["diff",s.open.clone(),"--whole"]
-    c.timeout_ns = 5_000_000_000
-    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { s.trouble = "$path: $kind"; return } }
-    s.trouble = if out.status == .Code(0) { "" } else { std.text.strip_prefix(out.stderr.trim(),"foundry: ") ?? out.stderr.trim() }
-    if out.status == .Code(0) && out.stdout != s.patch { s.files = read_files(out.stdout); s.patch = out.stdout.clone() }
-}
-
 /// Whether the open job's files are worth another look: an agent works, and someone watches.
 priv fn watching(s: Desk) -> bool { s.tab == 1 && (if current(s) is .Some(r) { r.stage == .Working } else { false }) }
 
@@ -221,62 +168,45 @@ priv fn open_job(mut s: Desk, id: str) {
     s.patch = ""
     s.shown = ""
     s.trouble = ""
+    s.watched = 0
     s.tab = 0
     s.unfolded.clear()
     s.sent.clear()
     s.confirm = false
     s.starting = false
     s.note = ""
+    s.list = false
     s.jump = true
     s.grown += 1
 }
 
-/// Runs one of `foundry`'s short commands and keeps its complaint, if it has one.
-priv fn ask(mut s: Desk, args: Vec<str>) -> bool needs { std.sys.Process } {
-    let c = std.sys.command(s.program)
-    c.args = args.clone()
-    c.timeout_ns = 20_000_000_000
-    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { s.note = "$path: $kind"; return false } }
-    let ok = out.status == .Code(0)
-    s.note = if ok { "" } else { std.text.strip_prefix(out.stderr.trim(),"foundry: ") ?? out.stderr.trim() }
-    ok
-}
-
 priv fn setting(s: Desk, i: u64) -> str { s.settings[i].value.trim().clone() }
 
-/// Starts `foundry run` in a session of its own, so the job goes on when this window closes.
-priv fn launch(mut s: Desk, text: str) -> bool needs { std.sys.Fs, std.sys.Process } {
-    let log = "${s.state}/launch.log"
-    std.sys.write_text(log,"") catch { std.sys.IoError { path, kind } => { s.note = "$path: $kind"; return false } }
-    let c = std.sys.command("/usr/bin/setsid")
-    // The space keeps a task that starts with a dash from being read as an option.
-    c.args = ["-f",s.program.clone(),"run"," $text","--budget",setting(s,2),"--minutes",setting(s,3)]
-    let more: Vec<(str,str)> = if s.open.is_empty() { [("--repo",setting(s,0)),("--base",setting(s,1))] } else { [("--after",s.open.clone())] }
-    more.push(("--model",setting(s,4)))
-    for (name,value) in more { if !value.is_empty() { c.args.push(name.clone()); c.args.push(value.clone()) } }
-    c.stdout = .Null
-    c.stderr = .File { path: log.clone() }
-    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { s.note = "$path: $kind"; return false } }
-    if out.status != .Code(0) { s.note = "foundry did not start"; return false }
-    true
-}
-
-/// Sends what is typed: to the agent at work, or to a new one.
-priv fn submit(mut s: Desk) needs { std.sys.Fs, std.sys.Process } {
+/// What is typed, as an order: for the agent at work, or for a new one.
+priv fn submit(mut s: Desk) -> Option<Order> {
     let text = draft_text(s.draft).trim().clone()
-    if text.is_empty() || s.starting { return }
+    if text.is_empty() || s.starting || s.waiting { return .None }
     s.note = ""
     let stage = if current(s) is .Some(r) { r.stage } else { Stage.Unjudged }
-    if stage == .Judging { s.note = "The gate is judging this commit. Send your message when it is done."; return }
-    if stage == .Working {
-        let id = s.open.clone()
-        if !ask(mut s,["tell",id," $text"]) { return }
-    } else {
-        if !launch(mut s,text) { return }
-        s.starting = true
-    }
-    s.sent.push(text)
-    s.draft = lay("",s.cols)
+    if stage == .Judging { s.note = "The gate is judging this commit. Send your message when it is done."; return .None }
+    if stage == .Working { return .Some(Order { verb: "tell", job: s.open.clone(), text }) }
+    .Some(Order {
+        verb: "run", job: s.open.clone(), text, repo: setting(s,0), base: setting(s,1)
+        budget: setting(s,2), minutes: setting(s,3), model: setting(s,4)
+    })
+}
+
+/// Shows what came of an order. `note` is the complaint, or nothing when it was carried out.
+priv fn settle(mut s: Desk, o: Order, note: str) {
+    s.waiting = false
+    if o.text.is_empty() || !note.is_empty() { s.note = note.clone(); return }
+    // The person may have opened another chat or typed on in the meantime.
+    s.kept = s.kept.filter { k => k.id != o.job || k.text.trim() != o.text }
+    if s.open != o.job { return }
+    s.note = ""
+    s.starting = o.verb == "run"
+    s.sent.push(o.text.clone())
+    if draft_text(s.draft).trim() == o.text { s.draft = lay("",s.cols) }
     s.tab = 0
     s.jump = true
     s.grown += 1
@@ -291,55 +221,49 @@ priv fn rewrite(mut s: Desk, text: str, caret: u64, mut cmds: ui.Cmds<Action>) {
     s.draft = lay(text,s.cols)
     let (i,at) = place_of(s.draft,caret)
     s.draft[i].field.select(at,at)
-    cmds.focus(line_id(i))
+    caret_to(s,mut cmds,i)
 }
+
+/// Puts the caret in line `i` of the message. The page's own field keeps its caret itself.
+priv fn caret_to(s: Desk, mut cmds: ui.Cmds<Action>, i: u64) { if !s.page { cmds.focus(line_id(i)) } }
 
 /// The timer runs faster while there is something to animate.
 priv fn moving(s: Desk) -> bool { s.starting || if current(s) is .Some(r) { r.stage.busy() } else { false } }
 
-priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+/// Sees whether a job that was launched has appeared, and opens it.
+priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
+    if !s.starting { return }
+    if s.rows.len() > before {
+        let id = s.rows[0].job.id.clone()
+        open_job(mut s,id)
+        caret_to(s,mut cmds,0)
+    } else if !said.trim().is_empty() {
+        s.starting = false
+        s.note = head(std.text.strip_prefix(said.trim(),"foundry: ") ?? said.trim(),3)
+        // Give the message back.
+        if s.sent.len() > 0 { let text = s.sent[s.sent.len()-1].clone(); s.sent.clear(); rewrite(mut s,text,text.len(),mut cmds) }
+    }
+}
+
+/// The half of every message that only concerns the desk itself. What `foundry` has to do comes
+/// back as an order, because a window runs it at once and a page sends it to its server.
+priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Option<Order> {
     match move msg {
-        .Beat(n) => {
-            if n != s.beat { return move cmds }
-            if n == 0 { cmds.focus(line_id(0)) }
-            s.beat += 1
-            let quick = moving(s)
-            if !quick || s.beat%8 == 0 {
-                let before = s.rows.len()
-                refresh(mut s)
-                // About every two seconds.
-                if watching(s) && s.beat%32 == 0 { read_diff(mut s) }
-                if s.starting && s.rows.len() > before {
-                    // The job that has just been launched opens by itself.
-                    let id = s.rows[0].job.id.clone()
-                    open_job(mut s,id)
-                    refresh(mut s)
-                    cmds.focus(line_id(0))
-                } else if s.starting {
-                    let said = (std.sys.Fs.read_text("${s.state}/launch.log") ?? "").trim().clone()
-                    if !said.is_empty() {
-                        s.starting = false
-                        s.note = head(std.text.strip_prefix(said,"foundry: ") ?? said,3)
-                        // Give the message back.
-                        if s.sent.len() > 0 { let text = s.sent[s.sent.len()-1].clone(); s.sent.clear(); rewrite(mut s,text,text.len(),mut cmds) }
-                    }
-                }
-            }
-            cmds.after(std.time.millis(if quick { 60 } else { 450 }),.Beat(s.beat))
-        }
-        .New => { open_job(mut s,""); cmds.focus(line_id(s.draft.len()-1)) }
-        .Open(id) => { open_job(mut s,id); refresh(mut s); cmds.focus(line_id(s.draft.len()-1)) }
-        .Tab(i) => { s.tab = i; s.confirm = false; if watching(s) { read_diff(mut s) } }
+        .Beat(_) => {}
+        .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
+        .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
+        .List => { s.list = true; s.confirm = false }
+        .Tab(i) => { s.tab = i; s.confirm = false; s.watched = 0 }
         .Fold(key) => if s.unfolded.contains(key) { s.unfolded = s.unfolded.filter { k => k != key } } else { s.unfolded.push(key) }
         .Again => {
-            let .Some(row) = current(s) else { return move cmds }
+            let .Some(row) = current(s) else { return .None }
             let text = row.job.task.trim().clone()
             if row.job.repo.starts_with("/") { s.settings[0].set(row.job.repo) }
             if !row.job.into.is_empty() { s.settings[1].set(row.job.into) }
             open_job(mut s,"")
             rewrite(mut s,text,text.len(),mut cmds)
         }
-        .Project(repo) => { s.settings[0].set(repo); s.settings[1].set(""); cmds.focus(line_id(s.draft.len()-1)) }
+        .Project(repo) => { s.settings[0].set(repo); s.settings[1].set(""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Edit(i,change) => {
             let _ = s.draft[i].field.apply_change(change)
             let text = draft_text(s.draft)
@@ -368,8 +292,8 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         .Up(i) => if i > 0 { cmds.focus(line_id(i-1)) }
         .Down(i) => if i+1 < s.draft.len() { cmds.focus(line_id(i+1)) }
         .Setting(i,change) => { let _ = s.settings[i].apply_change(change) }
-        .Submit => submit(mut s)
-        .Stop => { let id = s.open.clone(); let _ = ask(mut s,["stop",id]) }
+        .Submit => return submit(mut s)
+        .Stop => return .Some(Order { verb: "stop", job: s.open.clone() })
         .Confirm(on) => {
             s.confirm = on
             // Whoever approves must have the reasons in sight.
@@ -377,28 +301,50 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         }
         .Merge => {
             s.confirm = false
-            let .Some(row) = current(s) else { return move cmds }
-            let args: Vec<str> = ["merge",row.job.id.clone()]
-            if row.stage == .Ask { args.push("--approve") }
-            let _ = ask(mut s,args)
-            refresh(mut s)
+            let .Some(row) = current(s) else { return .None }
+            return .Some(Order { verb: "merge", job: row.job.id.clone(), approve: row.stage == .Ask })
         }
     }
+    .None
+}
+
+priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if msg is .Beat(n) {
+        if n != s.beat { return move cmds }
+        if n == 0 { cmds.focus(line_id(0)) }
+        s.beat += 1
+        let quick = moving(s)
+        if !quick || s.beat%8 == 0 {
+            let before = s.rows.len()
+            let said = refresh(mut s)
+            let open = s.open.clone()
+            arrive(mut s,before,said,mut cmds)
+            if s.open != open { let _ = refresh(mut s) }
+        }
+        cmds.after(std.time.millis(if quick { 60 } else { 450 }),.Beat(s.beat))
+        return move cmds
+    }
+    let look = msg is .Open(_) || msg is .Merge
+    if change(mut s,move msg,mut cmds) is .Some(order) {
+        let note = carry_out(s.state,s.program,order)
+        settle(mut s,order,note)
+    }
+    if look { let _ = refresh(mut s) }
     move cmds
 }
 
 /// The project to offer first: the one last worked on.
-priv fn first_project(rows: Vec<Row>, home: str) -> str {
+priv fn first_project(rows: Vec<Row>, otherwise: str) -> str {
     for r in rows { if r.job.repo.starts_with("/") { return r.job.repo.clone() } }
-    "$home/Projects/"
+    otherwise.clone()
 }
 
 priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let root = std.sys.state_dir()?
     let own = std.sys.Process.self_path() ?? return .None
     let s = Desk { state: "$root/foundry", program: "${std.path.parent(own) ?? "."}/foundry" }
-    refresh(mut s)
-    let project = first_project(s.rows,std.sys.home_dir() ?? "")
+    let _ = refresh(mut s)
+    let project = first_project(s.rows,"${std.sys.home_dir() ?? ""}/Projects/")
     for text in [project,"","2","30",""] { s.settings.push(filled(text)) }
     .Some(s)
 }
@@ -406,7 +352,7 @@ priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs
 /// Runs after each message, with the layout still as it was before it. A chat that stood at its
 /// end stays there when it grows or the window changes, and one that was scrolled up stays put.
 priv fn follow(mut s: Desk, mut w: ui.Scene<Action>) {
-    if w.rect_of(main_id()) is .Some(r) { s.cols = letters(r.w) }
+    if !s.page && w.rect_of(main_id()) is .Some(r) { s.cols = letters(r.w) }
     if s.tab != 0 || s.open.is_empty() { return }
     let id = chat_id(s.open)
     // A chat that has not been drawn yet has no layout, so it stays due.
@@ -424,11 +370,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let .Some(state) = prepare() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
         let args = std.os.args()
-        if args.len() > 0 && args[0] != "new" { open_job(mut state,args[0]); refresh(mut state) }
+        if args.len() > 0 && args[0] != "new" { open_job(mut state,args[0]); let _ = refresh(mut state) }
         let window = ui.Window.open(1360.0,860.0,"Foundry",.Dark,.Standard { min_w_pt: 960.0, min_h_pt: 580.0 })
         if !window.is_open() { std.sys.Stdio.eprintln("the window did not open"); return 2 }
         defer window.close()
-        state.print = print_kit(mut window)
+        state.print = print_kit() { move pixels, w, h => window.upload_image(pixels,w,h) }
         let home = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
         let _ = window.font(ui.FACE_USER,"$home/desk/assets/openmono-kinky-400.ttf",0u8)
         let _ = window.font(ui.FACE_USER+1,"$home/desk/assets/openmono-cond-500.ttf",1u8)

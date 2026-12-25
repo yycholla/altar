@@ -48,3 +48,19 @@ pub fn Scene.at_end<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<bool> {
 pub fn Scene.scroll_to_end<Msg>(mut w: Scene<Msg>, id: ui.Id) {
     let _ = w.eph.scroll_by(id,10000000.0,10000000.0,w.now_ns)
 }
+
+/// Measures the fonts in `assets`, in which every letter is as wide as the next. The page uses it
+/// because `ui.web` lays text out before a browser has seen it.
+@derive(Copy)
+pub struct MonoText {}
+
+/// What a letter measures at 13 points: 0.6 of the size, or 0.525 in the condensed face.
+fn MonoText.face(font: ui.Font) -> ui.OutlineText {
+    ui.OutlineText { advance: if font.face == ui.FACE_USER+1 { 6.825 } else { 7.8 }, line: 16.25, ascent: 12.9675, cap: 8.97 }
+}
+
+impl ui.engine.TextSystem for ui.MonoText {
+    fn line(t: ui.MonoText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics { MonoText.face(font).line(font, bytes, at, len) }
+    fn wrap(t: ui.MonoText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics { MonoText.face(font).wrap(font, bytes, at, len, width) }
+    fn empty(t: ui.MonoText, font: ui.Font) -> ui.engine.GlyphMetrics { MonoText.face(font).empty(font) }
+}

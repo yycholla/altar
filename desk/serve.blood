@@ -1,0 +1,133 @@
+namespace desk
+
+// The server behind the page. It listens on this machine only: `tailscale serve` stands in front
+// of it, says who is asking and removes that header from what a client sends itself.
+
+priv struct Asset { priv name: str, priv kind: str, priv bytes: Vec<u8>, priv tag: str }
+
+priv const ASSETS: [(str, str); 13] = [
+    ("index.html","text/html; charset=utf-8"), ("desk.js","text/javascript"), ("art.js","text/javascript"), ("lines.js","text/javascript"), ("touch.js","text/javascript"),
+    ("abi.js","text/javascript"), ("editor.js","text/javascript"), ("host.js","text/javascript"),
+    ("render.js","text/javascript"), ("trap.js","text/javascript"), ("window.js","text/javascript"),
+    ("surface.wasm","application/wasm"), ("icon.svg","image/svg+xml"),
+]
+priv const FONTS: [str; 2] = ["openmono-kinky-400.ttf", "openmono-cond-500.ttf"]
+
+/// A short name for what the bytes say, so that nothing is sent twice.
+@overflow(wrap)
+priv fn tag_of(bytes: [u8]) -> str {
+    let h: u64 = 14695981039346656037
+    for i in 0..bytes.len() { h = (h^bytes[i].to_u64())*1099511628211 }
+    "\"$h\""
+}
+
+/// Everything the page consists of, already packed by `build`.
+priv fn load_assets(folder: str) -> Vec<Asset> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Asset> = []
+    for (name,kind) in ASSETS {
+        let bytes = std.sys.Fs.read("$folder/$name.gz")?
+        out.push(Asset { name: name.clone(), kind: kind.clone(), tag: tag_of(bytes), bytes })
+    }
+    for name in FONTS {
+        let bytes = std.sys.Fs.read("$folder/$name.gz")?
+        out.push(Asset { name: name.clone(), kind: "font/ttf", tag: tag_of(bytes), bytes })
+    }
+    out
+}
+
+priv fn guarded(move r: http.Response) -> http.Response {
+    (move r).with_header("X-Content-Type-Options","nosniff").with_header("Referrer-Policy","no-referrer").with_header("Cache-Control","no-cache")
+        .with_header("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+}
+
+/// Whether the request comes from someone who may use the desk.
+priv fn allowed(login: Option<str>, users: Vec<str>) -> bool {
+    let .Some(who) = login else { return false }
+    !who.is_empty() && users.contains(who)
+}
+
+priv layer Counter(state: str, program: str, users: Vec<str>, assets: Vec<Asset>): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get,"/",0)?
+        b.add(.Get,"/{name}",1)?
+        b.add(.Post,"/api/look",2)?
+        b.add(.Post,"/api/do",3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        // Without `tailscale serve` in front there is no such header, so nobody gets in.
+        if !allowed(req.header("Tailscale-User-Login"),users) { return guarded(http.Response.text(403,"This desk belongs to someone else.\n")) }
+        if http.unmatched_response(req) is .Some(answer) { return guarded(answer) }
+        if req.route_id < 2 {
+            let name = if req.route_id == 0 { "index.html" } else { req.param(0) ?? "" }
+            for a in assets {
+                if a.name != name { continue }
+                let same = (req.header("If-None-Match") ?? "") == a.tag
+                let r = if same { http.Response.empty(304) } else { http.Response.bytes(200,a.bytes.clone()).with_content_type(a.kind).with_header("Content-Encoding","gzip") }
+                return guarded((move r).with_header("ETag",a.tag))
+            }
+            return guarded(http.Response.text(404,"There is no such file.\n"))
+        }
+        // Another site can make this browser send a request, but not with a header of its own.
+        if req.header("X-Foundry") is .None { return guarded(http.Response.text(403,"Only the desk itself may ask this.\n")) }
+        let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        if req.route_id == 2 {
+            let want = std.json.decode<Want>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not a question.\n")) }
+            let seen = look(state,program,want)
+            let now = seen.now
+            // The time always changes, so it does not count as news.
+            seen.now = 0
+            let text = std.json.encode(seen)
+            let tag = tag_of(std.bytes.of_str(text))
+            let r = if (req.header("If-None-Match") ?? "") == tag { http.Response.empty(304) } else { http.Response.text(200,text).with_content_type("application/json") }
+            return guarded((move r).with_header("ETag",tag).with_header("X-Now","$now"))
+        }
+        let order = std.json.decode<Order>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not an order.\n")) }
+        guarded(http.Response.text(200,carry_out(state,program,order)))
+    }
+}
+
+priv struct Post { priv port: u16 = 0, priv users: Vec<str> = [] }
+
+priv fn post_of(argv: Vec<str>) -> Option<Post> {
+    let p = Post {}
+    let i: u64 = 0
+    while i+1 < argv.len() {
+        match argv[i] {
+            "--port" => {
+                let n = std.num.parse_u64(argv[i+1]) ?? return .None
+                if n == 0 || n > 65535 { return .None }
+                p.port = n.to_u16()
+            }
+            "--user" => p.users.push(argv[i+1].clone())
+            _ => return .None
+        }
+        i += 2
+    }
+    if i != argv.len() || p.port == 0 || p.users.is_empty() { .None } else { .Some(p) }
+}
+
+/// Serves the desk until the process ends. Returns the exit status.
+pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host } {
+    let .Some(post) = post_of(argv) else {
+        std.sys.Stdio.eprintln("usage: foundry-web --port PORT --user TAILSCALE_LOGIN [--user ...]")
+        return 2
+    }
+    let .Some(root) = std.sys.state_dir() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
+    let home = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    let assets = load_assets("$home/foundry-page") catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 } }
+    provide { Counter("$root/foundry","$home/foundry",post.users,assets) } {
+        std.sys.Stdio.eprintln("the desk waits on 127.0.0.1:${post.port}")
+        try { http.serve(post.port)? } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 }
+            other => { std.sys.Stdio.eprintln("two routes clash: ${std.text.show(other)}"); return 2 }
+        }
+    }
+    0
+}
+
+test "only the named people get in" {
+    let users: Vec<str> = ["ada@example.com"]
+    assert allowed(.Some("ada@example.com"),users)
+    for other in [Option<str>.None,.Some(""),.Some("bob@example.com"),.Some("ADA@example.com.evil")] { assert !allowed(other,users) }
+}

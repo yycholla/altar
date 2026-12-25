@@ -1,0 +1,79 @@
+namespace desk
+
+/// Whether the process is a foundry that still runs. Process numbers are reused, so its name counts too.
+priv fn alive(pid: u64) -> bool needs { std.sys.Fs } {
+    pid > 0 && (std.sys.Fs.read_text("/proc/$pid/comm") ?? "").trim() == "foundry"
+}
+
+/// Looks at the state folder of `foundry` for what `want` does not have yet.
+priv fn look(state: str, program: str, want: Want) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let out = Look { now: (std.sys.Clock.wall().ns/1_000_000_000).to_u64(), said: std.sys.Fs.read_text("$state/launch.log") ?? "" }
+    for entry in std.sys.Fs.list("$state/jobs") ?? [] {
+        let stored = std.sys.Fs.read_text("$state/jobs/${entry.name}/job.json") ?? ""
+        let job = std.json.decode<Job>(stored) catch { std.json.Bad { .. } => continue }
+        out.jobs.push(Seen { alive: alive(job.pid), job })
+    }
+    for k in 0..want.parts.len() {
+        let p = want.parts[k]
+        // Only the last job can still write.
+        if !is_job(p.id) || k+1 < want.parts.len() && p.read > 0 { continue }
+        let log = std.sys.Fs.read("$state/jobs/${p.id}/agent.jsonl") ?? Vec.new<u8>()
+        // Cut at the last whole line, so a half written character never counts.
+        let end = log.len()
+        while end > p.read && log[end-1] != 10 { end -= 1 }
+        if end <= p.read { continue }
+        let events: Vec<Event> = []
+        let _ = read_log(std.text.from_utf8_slice(log[p.read..end]) ?? "",0,mut events)
+        out.parts.push(News { id: p.id.clone(), read: end, events })
+    }
+    if want.parts.is_empty() { return out }
+    let last = want.parts[want.parts.len()-1].id.clone()
+    for seen in out.jobs {
+        if seen.job.id != last { continue }
+        if !seen.job.commit.is_empty() {
+            if seen.job.commit == want.shown { break }
+            out.commit = seen.job.commit.clone()
+        } else if want.live && seen.alive { out.live = last.clone() } else { break }
+        let c = std.sys.command(program)
+        c.args = ["diff",last.clone(),"--whole"]
+        c.timeout_ns = 5_000_000_000
+        let shown = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { out.trouble = "$path: $kind"; break } }
+        if shown.status != .Code(0) { out.trouble = std.text.strip_prefix(shown.stderr.trim(),"foundry: ") ?? shown.stderr.trim(); break }
+        out.mark = mark_of(shown.stdout)
+        if out.mark != want.mark { out.patch = shown.stdout.clone() }
+        break
+    }
+    out
+}
+
+/// Looks again and returns what the last launch complained about. A chat that has just been
+/// opened has no parts to ask for until the jobs are known.
+priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    line_up(mut s)
+    let seen = look(s.state,s.program,want(s))
+    take(mut s,seen)
+    seen.said
+}
+
+/// Runs `foundry` for an order and returns its complaint, or nothing.
+priv fn carry_out(state: str, program: str, o: Order) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(args) = order_args(o) else { return "foundry can't do that" }
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.timeout_ns = 20_000_000_000
+    if o.verb == "run" {
+        let log = "$state/launch.log"
+        std.sys.write_text(log,"") catch { std.sys.IoError { path, kind } => return "$path: $kind" }
+        // A session of its own lets the job go on when this program ends.
+        c = std.sys.command("/usr/bin/setsid")
+        c.args = ["-f",program.clone()]
+        for a in args { c.args.push(a.clone()) }
+        c.stdout = .Null
+        c.stderr = .File { path: log }
+    }
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
+    if out.status == .Code(0) { return "" }
+    if o.verb == "run" { return "foundry did not start" }
+    let why = std.text.strip_prefix(out.stderr.trim(),"foundry: ") ?? out.stderr.trim()
+    if why.is_empty() { "foundry failed" } else { why.clone() }
+}

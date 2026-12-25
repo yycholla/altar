@@ -1,0 +1,148 @@
+namespace desk
+
+// How the desk learns about the jobs. The window looks at the disk itself. The page sends its
+// `Want` to `serve.blood`, which looks for it, so both show the same thing.
+
+/// What the desk wants to know: the parts of the open chat, how far each has been read, and
+/// which changes it shows already: those of the commit `shown`, or a patch with this `mark`.
+/// `live` asks for the files of an agent that still works.
+@derive(std.Json)
+priv struct Want { priv parts: Vec<Mark> = [], priv shown: str = "", priv live: bool = false, priv mark: str = "" }
+@derive(std.Json)
+priv struct Mark { priv id: str, priv read: u64 = 0 }
+
+/// What there is to see. `parts` has only those with something new.
+@derive(std.Json)
+priv struct Look {
+    priv now: u64 = 0, priv jobs: Vec<Seen> = [], priv parts: Vec<News> = [],
+    /// Whose changes were read, if they were: a commit's, or those of the working agent `live`.
+    /// `patch` is there only when `mark` is new, and `trouble` says why they can't be read.
+    priv commit: str = "", priv live: str = "", priv mark: str = "", priv patch: str = "", priv trouble: str = "",
+    /// What the last `foundry run` complained about, and what went wrong while looking.
+    priv said: str = "", priv note: str = "",
+}
+@derive(std.Json)
+priv struct Seen { priv job: Job, priv alive: bool }
+@derive(std.Json)
+priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
+
+/// Something that `foundry` has to do. `job` is the open chat, or nothing for a new one.
+@derive(std.Json, Eq)
+priv struct Order {
+    priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
+    priv repo: str = "", priv base: str = "", priv budget: str = "", priv minutes: str = "", priv model: str = "",
+}
+
+/// Job names become part of a path, so nothing else may pass for one.
+priv fn is_job(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+/// The arguments for `foundry`, or nothing if the order makes no sense.
+priv fn order_args(o: Order) -> Option<Vec<str>> {
+    if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
+    // The space keeps a text that starts with a dash from being read as an option.
+    match o.verb {
+        "stop" => .Some(["stop",o.job.clone()])
+        "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
+        "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
+        "run" => {
+            if o.text.is_empty() { return .None }
+            let args: Vec<str> = ["run"," ${o.text}","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]
+            let more: Vec<(str,str)> = if o.job.is_empty() { [("--repo",o.repo.clone()),("--base",o.base.clone())] } else { [("--after",o.job.clone())] }
+            more.push(("--model",o.model.clone()))
+            for (name,value) in more { if !value.is_empty() { args.push(name.clone()); args.push(value.clone()) } }
+            .Some(args)
+        }
+        _ => .None
+    }
+}
+
+priv fn want(s: Desk) -> Want {
+    Want { parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
+}
+
+/// Tells one text from another. An empty one has no mark.
+@overflow(wrap)
+priv fn mark_of(text: str) -> str {
+    if text.is_empty() { return "" }
+    let h: u64 = 14695981039346656037
+    for i in 0..text.len() { h = (h^text.byte(i).to_u64())*1099511628211 }
+    "$h"
+}
+
+/// Inserts at a place that is known to exist.
+priv fn place<T>(mut v: Vec<T>, i: u64, move x: T) { v.insert(i,move x) catch { std.NotFound { .. } => { assert false } } }
+
+/// Takes in what was seen. Only what is new in it counts, so an answer that comes late does no harm.
+priv fn take(mut s: Desk, look: Look) {
+    s.now = look.now
+    let stage = if current(s) is .Some(r) { r.stage } else { Stage.Unjudged }
+    s.rows.clear()
+    for seen in look.jobs {
+        let job = seen.job.clone()
+        let at: u64 = 0
+        while at < s.rows.len() && (s.rows[at].job.started > job.started || s.rows[at].job.started == job.started && s.rows[at].job.id < job.id) { at += 1 }
+        place(mut s.rows,at,Row { stage: stage_of(job,seen.alive), job })
+    }
+    if !look.note.is_empty() { s.note = look.note.clone() }
+    let .Some(row) = current(s) else { return }
+    if row.stage != stage { s.grown += 1 }
+    line_up(mut s)
+    for news in look.parts {
+        for k in 0..s.parts.len() {
+            if s.parts[k].id != news.id || news.read <= s.parts[k].read { continue }
+            for e in news.events {
+                if e.kind == .You { s.sent = s.sent.filter { m => plain(m) != e.text } }
+                add(mut s.parts[k].events,e.clone())
+            }
+            s.parts[k].read = news.read
+            s.grown += 1
+        }
+    }
+    if !look.commit.is_empty() && look.commit == row.job.commit { s.shown = look.commit.clone() }
+    else if !look.live.is_empty() && look.live == row.job.id { s.watched = s.now }
+    else { return }
+    // Between two looks at a working agent a file may be half written, so a failure keeps what was there.
+    s.trouble = look.trouble.clone()
+    if look.trouble.is_empty() && look.mark != mark_of(s.patch) { s.files = read_files(look.patch); s.patch = look.patch.clone() }
+}
+
+/// Makes the parts match the open chat, which is empty when it has just been opened.
+priv fn line_up(mut s: Desk) {
+    let ids = if s.open.is_empty() { [] } else { chain(s.rows,s.open) }
+    let same = s.parts.len() == ids.len()
+    if same { for i in 0..ids.len() { if s.parts[i].id != ids[i] { same = false } } }
+    if !same { s.parts = [Part { id: id.clone() } for id in ids]; s.grown += 1 }
+}
+
+test "an order becomes the arguments of foundry, and nonsense becomes nothing" {
+    let o = Order { verb: "run", text: "--help me", repo: "/p", budget: "2", minutes: "30" }
+    assert order_args(o) == Option.Some(["run"," --help me","--budget","2","--minutes","30","--repo","/p"])
+    o.job = "aB3"
+    assert order_args(o) == Option.Some(["run"," --help me","--budget","2","--minutes","30","--after","aB3"])
+    assert order_args(Order { verb: "merge", job: "aB3" }) == Option.Some(["merge","aB3"])
+    for bad in [Order { verb: "merge" },Order { verb: "merge", job: "../x" },Order { verb: "stop", job: "--all.x" },Order { verb: "tell", job: "a" },Order { verb: "gate", job: "a", text: "b" }] {
+        assert order_args(bad) is .None
+    }
+}
+
+test "live changes replace older ones, and a look that failed keeps them" {
+    let p = page_open(390.0,760.0,true)
+    let job = std.json.decode<Job>("{\"id\":\"one\",\"repo\":\"/p\",\"base\":\"b\",\"task\":\"x\",\"status\":\"running\",\"why\":\"\",\"branch\":\"\",\"commit\":\"\",\"cost_usd\":0.0,\"turns\":0,\"into\":\"main\"}")?
+    page_take(mut p,Look { now: 10, jobs: [Seen { job: job.clone(), alive: true }] })
+    open_job(mut p.desk,"one")
+    assert !want(p.desk).live
+    p.desk.tab = 1
+    assert want(p.desk).live
+    let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-one\n+two\n"
+    page_take(mut p,Look { now: 10, jobs: [Seen { job: job.clone(), alive: true }], live: "one", patch: patch.clone(), mark: mark_of(patch) })
+    assert p.desk.files.len() == 1 && want(p.desk).mark == mark_of(patch) && !want(p.desk).live
+    page_take(mut p,Look { now: 12, jobs: [Seen { job, alive: true }], live: "one", trouble: "half written" })
+    assert p.desk.files.len() == 1 && p.desk.trouble == "half written"
+}
