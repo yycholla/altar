@@ -2,31 +2,42 @@ namespace foundry
 
 priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--repo DIR] [--json]
        foundry run TASK [--base REF] [--repo DIR] [--json] [--budget USD] [--minutes N] [--model NAME]
+       foundry run MESSAGE --after JOB [--json] [--budget USD] [--minutes N] [--model NAME]
+       foundry tell JOB MESSAGE
+       foundry stop JOB
+       foundry merge JOB [--approve]
 
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
-  run     let Claude Code do TASK on a new branch, then judge the result
+  run     let Claude Code do TASK on a new branch, then judge the result.
+          The base is the branch that is checked out, unless --base names one.
+          With --after, a new agent goes on from the files of a finished job
+  tell    send a message to the agent while it works
+  stop    end the agent; nothing is committed
+  merge   fast-forward the job's base branch to its commit
 
 exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that counts, 5 the agent made no commit
 "#
 
 priv struct Args {
-    priv verb: str, priv subject: str, priv base: str, priv repo: str, priv json: bool,
-    priv budget: f64, priv minutes: u64, priv model: str,
+    priv verb: str, priv subject: str, priv base: str, priv repo: str, priv json: bool, priv text: str, priv approve: bool,
+    priv budget: f64, priv minutes: u64, priv model: str, priv after: str,
 }
 
 priv fn parse(argv: Vec<str>) -> Option<Args> fails { std.Malformed, std.Overflow } {
-    let a = Args { verb: "", subject: "", base: "main", repo: ".", json: false, budget: 2.0, minutes: 30, model: "" }
+    let a = Args { verb: "", subject: "", base: "", repo: ".", json: false, text: "", approve: false, budget: 2.0, minutes: 30, model: "", after: "" }
     let i: u64 = 0
     while i < argv.len() {
         let w = argv[i].clone()
         if w == "--json" { a.json = true }
+        else if w == "--approve" { a.approve = true }
         else if w.starts_with("-") {
             i += 1
             let .Some(value) = argv.get_cloned(i) else { return .None }
             match w {
                 "--base" => { a.base = value },
                 "--repo" => { a.repo = value },
+                "--after" => { a.after = value },
                 "--model" => { a.model = value },
                 "--budget" => { a.budget = std.num.parse_f64(value)? },
                 "--minutes" => { a.minutes = std.num.parse_u64(value)? },
@@ -35,11 +46,14 @@ priv fn parse(argv: Vec<str>) -> Option<Args> fails { std.Malformed, std.Overflo
         }
         else if a.verb.is_empty() { a.verb = w }
         else if a.subject.is_empty() { a.subject = w }
+        else if a.verb == "tell" && a.text.is_empty() { a.text = w }
         else { return .None }
         i += 1
     }
-    let known = a.verb == "gate" || a.verb == "status" || a.verb == "run"
-    if !known || a.subject.trim().is_empty() || !(a.budget > 0.0) || a.minutes == 0 || a.minutes > 1440 { return .None }
+    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "merge"]
+    if !verbs.contains(a.verb) || (a.verb == "tell") == a.text.trim().is_empty() || a.subject.trim().is_empty() || !(a.budget > 0.0) || a.minutes == 0 || a.minutes > 1440 { return .None }
+    if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.repo != ".") { return .None }
+    if a.base.is_empty() && a.verb != "run" { a.base = "main" }
     .Some(a)
 }
 
@@ -78,18 +92,18 @@ priv fn token() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys
     t
 }
 
-priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
     let agent = Agent {
         program: "/usr/bin/claude", token: token()?, host: "api.anthropic.com:443", model: a.model.clone(),
         budget_usd: a.budget, limit_ns: a.minutes * 60_000_000_000,
     }
-    let j = run_job(a.repo, a.base, a.subject, tools, agent, state)?
+    let j = if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
+        else { run_job(a.repo, if a.base.is_empty() { current_branch(a.repo)? } else { a.base.clone() }, a.subject, tools, agent, state)? }
     if !a.json { std.sys.Stdio.write_out(j.describe())? }
     let verdict: Option<Verdict> = .None
     let code: u8 = 5
     if j.status == "committed" {
-        let v = run_gate(a.repo, j.commit, j.base, tools)?
-        save(state, v)?
+        let v = judge_job(mut j, tools, state)?
         if !a.json { std.sys.Stdio.write_out(describe(v))? }
         code = exit_code(v)
         verdict = .Some(v)
@@ -98,11 +112,21 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Env, std.s
     code
 }
 
-priv fn run(a: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
     let state = "$root/foundry"
-    if a.verb == "run" { return work(a, tools, state)? }
+    match a.verb {
+        "run" => return work(a, tools, state)?,
+        "tell" => { tell(state, a.subject, a.text)?; return 0 },
+        "stop" => { stop(state, a.subject)?; return 0 },
+        "merge" => {
+            let j = merge(state, a.subject, a.approve)?
+            std.sys.Stdio.write_out("${j.into} is now ${j.commit[0..12]}\n")?
+            return 0
+        },
+        _ => {},
+    }
     let found = if a.verb == "gate" {
         let v = run_gate(a.repo, a.subject, a.base, tools)?
         save(state, v)?

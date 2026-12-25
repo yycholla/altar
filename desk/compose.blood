@@ -1,0 +1,76 @@
+namespace desk
+
+/// One line of the message being typed. The fields of `ui` hold a single line each, so a long
+/// message is broken into several, and `join` is what stood at the break: a new line that the
+/// person typed, a space, or nothing inside a long word.
+priv struct Line { priv field: ui.TextField = ui.TextField {}, priv join: str = "\n" }
+
+priv fn draft_text(lines: Vec<Line>) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push(lines[i].join) }
+        out.push(lines[i].field.value)
+    }
+    out
+}
+
+priv fn line_of(text: str, join: str) -> Line {
+    let field = ui.TextField {}
+    field.set(text)
+    Line { field, join: join.clone() }
+}
+
+/// Breaks `text` into lines of at most `cols` bytes, between words where it can.
+priv fn lay(text: str, cols: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for part in text.split("\n") {
+        let (rest,join) = (part.clone(),"\n")
+        while rest.len() > cols {
+            let end = rest.floor_char_boundary(cols)
+            // A space right behind the last letter that fits is a good place too.
+            let space = rest[0..rest.floor_char_boundary(cols+1)].rfind(" ") ?? 0
+            let (stop,next,by) = if space > 0 { (space,space+1," ") } else { (end,end,"") }
+            out.push(line_of(rest[0..stop].clone(),join))
+            rest = rest[next..rest.len()].clone()
+            join = by
+        }
+        out.push(line_of(rest,join))
+    }
+    out
+}
+
+/// Where line `i` starts in the whole text.
+priv fn offset(lines: Vec<Line>, i: u64) -> u64 {
+    let at: u64 = 0
+    for k in 0..i { at += lines[k].field.value.len()+lines[k+1].join.len() }
+    at
+}
+
+/// The line that holds byte `at`, and the place in it.
+priv fn place_of(lines: Vec<Line>, at: u64) -> (u64,u64) {
+    let i = lines.len()-1
+    while i > 0 && offset(lines,i) > at { i -= 1 }
+    (i,std.num.min(at-offset(lines,i),lines[i].field.value.len()))
+}
+
+priv fn same_lines(a: Vec<Line>, b: Vec<Line>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].field.value != b[i].field.value { return false } }
+    true
+}
+
+test "wrapping never changes the message, and the caret keeps its place" {
+    for text in ["","one","one two three four","averyveryverylongword and more","a\n\n b","ends with space ","zażółć gęślą jaźń","1234567890"] {
+        for cols in 4..14 {
+            let lines = lay(text,cols)
+            assert draft_text(lines) == text
+            for l in lines { assert l.field.value.len() <= cols }
+            for at in 0..text.len()+1 {
+                if text.floor_char_boundary(at) != at { continue }
+                let (i,col) = place_of(lines,at)
+                assert offset(lines,i)+col == at
+            }
+        }
+    }
+    assert lay("one two",3)[0].field.value == "one" && lay("one two",3).len() == 2
+}

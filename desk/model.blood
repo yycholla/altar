@@ -1,0 +1,173 @@
+namespace desk
+
+/// What `foundry` writes about a job. Older records lack the later fields.
+@derive(std.Json)
+priv struct Job {
+    priv id: str, priv repo: str, priv base: str, priv task: str, priv status: str,
+    priv why: str, priv branch: str, priv commit: str, priv cost_usd: f64, priv turns: u64,
+    priv into: str = "", priv pid: u64 = 0, priv started: u64 = 0, priv ended: u64 = 0,
+    priv outcome: str = "", priv fails: Vec<str> = [], priv asks: Vec<str> = [],
+    /// The job that this one goes on from.
+    priv after: str = "",
+}
+
+/// Where a job stands, as a person would say it.
+@derive(Copy, Eq)
+pub enum Stage { Working, Judging, Ready, Ask, Refused, Merged, Failed, Stopped, Unchanged, Lost, Unjudged }
+
+/// `alive` says whether the job's process still runs.
+priv fn stage_of(j: Job, alive: bool) -> Stage {
+    match j.status {
+        "running" => if alive { .Working } else { .Lost }
+        "judging" => if alive { .Judging } else { .Lost }
+        "committed" => match j.outcome { "pass" => .Ready, "ask" => .Ask, "fail" => .Refused, _ => .Unjudged }
+        "merged" => .Merged
+        "stopped" => .Stopped
+        "unchanged" => .Unchanged
+        _ => .Failed
+    }
+}
+
+pub fn Stage.name(s: Stage) -> str {
+    match s {
+        .Working => "Working", .Judging => "At the gate", .Ready => "Ready to merge", .Ask => "Needs your approval",
+        .Refused => "Failed the gate", .Merged => "Merged", .Failed => "Agent failed", .Stopped => "Stopped",
+        .Unchanged => "Nothing changed", .Lost => "Interrupted", .Unjudged => "Not judged",
+    }
+}
+
+/// Task, agent, commit, gate, merge: how many of them are behind the job, and whether it can go on.
+priv const STEPS: [str; 5] = ["Task", "Agent", "Commit", "Gate", "Merge"]
+pub fn Stage.reached(s: Stage) -> u64 {
+    match s {
+        .Working | .Failed | .Stopped | .Unchanged | .Lost => 1
+        .Judging | .Refused | .Unjudged => 3
+        .Ready | .Ask | .Merged => 4
+    }
+}
+pub fn Stage.busy(s: Stage) -> bool { s == .Working || s == .Judging }
+pub fn Stage.halted(s: Stage) -> bool {
+    match s { .Failed | .Stopped | .Unchanged | .Lost | .Refused | .Unjudged => true, _ => false }
+}
+/// Whether the job waits for a person.
+pub fn Stage.waiting(s: Stage) -> bool { s == .Ready || s == .Ask }
+
+@derive(Copy, Eq)
+priv enum Kind { Say, Tool, You, Trouble, Answer }
+priv struct Event { priv kind: Kind, priv label: str, priv text: str }
+
+priv fn field(v: std.json.Value, key: str) -> str {
+    let .Some(t) = v.get_view(key) else { return "" }
+    t.as_str() ?? ""
+}
+
+priv fn yes(v: std.json.Value, key: str) -> bool {
+    let .Some(t) = v.get_view(key) else { return false }
+    t.as_bool() ?? false
+}
+
+/// At most `most` lines of `text`, and a note when there were more.
+priv fn head(text: str, most: u64) -> str {
+    let lines = text.trim().lines()
+    if lines.len() <= most { return text.trim().clone() }
+    "${std.text.join([lines[i].clone() for i in 0..most], "\n")}\n… ${lines.len()-most} more lines"
+}
+
+/// The one input of a tool call that says what it does.
+priv fn purpose(input: std.json.Value) -> str {
+    for key in ["command", "file_path", "skill", "pattern"] {
+        let t = field(input,key)
+        if !t.is_empty() { return head(std.text.strip_prefix(t,"/work/") ?? t,6) }
+    }
+    ""
+}
+
+/// Agents write Markdown. Without its stars it reads well enough here.
+priv fn plain(text: str) -> str { std.text.replace(text.trim(),"**","") }
+
+/// What one line of the agent's log shows, which is often nothing.
+priv fn read_line(line: str, mut out: Vec<Event>) {
+    let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return }
+    let kind = field(v,"type")
+    if kind == "result" {
+        let ok = !yes(v,"is_error") && field(v,"subtype") == "success"
+        let said = field(v,"result")
+        // The result repeats the agent's last words.
+        if ok && out.len() > 0 && out[out.len()-1].kind == .Say && out[out.len()-1].text == plain(said) { out.truncate(out.len()-1) }
+        out.push(Event { kind: if ok { .Answer } else { .Trouble }, label: if ok { "Done" } else { "Error" }, text: if said.is_empty() { field(v,"subtype") } else { plain(said) } })
+        return
+    }
+    if kind != "assistant" && kind != "user" { return }
+    let .Some(message) = v.get_view("message") else { return }
+    let .Some(.List { items }) = message.get_view("content") else { return }
+    for i in 0..items.len() {
+        let part = items[i]
+        match field(part,"type") {
+            "text" => {
+                let said = plain(field(part,"text"))
+                if said.is_empty() { continue }
+                if kind == "assistant" { out.push(Event { kind: .Say, label: "Agent", text: said }) }
+                // Foundry's own first message opens with its rules, and the task is on the left.
+                else if yes(v,"isReplay") && !said.starts_with("You are making one change to the Blood project") {
+                    out.push(Event { kind: .You, label: "You", text: said })
+                }
+            }
+            "tool_use" => if part.get_view("input") is .Some(input) {
+                out.push(Event { kind: .Tool, label: field(part,"name"), text: purpose(input) })
+            }
+            "tool_result" => if yes(part,"is_error") {
+                out.push(Event { kind: .Trouble, label: "Failed", text: head(field(part,"content"),5) })
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reads the complete lines of `log` from byte `from` on. Returns where to go on next time.
+priv fn read_log(log: str, from: u64, mut out: Vec<Event>) -> u64 {
+    let end = log.rfind("\n") ?? return from
+    if end+1 <= from { return from }
+    for line in log[from..end].lines() { read_line(line,mut out) }
+    end+1
+}
+
+priv fn span(seconds: u64) -> str {
+    if seconds < 60 { "$seconds s" } else if seconds < 3600 { "${seconds/60} min ${seconds%60} s" } else { "${seconds/3600} h ${seconds%3600/60} min" }
+}
+
+priv fn dollars(usd: f64) -> str {
+    let cents = (usd*100.0+0.5).to_u64()
+    "$$${cents/100}.${if cents%100 < 10 { "0" } else { "" }}${cents%100}"
+}
+
+priv fn project_name(repo: str) -> str { std.path.file_name(repo) ?? repo.clone() }
+
+priv fn first_line(task: str) -> str { task.trim().lines()[0].clone() }
+
+test "each record maps to one stage, and a dead process is never shown as working" {
+    let j = Job { id: "a", repo: "", base: "", task: "", status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0 }
+    assert stage_of(j,true) == .Working && stage_of(j,false) == .Lost
+    j.status = "committed"
+    assert stage_of(j,false) == .Unjudged
+    for (outcome,stage) in [("pass",Stage.Ready),("ask",.Ask),("fail",.Refused)] {
+        j.outcome = outcome.clone()
+        assert stage_of(j,false) == stage
+    }
+    assert !Stage.Refused.waiting() && Stage.Ask.waiting()
+}
+
+test "a log is read once, line by line, and half a line waits" {
+    let a = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Looking."},{"type":"tool_use","name":"Read","input":{"file_path":"/work/a.blood"}}]}}"#
+    let b = r#"{"type":"user","isReplay":true,"message":{"content":[{"type":"text","text":"Use tabs"}]}}"#
+    let events: Vec<Event> = []
+    let at = read_log("$a\n${b[0..20]}",0,mut events)
+    assert events.len() == 2 && events[1].text == "a.blood" && at == a.len()+1
+    let done = read_log("$a\n$b\n",at,mut events)
+    assert events.len() == 3 && events[2].kind == .You && events[2].text == "Use tabs"
+    assert read_log("$a\n$b\n",done,mut events) == done && events.len() == 3
+}
+
+test "an old record still opens" {
+    let j = std.json.decode<Job>(r#"{"id":"a","repo":"r","base":"b","task":"t","status":"failed","why":"","branch":"","commit":"","cost_usd":0.1,"turns":2}"#)?
+    assert j.started == 0 && j.fails.is_empty() && dollars(j.cost_usd) == "$$0.10" && span(61) == "1 min 1 s"
+}

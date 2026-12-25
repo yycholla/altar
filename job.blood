@@ -1,17 +1,28 @@
 namespace foundry
 
-/// One task given to the agent once. It is written when the job starts and again when it ends,
-/// so a job that still says `running` after foundry has gone was interrupted.
+/// One task given to the agent once. It is written at every step, so a job that is still
+/// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
     pub id: str, pub repo: str, pub base: str, pub task: str,
-    /// `running`, `failed`, `unchanged` or `committed`.
+    /// `running`, `failed`, `stopped`, `unchanged`, `judging`, `committed` or `merged`.
     pub status: str,
     pub why: str, pub branch: str, pub commit: str,
     pub cost_usd: f64, pub turns: u64,
+    /// The branch that the result is meant for.
+    pub into: str = "",
+    pub pid: u64 = 0,
+    /// Seconds since 1970. `ended` is 0 until the job has.
+    pub started: u64 = 0, pub ended: u64 = 0,
+    /// The gate's verdict on the commit: `pass`, `fail` or `ask`.
+    pub outcome: str = "",
+    pub fails: Vec<str> = [], pub asks: Vec<str> = [],
+    /// The finished job that this one goes on from, and the commit whose files the agent got.
+    /// The gate still judges the whole change since `base`.
+    pub after: str = "", pub start: str = "",
 }
 
-priv const RULES_FOR_AGENT: str = r#"You are making one change to the Blood project in /work. Nobody can answer questions, so decide for yourself and say what you decided at the end.
+priv const RULES_FOR_AGENT: str = r#"You are making one change to the Blood project in /work. Nobody answers questions, so decide for yourself and say what you decided at the end. A person may send you a message while you work. It overrides the task.
 
 - Your result is the files you leave in /work. Commits you make are thrown away.
 - Add tests for what you change. Do not remove, rename or weaken a test.
@@ -84,43 +95,161 @@ pub fn title(task: str) -> str {
     "${line[0..end]}..."
 }
 
+priv fn now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+/// The branch that is checked out in `repo`.
+pub fn current_branch(repo: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let name = git(repo, ["symbolic-ref", "-q", "--short", "HEAD"]) catch { GitError { .. } => fail Broken { why: "$repo is not a Git repository with a branch checked out" }, _ => ? }
+    name.trim().clone()
+}
+
 /// Gives `task` to the agent on a copy of `base` and commits what it leaves to a new branch.
 /// Nothing else in `repo` changes.
-pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
-    std.sys.Fs.make_dir_all("$state/jobs")?
-    let home = make_dir_in("$state/jobs")?
+pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    // The window reads the record from another folder, so the path has to be whole.
+    let root = git(repo, ["rev-parse", "--show-toplevel"])?.trim().clone()
+    let commit = commit_id(root, base) catch { GitError { .. } => fail Broken { why: "$root has no branch or commit \"$base\"" }, _ => ? }
     let j = Job {
-        id: base_name(home), repo: repo.clone(), base: commit_id(repo, base)?, task: task.clone(),
+        id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
+    begin(move j, task, tools, a, state)?
+}
+
+/// Lets a new agent go on from the files of the finished job `id`, with `message` as its task.
+pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let old = load_job(state, id)?
+    if old.working() { fail Broken { why: "the agent of job $id is still at work" } }
+    if old.into.is_empty() { fail Broken { why: "job $id is too old to go on from" } }
+    // After a merge the next change starts from the branch as it is now.
+    let base = if old.status == "merged" { commit_id(old.repo, old.into)? } else { old.base.clone() }
+    let start = if old.status == "merged" || old.commit.is_empty() { base.clone() } else { old.commit.clone() }
+    let j = Job {
+        id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
+        status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
+    }
+    begin(move j, "${background(old)}The message:\n\n$message", tools, a, state)?
+}
+
+/// What the next agent has to know about a finished job.
+priv fn background(old: Job) -> str {
+    let out = "You continue the work of an agent that has finished. "
+    out.push(if old.status == "committed" || old.status == "merged" { "Its changes are already in /work.\n\n" } else { "It left no changes: ${old.status}.\n\n" })
+    out.push("Its task was:\n\n${old.task.trim()}\n\nIts report:\n\n${if old.why.is_empty() { "none" } else { old.why.trim() }}\n\n")
+    if !old.fails.is_empty() { out.push("The gate refused its commit:\n\n- ${std.text.join(old.fails, "\n- ")}\n\n") }
+    out.push("A person has read that and sends you a message. It is your task now.\n\n")
+    out
+}
+
+priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    std.sys.Fs.make_dir_all("$state/jobs")?
+    let home = make_dir_in("$state/jobs")?
+    j.id = base_name(home)
+    j.pid = std.sys.Process.pid().to_u64()
+    j.started = now()
     j.save(state)?
     let dir = make_dir()?
     defer drop_dir(dir)
-    let done = try work_on(mut j, tools, a, dir, "$home/agent.jsonl")
+    let done = try work_on(mut j, prompt, tools, a, dir, home)
     if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
+    if j.status != "committed" { j.ended = now() }
+    j.save(state)?
+    j
+}
+
+/// Runs the gate on a job's commit and keeps the verdict in both places. If the gate can't run,
+/// the outcome stays empty and the job can't merge.
+pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    j.status = "judging"
+    j.save(state)?
+    let judged: Option<Verdict> = .None
+    let why = try { judged = .Some(run_gate(j.repo, j.commit, j.base, tools)?); "" } catch {
+        GitError { why } | Broken { why } => why,
+        std.sys.IoError { path, kind } => "$path: $kind",
+    }
+    j.status = "committed"
+    j.ended = now()
+    let .Some(v) = judged else {
+        j.why = "${j.why}\n\nThe gate could not run: $why"
+        j.save(state)?
+        fail Broken { why }
+    }
+    j.outcome = v.outcome.clone()
+    j.fails = v.fails.clone()
+    j.asks = v.asks.clone()
+    j.save(state)?
+    save(state, v)?
+    v
+}
+
+/// The stored job `id`, which must be a plain name.
+pub fn load_job(state: str, id: str) -> Job needs { std.sys.Fs } fails { Broken } {
+    let plain = !id.is_empty() && !id.contains("/") && !id.starts_with(".")
+    let stored = if plain { std.sys.Fs.read_text("$state/jobs/$id/job.json") ?? "" } else { "" }
+    std.json.decode<Job>(stored) catch { std.json.Bad { .. } => fail Broken { why: "there is no job $id" } }
+}
+
+pub fn Job.working(j: Job) -> bool { j.status == "running" || j.status == "judging" }
+
+/// Sends a message to the agent while it works.
+pub fn tell(state: str, id: str, message: str) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let j = load_job(state, id)?
+    if j.status != "running" { fail Broken { why: "the agent of job $id has finished" } }
+    let home = "$state/jobs/$id"
+    std.sys.Fs.with_lock("$home/inbox.lock", .Exclusive) {
+        let messages = inbox(home)?
+        messages.push(message.clone())
+        std.sys.Fs.write_atomic("$home/inbox.json", std.json.encode(messages))?
+    }?
+}
+
+pub fn stop(state: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let j = load_job(state, id)?
+    if j.status != "running" { fail Broken { why: "the agent of job $id has finished" } }
+    std.sys.write_text("$state/jobs/$id/stop", "")?
+}
+
+/// Moves the job's target branch to its commit. This is a person's decision: a `fail` never
+/// merges, and an `ask` only when `approved`.
+pub fn merge(state: str, id: str, approved: bool) -> Job needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let j = load_job(state, id)?
+    if j.status != "committed" || j.outcome.is_empty() { fail Broken { why: "job $id has nothing to merge" } }
+    if j.outcome == "fail" { fail Broken { why: "the gate failed job $id" } }
+    if j.outcome == "ask" && !approved { fail Broken { why: "job $id needs your approval: ${std.text.join(j.asks, "; ")}" } }
+    let target = "refs/heads/${j.into}"
+    if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
+    let here: Option<str> = try git(j.repo, ["symbolic-ref", "-q", "HEAD"])
+    if here is .Some(name) && name.trim() == target {
+        let _ = git(j.repo, ["merge", "--ff-only", "-q", j.commit.clone()])?
+    } else {
+        if git(j.repo, ["worktree", "list", "--porcelain"])?.contains("branch $target\n") {
+            fail Broken { why: "${j.into} is checked out in another folder; merge ${j.branch} there" }
+        }
+        let _ = git(j.repo, ["update-ref", target.clone(), j.commit.clone(), j.base.clone()])?
+    }
+    j.status = "merged"
     j.save(state)?
     j
 }
 
 /// Every way a job can go wrong ends as text in its record.
-priv fn work_on(mut j: Job, tools: Tools, a: Agent, dir: str, log: str) needs { std.sys.Fs, std.sys.Process } fails { Broken } {
-    try { attempt(mut j, tools, a, dir, log)? } catch {
+priv fn work_on(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    try { attempt(mut j, prompt, tools, a, dir, home)? } catch {
         GitError { why } | Broken { why } => fail Broken { why },
         std.sys.IoError { path, kind } => fail Broken { why: "$path: $kind" },
         std.Malformed { .. } => fail Broken { why: "the agent's log is not text" },
     }
 }
 
-priv fn attempt(mut j: Job, tools: Tools, a: Agent, dir: str, log: str) needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, std.Malformed, Broken } {
-    prepare(j.repo, j.base, dir)?
-    std.sys.write_text("$dir/task", "$RULES_FOR_AGENT${j.task}\n")?
-    let r = run_agent(tools, a, dir, log)?
+priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, std.Malformed, Broken } {
+    prepare(j.repo, j.start, dir)?
+    let r = run_agent(tools, a, "$RULES_FOR_AGENT$prompt\n", dir, home)?
     j.cost_usd = r.cost_usd
     j.turns = r.turns
     j.why = r.why.clone()
-    if !r.ok { j.status = "failed"; return }
-    let tree = collect(j.repo, j.base, dir)?
-    if tree == git(j.repo, ["rev-parse", "${j.base}^{tree}"])?.trim() { j.status = "unchanged"; return }
+    if !r.ok { j.status = if std.sys.Fs.exists("$home/stop")? { "stopped" } else { "failed" }; return }
+    let tree = collect(j.repo, j.start, dir)?
+    if tree == git(j.repo, ["rev-parse", "${j.start}^{tree}"])?.trim() { j.status = "unchanged"; return }
     std.sys.write_text("$dir/secret", a.token)?
     if holds(j.repo, tree, "$dir/secret")? {
         fail Broken { why: "the agent's login is in its files, so nothing was committed" }
@@ -130,7 +259,7 @@ priv fn attempt(mut j: Job, tools: Tools, a: Agent, dir: str, log: str) needs { 
         "GIT_COMMITTER_NAME=foundry", "GIT_COMMITTER_EMAIL=foundry@localhost",
     ]
     let message = "${title(j.task)}\n\n${j.task.trim()}\n\nFoundry-Job: ${j.id}"
-    let id = git_env(j.repo, who, ["commit-tree", tree, "-p", j.base.clone(), "-m", message])?.trim().clone()
+    let id = git_env(j.repo, who, ["commit-tree", tree, "-p", j.start.clone(), "-m", message])?.trim().clone()
     let branch = "foundry/${j.id}"
     // The empty old value makes Git refuse a branch that already exists.
     let _ = git(j.repo, ["update-ref", "refs/heads/$branch", id.clone(), ""])?

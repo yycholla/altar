@@ -1,0 +1,85 @@
+namespace desk
+
+/// A desk with one open job, and no foundry behind it.
+priv fn bench(status: str, outcome: str) -> Desk {
+    let job = Job { id: "a", repo: "/p/thing", base: "0123456789ab", task: "Add a thing\nand test it", status: status.clone(),
+        why: "", branch: "foundry/a", commit: "", cost_usd: 0.1, turns: 2, into: "main", outcome: outcome.clone() }
+    job.asks.push("package.blood changed")
+    let stage = stage_of(job,true)
+    let s = Desk { state: "/nonexistent", program: "/nonexistent/foundry", rows: [Row { job, stage }], open: "a" }
+    for text in ["/p","main","2","30",""] { s.settings.push(filled(text)) }
+    s
+}
+
+priv fn bar() -> ui.Id { main_id().child("bar") }
+
+test "only a job that may merge offers it, and it asks once more" {
+    provide { std.sys.Host } {
+        for (outcome,offered) in [("pass",true),("ask",true),("fail",false),("",false)] {
+            let s = bench("committed",outcome)
+            let book = ui.Scene.open<Action>(512,1360.0,860.0)
+            defer book.close()
+            let shell = ui.FakeShell {}
+            let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+            assert (book.rect_of(bar().child("merge")) is .Some(_)) == offered
+            assert book.rect_of(bar().child("stop")) is .None
+            if !offered { continue }
+            book.input_with(mut s,.Activate { id: bar().child("merge") },draw,update)
+            // The first click only asks, with the gate's reasons beside it.
+            assert s.confirm && s.tab == 2 && s.note.is_empty()
+            let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+            assert book.rect_of(bar().child("cancel")) is .Some(_)
+            book.input_with(mut s,.Activate { id: bar().child("cancel") },draw,update)
+            assert !s.confirm && s.note.is_empty()
+        }
+    }
+}
+
+test "a message that foundry did not take stays in its field" {
+    provide { std.sys.Host } {
+        let s = bench("running","")
+        s.draft = lay("Use tabs",s.cols)
+        let book = ui.Scene.open<Action>(512,960.0,580.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let id = main_id().child("composer").child("box").child("foot").child("send")
+        let .Some(send) = book.rect_of(id) else { assert false; return }
+        assert send.x+send.w <= 960.0 && send.y+send.h <= 580.0
+        book.input_with(mut s,.Activate { id },draw,update)
+        assert !s.note.is_empty() && s.sent.is_empty() && draft_text(s.draft) == "Use tabs"
+    }
+}
+
+test "a message keeps its text when it is typed, split, joined and left for a while" {
+    provide { std.sys.Host } {
+        let s = bench("stopped","")
+        let book = ui.Scene.open<Action>(512,1360.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let show = main_id().child("gatea").child("page").child("more").child("again")
+        s.tab = 2
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        book.input_with(mut s,.Activate { id: show },draw,update)
+        assert s.open.is_empty() && draft_text(s.draft) == "Add a thing\nand test it" && s.settings[0].value == "/p/thing"
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        book.input_with(mut s,.Focus { id: line_id(1) },draw,update)
+        s.draft[1].field.select(3,3)
+        book.input_with(mut s,.Key { key: .Enter, mods: ui.Mods { shift: true } },draw,update)
+        assert draft_text(s.draft) == "Add a thing\nand\n test it"
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        book.input_with(mut s,.Key { key: .Backspace },draw,update)
+        assert draft_text(s.draft) == "Add a thing\nand test it"
+        open_job(mut s,"a")
+        assert draft_text(s.draft).is_empty()
+        open_job(mut s,"")
+        assert draft_text(s.draft) == "Add a thing\nand test it"
+    }
+}
+
+test "follow-ups are one chat" {
+    let s = bench("committed","fail")
+    let next = Job { id: "b", after: "a", task: "Repair it", ..s.rows[0].job.clone() }
+    s.rows = [Row { job: next, stage: .Working },s.rows[0].clone()]
+    assert chats(s.rows) == [0u64] && chain(s.rows,"b") == ["a","b"] && chat_name(s,"b") == "Add a thing"
+}

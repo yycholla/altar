@@ -19,12 +19,12 @@ pub struct Reply { pub ok: bool, pub why: str, pub cost_usd: f64, pub turns: u64
 priv const ENTER: str = r#"
 socat TCP-LISTEN:443,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/tunnel & way=$!
 until grep -q '0100007F:01BB 00000000:0000 0A' /proc/net/tcp; do kill -0 $way || exit 97; sleep 0.02; done
-exec bwrap --unshare-user --uid 1000 --gid 1000 --cap-drop ALL --dev-bind / / /agent "$@" </task
+exec bwrap --unshare-user --uid 1000 --gid 1000 --cap-drop ALL --dev-bind / / /agent "$@"
 "#
 
 /// The agent in its sandbox. It can write `dir/work` and its own temporary folders, and reach
-/// only the tunnel. `dir` also holds `task`, `hosts` and the tunnel's socket `up`.
-priv fn agent_box(tools: Tools, a: Agent, dir: str, log: str) -> std.sys.Command {
+/// only the tunnel. It is told what to do on its input. `dir` also holds `hosts` and the tunnel's socket `up`.
+priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = [
         "--unshare-all", "--uid", "0", "--gid", "0", "--cap-add", "ALL",
@@ -37,7 +37,6 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str, log: str) -> std.sys.Command
         "--ro-bind-try", "/etc/ca-certificates", "/etc/ca-certificates",
         "--ro-bind", "$dir/hosts", "/etc/hosts",
         "--ro-bind", "$dir/up", "/tunnel",
-        "--ro-bind", "$dir/task", "/task",
         "--ro-bind", a.program.clone(), "/agent",
         "--ro-bind", tools.blood.clone(), "/blood",
         "--ro-bind-try", tools.packages.clone(), "/packages",
@@ -48,7 +47,7 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str, log: str) -> std.sys.Command
         "--tmpfs", "/work/.blood",
         "--chdir", "/work",
         "sh", "-c", ENTER, "sh",
-        "-p", "--output-format", "stream-json", "--verbose",
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages",
         "--no-session-persistence", "--strict-mcp-config",
         "--tools", "Bash,Edit,Read,Write,Skill", "--allowedTools", "Bash,Edit,Read,Write,Skill",
         "--max-budget-usd", "${a.budget_usd}",
@@ -61,9 +60,6 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str, log: str) -> std.sys.Command
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
         "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
     ])
-    c.stdout = .File { path: log.clone() }
-    c.stderr = .File { path: "$log.err" }
-    c.timeout_ns = a.limit_ns
     c
 }
 
@@ -89,6 +85,7 @@ priv fn open_tunnel(host: str, dir: str) -> std.sys.IoChild needs { std.sys.Fs, 
 }
 
 /// Reads the agent's last word from its log. Without one, the agent did not finish.
+/// Every message it is sent can add a result. The cost in each counts from the start.
 pub fn read_reply(log: str) -> Reply {
     let r = Reply { ok: false, why: "the agent ended without a result", cost_usd: 0.0, turns: 0 }
     for line in log.lines() {
@@ -99,23 +96,88 @@ pub fn read_reply(log: str) -> Reply {
         r.ok = !bad && text(v, "subtype") == "success"
         r.why = if text(v, "result").is_empty() { text(v, "subtype") } else { text(v, "result") }
         if v.get_view("total_cost_usd") is .Some(n) { r.cost_usd = n.as_f64() ?? 0.0 }
-        r.turns = count(v, "num_turns") ?? 0
+        r.turns += count(v, "num_turns") ?? 0
     }
     r
 }
 
-/// Runs the agent on `dir/work` until it ends or its time is up.
-pub fn run_agent(tools: Tools, a: Agent, dir: str, log: str) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Broken } {
+/// Whether the agent has answered and waits for more.
+pub fn resting(log: str) -> bool {
+    let done = false
+    for line in log.lines() {
+        if !line.contains("\"type\":\"result\"") && !line.contains("\"type\":\"assistant\"") { continue }
+        let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
+        match text(v, "type") { "result" => { done = true }, "assistant" => { done = false }, _ => {} }
+    }
+    done
+}
+
+/// The same for a log on disk. Its last character may be only half written.
+priv fn rested(log: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(now) = try std.text.from_utf8(std.sys.Fs.read(log)?) else { return false }
+    resting(now)
+}
+
+@derive(std.Json) priv struct Part { priv r#type: str, priv text: str }
+@derive(std.Json) priv struct Said { priv role: str, priv content: Vec<Part> }
+@derive(std.Json) priv struct Input { priv r#type: str, priv message: Said }
+
+/// One message for the agent, as a line of its input.
+priv fn say(text: str) -> str {
+    let content: Vec<Part> = [Part { r#type: "text", text: text.clone() }]
+    "${std.json.encode(Input { r#type: "user", message: Said { role: "user", content } })}\n"
+}
+
+/// The messages a person has sent to the job in `home`, oldest first.
+pub fn inbox(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$home/inbox.json")? { return [] }
+    let stored = std.sys.Fs.read_text("$home/inbox.json") catch { std.Malformed { .. } => return [], std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind } }
+    std.json.decode<Vec<str>>(stored) catch { std.json.Bad { .. } => [] }
+}
+
+/// Passes `task` and then each message from the inbox to the agent. When it has answered them all
+/// its input closes, which ends it. Returns why it was cut short, if it was.
+priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let log = "$home/agent.jsonl"
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Pipe
+    opts.stdout = .File { path: log.clone() }
+    opts.stderr = .File { path: "$log.err" }
+    opts.own_group = true
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, opts)?
+    let cut: Option<str> = .None
+    let told = try {
+        child.write_all(say(task))?
+        let (sent, open) = (0u64, true)
+        loop {
+            if child.wait_within(250_000_000)? is .Some(_) { break }
+            if std.sys.Fs.exists("$home/stop")? { cut = .Some("you stopped the agent"); break }
+            if std.sys.Clock.now() - start > a.limit_ns { cut = .Some("the agent ran out of time"); break }
+            if !open { continue }
+            let messages = inbox(home)?
+            let idle = messages.len() == sent && rested(log)?
+            while sent < messages.len() { child.write_all(say(messages[sent]))?; sent += 1 }
+            if idle { child.close_stdin(); open = false }
+        }
+    }
+    child.abort()
+    match told {
+        .Ok(_) => cut,
+        // An agent that ends before it reads its input is judged by its log.
+        .Err(e) => if e.kind is .BrokenPipe { .None } else { fail e },
+    }
+}
+
+/// Runs the agent on `dir/work` until it has answered everything, its time is up or it is stopped.
+pub fn run_agent(tools: Tools, a: Agent, task: str, dir: str, home: str) -> Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Broken } {
     let name = a.host.split(":")[0].clone()
     std.sys.write_text("$dir/hosts", "127.0.0.1 localhost $name\n")?
     let tunnel = open_tunnel(a.host, dir)?
-    let ended = try std.sys.Process.run_status(agent_box(tools, a, dir, log))
+    let ended = try converse(agent_box(tools, a, dir), a, task, home)
     tunnel.abort()
-    let late = match ended {
-        .Ok(o) => o.timed_out,
-        .Err(e) => if e.kind is .TimedOut { true } else { fail e },
-    }
-    let r = read_reply(std.sys.Fs.read_text(log)?)
-    if late { r.ok = false; r.why = "the agent ran out of time" }
+    let cut = ended?
+    let r = read_reply(std.sys.Fs.read_text("$home/agent.jsonl")?)
+    if cut is .Some(why) { r.ok = false; r.why = why.clone() }
     r
 }

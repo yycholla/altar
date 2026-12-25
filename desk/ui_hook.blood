@@ -1,0 +1,50 @@
+namespace ui
+
+// Added to foundry's own copy of the ui package by ./build. `Window.run_with` gives an app no way
+// to move a scroll, so this is the same loop with a hook that can.
+
+pub fn Window.run_hooked<S, Msg: std.Clone + std.Storable>(
+    mut sh: ui.Window,
+    mut w: ui.Scene<Msg>,
+    mut state: S,
+    wait_ms: u64,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
+    hook: |mut S, mut ui.Scene<Msg>| -> (),
+) needs { ui.WindowHost } {
+    if !sh.is_open() { return }
+    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, wait_ms)
+    let done = false
+    defer { if !done { drv.abort(mut w) } }
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                draw(state, mut w.draft)
+                let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, wait_ms)
+                drv = move next_d
+                pump = move next_p
+            }
+            .On { msg } => {
+                let sink = dispatch_prepare(mut w)
+                let sink2 = on(mut state, move msg, move sink)
+                dispatch_commit(mut w, move sink2)
+                hook(mut state, mut w)
+                pump = .Draw
+            }
+        }
+    }
+    done = true
+}
+
+/// Whether the scroll view `id` shows its end, or nothing if it has not been laid out.
+pub fn Scene.at_end<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<bool> {
+    let r = w.rect_of(id)?
+    let range = w.scroll_range(r.x+r.w*0.5,r.y+r.h*0.5)?
+    .Some(w.scroll_of(id) >= range.most-8.0)
+}
+
+/// Asks for more than there is. The next layout moves it back to the end.
+pub fn Scene.scroll_to_end<Msg>(mut w: Scene<Msg>, id: ui.Id) {
+    let _ = w.eph.scroll_by(id,10000000.0,10000000.0,w.now_ns)
+}

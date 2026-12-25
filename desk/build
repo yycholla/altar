@@ -1,0 +1,26 @@
+#!/bin/bash
+# Builds ../foundry-desk, or runs the tests with `./build test`. The ui package has C sources, so
+# it is built as a member of a workspace of its own, the way Bloodpath does it.
+set -euo pipefail
+cd "$(dirname "$0")"
+export BLOOD_CC="$PWD/wgpu-cc"
+output="$PWD/../foundry-desk"
+[[ -d .blood/pkgs && -f package.lock ]] || blood pkg fetch
+root="$PWD/.blood/native-$(sha256sum package.lock | cut -c1-12)"
+mkdir -p "$root/app"
+while read -r hash path; do
+  if [[ ! -f "$root/$path/package.blood" ]]; then
+    mkdir -p "$root/$path"
+    cp -R ".blood/pkgs/$hash/." "$root/$path/"
+  fi
+done < <(awk -F'"' '/hash: / {sub("blake3:", "", $2); hash=$2} /path: / {print hash, $2}' package.lock)
+echo 'Workspace { toolchain: "0.0.22", members: ["app", "pkg/**"] }' > "$root/workspace.blood"
+rsync -a --delete --exclude=ui_hook.blood --include='*.blood' --exclude='*' ./ "$root/app/"
+cp ui_hook.blood "$root/$(cd "$root" && ls -d pkg/ui)/app_hook.blood"
+sed -i '/toolchain:/d;s/, source: .Blood//g;s/, allow_callbacks: \[[^]]*\]//' "$root/app/package.blood"
+cd "$root"
+case "${1:-}" in
+  test|check|lint) verb=$1; shift; exec blood "$verb" --db "$root/.blood/store-main" app/ "$@" ;;
+esac
+blood build --db "$root/.blood/store-main" desk.main -o "$output.new" "$@"
+mv "$output.new" "$output"

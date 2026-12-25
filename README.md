@@ -1,13 +1,15 @@
 # foundry
 
-foundry gives a task on a Blood project to Claude Code and decides whether the result may merge. The two parts are separate: the gate judges any commit, whoever wrote it. foundry never merges anything.
+foundry gives a task on a Blood project to Claude Code and decides whether the result may merge. The two parts are separate: the gate judges any commit, whoever wrote it. Nothing merges until you say so.
 
 ```sh
 blood build foundry.main -o foundry
 ./foundry gate my-branch --base main --repo ~/Projects/thing
 ./foundry status my-branch --base main --repo ~/Projects/thing
-./foundry run "Add a --quiet flag" --base main --repo ~/Projects/thing --budget 2
+./foundry run "Add a --quiet flag" --repo ~/Projects/thing --budget 2
 ```
+
+There is a window for all of this too, see [below](#the-window).
 
 It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. Run `blood pkg fetch` in the project first, because the gate has no network.
 
@@ -24,14 +26,36 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 
 `run` needs Claude Code in `/usr/bin/claude`, `socat`, and a login of its own. Run `claude setup-token` once and save the token in `~/.config/foundry/claude-token`, readable only by you.
 
-1. The agent gets a copy of the base commit in a sandbox. Your checkout, index and branches stay as they are.
+```sh
+./foundry tell JOB "Call it --silent instead"   # while the agent works
+./foundry stop JOB                              # ends it, and nothing is committed
+./foundry run "Also document it" --after JOB    # a new agent goes on from the result
+./foundry merge JOB                             # moves the base branch to the commit
+```
+
+1. The agent gets a copy of the base commit in a sandbox. The base is the branch that is checked out, unless `--base` names one. Your checkout, index and branches stay as they are.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
 3. What it leaves becomes one commit on a new branch `foundry/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.
 
+An agent reads a message at its next step. With `--after`, the new agent gets the files, the task, the report and the gate's complaints of the finished job. The gate judges the whole change since the first base, not only the last step. After a merge, the merged branch is the new base.
+
+`merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
+
 The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to `api.anthropic.com`. foundry never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
 Each job keeps `job.json` and the agent's full log in `~/.local/state/foundry/jobs/JOB`. A job that still says `running` when foundry is gone was interrupted.
+
+## The window
+
+```sh
+desk/build          # makes ./foundry-desk, which has to stay beside ./foundry
+./foundry-desk
+```
+
+Agents are listed on the left. Each has a chat, its changes and the gate's verdict. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
+
+The window reads the job folder and runs `foundry` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look, and part of its art, come from Bloodpath.
 
 ## What fails the gate
 
@@ -65,4 +89,4 @@ A verdict names the commit, the base commit, the Blood version and the version o
 
 ## Working on it
 
-`judge.blood` holds the rules and does no I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, and `job.blood` turns its files into a commit. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of Claude Code, so it costs nothing.
+`judge.blood` holds the rules and does no I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. The gate runs only the tests of the package at the top, so run those of the window yourself. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of Claude Code, so it costs nothing.

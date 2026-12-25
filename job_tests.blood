@@ -17,7 +17,12 @@ priv struct After {
 
 /// Runs one job on a small repository, with `script` in place of Claude Code. The user's checkout
 /// has an edit that is not committed.
-priv fn job(script: str, limit_ns: u64) -> After needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
+priv fn job(script: str, limit_ns: u64) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
+    job_with(script, limit_ns, ":")?
+}
+
+/// The same, while the shell runs `meanwhile` in the job's folder as soon as there is one.
+priv fn job_with(script: str, limit_ns: u64, meanwhile: str) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
     let t = std.r#test.TempDir.with_prefix("foundry-job")?
     defer t.close_quiet()
     let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
@@ -31,7 +36,14 @@ priv fn job(script: str, limit_ns: u64) -> After needs { std.sys.Env, std.sys.Fs
     std.sys.write_text("$repo/a.txt", "not committed\n")?
     let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
     let agent = foundry.Agent { program, token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
-    let j = foundry.run_job(repo, "main", "Change a.txt", tools, agent, state)?
+    let person = std.sys.command("/usr/bin/sh")
+    person.args = ["-c", "until cd $state/jobs/*/ 2>/dev/null && test -e agent.jsonl; do sleep 0.05; done; $meanwhile"]
+    let quiet = std.sys.SpawnOptions.piped()
+    quiet.stdin = .Null
+    let other = std.sys.spawn_io(person, quiet)?
+    let ran: Option<foundry.Job> = try foundry.run_job(repo, "main", "Change a.txt", tools, agent, state)
+    other.abort()
+    let j = match move ran { .Some(j) => j, .None => fail foundry.Broken { why: "the job did not run" } }
     let made = !j.branch.is_empty()
     After {
         log: std.sys.Fs.read_text("$state/jobs/${j.id}/agent.jsonl")?,
@@ -84,6 +96,101 @@ test "an agent that never ends is stopped" {
     }
 }
 
+test "a message reaches the agent while it works" {
+    provide { std.sys.Host } {
+        let r = job_with("read -r task; read -r more; echo \"$$more\" > a.txt; $DONE", MINUTE, "echo '[\"Use tabs\"]' > inbox.json")?
+        assert r.job.status == "committed" && r.branch.contains("Use tabs")
+    }
+}
+
+test "a stopped agent leaves no commit" {
+    provide { std.sys.Host } {
+        let r = job_with("echo two > a.txt; sleep 300", MINUTE, "touch stop")?
+        assert r.job.status == "stopped" && r.job.why == "you stopped the agent"
+        assert r.branches == "main\n"
+    }
+}
+
+test "an agent rests only after its last answer" {
+    let said = "{\"type\":\"assistant\"}\n"
+    let result = "{\"type\":\"result\"}\n"
+    assert !foundry.resting("") && !foundry.resting(said) && foundry.resting("$said$result")
+    assert foundry.resting("$said$result{\"type\":\"system\"}\n") && !foundry.resting("$said$result$said")
+}
+
+test "a job merges only as judged, onto the base it was judged on" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-merge")?
+        defer t.close_quiet()
+        let (repo, state) = ("${t.path()}/repo", "${t.path()}/state")
+        std.sys.Fs.make_dir_all(repo)?
+        std.sys.Fs.make_dir_all("$state/jobs/one")?
+        let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+        let ids: Vec<str> = []
+        for n in ["1", "2", "3"] {
+            std.sys.write_text("$repo/a.txt", n)?
+            let _ = foundry.git(repo, ["add", "-A"])?
+            let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
+            ids.push(foundry.commit_id(repo, "HEAD")?)
+        }
+        let _ = foundry.git(repo, ["reset", "-q", "--hard", ids[0].clone()])?
+        let j = foundry.Job {
+            id: "one", repo: repo.clone(), base: ids[0].clone(), task: "x", status: "committed", why: "",
+            branch: "foundry/one", commit: ids[1].clone(), cost_usd: 0.0, turns: 1, into: "main", outcome: "fail",
+        }
+        for (outcome, approved, reason) in [("", true, "nothing to merge"), ("fail", true, "the gate failed"), ("ask", false, "needs your approval")] {
+            j.outcome = outcome.clone()
+            j.save(state)?
+            assert refusal(state, approved).contains(reason)
+        }
+        assert foundry.commit_id(repo, "main")? == ids[0]
+        assert foundry.merge(state, "one", true)?.status == "merged"
+        assert foundry.commit_id(repo, "main")? == ids[1] && std.sys.Fs.read_text("$repo/a.txt")? == "2"
+        // The base has moved, so the old verdict says nothing about the result.
+        j.commit = ids[2].clone()
+        j.save(state)?
+        assert refusal(state, true).contains("main has moved")
+        assert foundry.commit_id(repo, "main")? == ids[1]
+    }
+}
+
+test "a follow-up goes on from the last files, and is judged from the first base" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-follow")?
+        defer t.close_quiet()
+        let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
+        std.sys.Fs.make_dir_all(repo)?
+        // The agent keeps what it was told, below what was there.
+        std.sys.write_text(program, "#!/bin/sh\nread -r task; echo \"$$task\" >> a.txt; $DONE\n")?
+        let _ = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/chmod", "+x", program.clone()]))?
+        let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+        let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"])?
+        let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        let agent = foundry.Agent { program, token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns: MINUTE }
+        let one = foundry.run_job(repo, foundry.current_branch(repo)?, "First task", tools, agent, state)?
+        assert one.status == "committed" && one.into == "main"
+        let two = foundry.follow_job(one.id, "Second message", tools, agent, state)?
+        assert two.status == "committed" && two.base == one.base && two.start == one.commit && two.into == "main"
+        assert two.after == one.id && two.task == "Second message"
+        assert foundry.git(repo, ["rev-parse", "${two.commit}^"])?.trim() == one.commit
+        let text = foundry.git(repo, ["show", "${two.commit}:a.txt"])?
+        assert text.lines().len() == 2 && text.lines()[1].contains("First task") && text.lines()[1].contains("All done.") && text.lines()[1].contains("Second message")
+        // After a merge, the branch is the new base.
+        one.outcome = "pass"
+        one.save(state)?
+        let _ = foundry.merge(state, one.id, false)?
+        let three = foundry.follow_job(one.id, "Third", tools, agent, state)?
+        assert three.base == one.commit && three.start == one.commit
+    }
+}
+
+priv fn refusal(state: str, approved: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    try { let _ = foundry.merge(state, "one", approved)?; "" } catch {
+        foundry.Broken { why } | foundry.GitError { why } => why,
+        std.sys.IoError { path, kind } => "$path: $kind",
+    }
+}
+
 test "the agent's own Git folder is not used" {
     provide { std.sys.Host } {
         let r = job("mv .git /tmp/old; echo junk > .git; echo two > a.txt; $DONE", MINUTE)?
@@ -113,7 +220,7 @@ test "the agent has no privileges and no other way out" {
 id -u; grep CapEff /proc/self/status; tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '
 touch /usr/x 2>/dev/null && echo wrote-usr
 socat -T2 - TCP:1.1.1.1:80,connect-timeout=2 </dev/null 2>/dev/null && echo reached
-ls /home; test -e /run && echo run; tail -n 1
+ls /home; test -e /run && echo run; head -n 1 | grep -o 'Change a.txt'
 "#
         let r = job("$script$DONE", MINUTE)?
         assert r.job.status == "unchanged"

@@ -1,0 +1,329 @@
+namespace desk
+
+// foundry's own pictures, on Bloodpath's dot screen: a furnace, an anvil, a robot arm and the
+// gate's vault door. The rest of the plates reuse Bloodpath's shapes.
+priv const ART_W: u64 = 224
+priv const ART_H: u64 = 160
+priv const HALL_W: u64 = 630
+priv const HALL_H: u64 = 220
+
+@derive(Copy, Eq)
+priv enum Plate { Forge, Vault, Ajar, Claw, Cracked, Adrift, Landing }
+
+priv const PLATES: [Plate; 7] = [.Forge, .Vault, .Ajar, .Claw, .Cracked, .Adrift, .Landing]
+
+priv fn plate_of(s: Stage) -> Plate {
+    match s {
+        .Working => .Forge, .Judging => .Vault, .Ask | .Unjudged => .Ajar, .Ready => .Claw,
+        .Refused | .Failed => .Cracked, .Stopped | .Lost | .Unchanged => .Adrift, .Merged => .Landing,
+    }
+}
+
+priv fn plate_index(p: Plate) -> u64 {
+    match p { .Forge => 0, .Vault => 1, .Ajar => 2, .Claw => 3, .Cracked => 4, .Adrift => 5, .Landing => 6 }
+}
+
+/// The anvil's face is at y = 0, with a hot bar on it. The horn points left.
+priv fn anvil(x: f32, y: f32) -> Ink {
+    if y >= -8.0 && y < 0.0 && x > -15.0 && x < 17.0 { return hot(if y < -6.0 { 1.0 } else { 0.8+0.2*bell(x/9.0) }) }
+    if y >= 0.0 && y < 10.0 && x > -34.0 && x < 28.0 { return lit(if y < 2.0 { 0.98 } else { 0.62-0.03*y-0.003*x }) }
+    if y >= 0.0 && x <= -34.0 && x > -56.0 && y < 9.0*std.f32.sqrt((x+56.0)/22.0) { return lit(if y < 1.6 { 0.98 } else { 0.7-0.05*y }) }
+    let u = std.f32.abs(x+3.0)
+    let waist = 12.0+std.f32.abs(y-20.0)*0.55+(if y > 26.0 { (y-26.0)*1.4 } else { 0.0 })
+    if y >= 10.0 && y < 34.0 && u < waist { return lit(std.num.clamp(0.5-0.02*(x+3.0)-(if y < 14.0 { 0.25 } else { 0.0 }),0.06,0.95)) }
+    if y >= 34.0 && y < 41.0 && u < 27.0 { return lit(if y < 36.0 { 0.9 } else { 0.3-0.004*x }) }
+    Ink {}
+}
+
+/// A brick furnace whose foot is at y = 0, with its fire showing.
+priv fn furnace(x: f32, y: f32) -> Ink {
+    let u = std.f32.abs(x)
+    // The mouth is an arch with a bright rim.
+    let mouth = if y > -26.0 { u } else { std.f32.sqrt(x*x+(y+26.0)*(y+26.0)) }
+    if y < -5.0 && mouth < 21.0 {
+        let flame = 0.5+0.5*std.f32.sin(x*0.55+3.0*std.f32.sin(x*0.21))
+        let top = -18.0-19.0*flame*bell(x/15.0)
+        return if y > top { hot(0.72+0.3*bell((y+8.0)/14.0)) } else { hot(0.2) }
+    }
+    if y < 0.0 && mouth < 25.0 { return lit(0.97) }
+    if u < 46.0 && y < 0.0 && y > -86.0 {
+        if y < -80.0 { return lit(0.92) }
+        let course = (-y/9.0).to_u64()
+        let seam = std.f32.rem_euclid(x+(if course%2 == 0 { 0.0f32 } else { 9.0 }),18.0)
+        if std.f32.rem_euclid(-y,9.0) < 1.4 || seam < 1.4 { return lit(0.05) }
+        return lit(std.num.clamp(0.5-0.009*x+0.12*bell((mouth-25.0)/9.0),0.1,0.95))
+    }
+    if x > 8.0 && x < 32.0 && y <= -86.0 && y > -134.0 {
+        if y < -128.0 { return lit(0.95) }
+        return lit(std.num.clamp(0.75-0.032*(x-8.0),0.08,0.95))
+    }
+    // Smoke leaves in three puffs, each thinner than the last.
+    for i in 0..3 {
+        let k = i.to_f32()
+        let a = (x-22.0-9.0*k-3.0*k*k)/(10.0+4.0*k)
+        let b = (y+146.0+13.0*k)/(7.0+2.0*k)
+        if a*a+b*b < 1.0 { return lit((0.42-0.1*k)*(1.0-0.6*(a*a+b*b))) }
+    }
+    Ink {}
+}
+
+/// An arm from a round base at the origin. It reaches up to the left and holds a tool.
+priv fn robot(x: f32, y: f32) -> Ink {
+    if strut(x,y,-72.0,-34.0,-72.0,-18.0) < 2.6 { return hot(1.0) }
+    if y > -12.0 && y < 0.0 && std.f32.abs(x) < 22.0+y*0.5+4.0 { return lit(if y < -10.0 { 0.95 } else { 0.42-0.008*x }) }
+    for (a,b,r) in [(0.0f32,-16.0f32,9.0f32),(14.0,-66.0,8.0),(-42.0,-80.0,7.0),(-72.0,-46.0,5.0)] {
+        let d = strut(x,y,a,b,a,b)
+        if d < r { return lit(if d < 2.4 { 0.05 } else if d < 4.0 { 0.98 } else { 0.62-0.03*(x-a) }) }
+    }
+    let arm = std.num.min(strut(x,y,0.0,-16.0,14.0,-66.0),strut(x,y,14.0,-66.0,-42.0,-80.0))
+    if arm < 5.5 { return lit(0.86-arm*0.12) }
+    if strut(x,y,-42.0,-80.0,-72.0,-46.0) < 4.0 { return lit(0.72) }
+    if strut(x,y,-72.0,-46.0,-72.0,-36.0) < 5.0 { return lit(0.35) }
+    Ink {}
+}
+
+/// A round vault door. `open` turns it on its hinge.
+priv fn vault(x: f32, y: f32, open: bool) -> Ink {
+    let r = std.f32.sqrt(x*x+y*y)
+    if r > 62.0 && r < 70.0 { return lit(std.num.clamp(0.62-0.007*(x+y),0.1,0.98)) }
+    if r >= 58.0 && r <= 62.0 { return lit(0.04) }
+    if open {
+        // Behind the door is the dark, and in it the lock's red light.
+        let u = (x+34.0)/0.52
+        let q = std.f32.sqrt(u*u+y*y)
+        if q < 56.0 { return door(u,y,q,0.0) }
+        if r < 58.0 {
+            if strut(x,y,26.0,0.0,26.0,0.0) < 5.0 { return hot(1.0) }
+            return lit(0.02)
+        }
+        return Ink {}
+    }
+    if r < 58.0 { return door(x,y,r,0.35) }
+    Ink {}
+}
+
+priv fn door(x: f32, y: f32, r: f32, turn: f32) -> Ink {
+    if r < 7.0 { return hot(1.0) }
+    let a = std.f32.atan2(y,x)+turn
+    // Six spokes on a ring, over a plate with bolts.
+    let spoke = std.f32.abs(std.f32.sin(a*3.0))*r/3.0
+    if r < 34.0 && spoke < 2.4 { return lit(0.97) }
+    if r > 27.0 && r < 33.0 { return lit(0.85-0.006*(x+y)) }
+    if r < 11.0 { return lit(0.95) }
+    if r > 43.0 && r < 51.0 && std.f32.cos(a*10.0) > 0.72 { return lit(if std.f32.cos(a*10.0) > 0.9 { 0.98 } else { 0.05 }) }
+    if r > 53.0 { return lit(0.7-0.006*(x+y)) }
+    lit(std.num.clamp(0.24-0.004*(x+y),0.05,0.6))
+}
+
+priv fn plate_ink(kind: Plate, x: f32, y: f32) -> Ink {
+    match kind {
+        .Forge => {
+            let fire = furnace(x-164.0,y-150.0)
+            if fire.light >= 0.0 { return fire }
+            let work = anvil(x-78.0,y-109.0)
+            if work.light >= 0.0 { return work }
+            if y >= 150.0 && y < 152.0 { return lit(0.8*smooth_unit((x-16.0)/50.0)) }
+            Ink {}
+        }
+        .Vault => vault(x-140.0,y-80.0,false)
+        .Ajar => vault(x-140.0,y-80.0,true)
+        .Claw => claw(x-10.0,y)
+        .Cracked => cracked(x,y)
+        .Adrift => satellite(x,y)
+        .Landing => {
+            if x >= 171.0 && x < 200.0 && y > 48.0+2.0*std.f32.sin(x*0.3) && y < 66.0+2.0*std.f32.sin(x*0.3) { return hot(1.0) }
+            if std.f32.abs(x-170.0) < 1.2 && y > 46.0 && y < 122.0 { return lit(0.95) }
+            lit(horizon(x,y,112.0))
+        }
+    }
+}
+
+priv fn put(mut pixels: Vec<u8>, at: u64, tone: u8, red: bool) {
+    pixels[at*4] = tone
+    pixels[at*4+1] = if red { tone/5 } else { tone }
+    pixels[at*4+2] = if red { tone/3 } else { tone }
+    pixels[at*4+3] = 255
+}
+
+priv fn stand(mut pixels: Vec<u8>, width: u64, left: u64, top: u64, suit: Vec<u8>) {
+    for i in 0..6400 {
+        if suit[i*4+3] == 0 { continue }
+        put(mut pixels,(top+i/80)*width+left+i%80,suit[i*4],false)
+    }
+}
+
+/// A plate for a card. Clear pixels let the card show through.
+priv fn plate_pixels(kind: Plate) -> Vec<u8> {
+    let pixels = Vec.filled<u8>(ART_W*ART_H*4,0)
+    let seed: u64 = 311+97*plate_index(kind)
+    for y in 0..ART_H {
+        for x in 0..ART_W {
+            seed = (seed*48271)%2147483647
+            let p = plate_ink(kind,x.to_f32(),y.to_f32())
+            if p.light >= 0.0 { put(mut pixels,y*ART_W+x,halftone(x,y,p.light),p.red) }
+            else if seed%563 == 0 && x >= 40 { put(mut pixels,y*ART_W+x,170,false) }
+        }
+    }
+    if kind == .Landing { stand(mut pixels,ART_W,82,44,astronaut_pixels(Pose { x: 122.0, y: 84.0, roll: 0.05, time: 0.9, reach: 0.8 })) }
+    move pixels
+}
+
+/// The forge hall, where the agent works: furnace, anvil and arm under a row of lamps.
+priv fn hall_ink(x: f32, y: f32) -> Ink {
+    let fire = furnace(x-110.0,y-188.0)
+    if fire.light >= 0.0 { return fire }
+    let arm = robot(x-392.0,y-188.0)
+    if arm.light >= 0.0 { return arm }
+    let work = anvil(x-318.0,y-147.0)
+    if work.light >= 0.0 { return work }
+    for i in 0..3 {
+        let box = cargo_light(.Stock,[6u64,6,4][i],(x-[520.0f32,578.0,549.0][i])/0.6,(y-[159.0f32,159.0,101.0][i])/0.6)
+        if box >= 0.0 { return lit(box*0.9) }
+    }
+    if y >= 188.0 && y < 190.0 { return lit(0.9) }
+    if y >= 190.0 {
+        // The floor catches the fire on the left and the lamp over the anvil.
+        let glow = bell((x-110.0)/70.0)*0.7
+        let tile = std.f32.rem_euclid(x+(y-190.0)*(x-315.0)*0.011,48.0)
+        if tile < 1.6 { return lit(0.02) }
+        let light = (0.08+glow+0.22*bell((x-318.0)/90.0))*std.f32.exp((190.0-y)/16.0)
+        return if glow > 0.25 { hot(light) } else { lit(light) }
+    }
+    // A lamp and its cone.
+    let u = std.f32.abs(x-318.0)
+    if y < 26.0 && u < 1.2 { return lit(0.6) }
+    if y >= 26.0 && y < 36.0 && u < 5.0+(y-26.0)*1.7 { return lit(if y > 33.0 { 1.0 } else { 0.4 }) }
+    if y >= 36.0 && u < 22.0+(y-36.0)*0.42 { return lit(0.07*(1.0-u/(24.0+(y-36.0)*0.42))+0.012) }
+    Ink {}
+}
+
+priv fn hall_pixels() -> Vec<u8> {
+    let pixels = Vec.filled<u8>(HALL_W*HALL_H*4,0)
+    let seed: u64 = 97
+    for y in 0..HALL_H {
+        for x in 0..HALL_W {
+            seed = (seed*48271)%2147483647
+            let p = hall_ink(x.to_f32(),y.to_f32())
+            if p.light >= 0.0 { put(mut pixels,y*HALL_W+x,halftone(x,y,p.light),p.red) }
+            else if seed%701 == 0 { put(mut pixels,y*HALL_W+x,150,false) }
+        }
+    }
+    // The agent stands behind the anvil.
+    stand(mut pixels,HALL_W,196,113,astronaut_pixels(Pose { x: 236.0, y: 153.0, roll: 0.02, time: 1.6, reach: 0.0 }))
+    move pixels
+}
+
+/// Bloodpath's airlock as the gate. The work waits inside or has gone through.
+priv fn lock_pixels(outside: bool) -> Vec<u8> {
+    let pixels = Vec.filled<u8>(HALL_W*HALL_H*4,0)
+    let seed: u64 = 97
+    for y in 0..HALL_H {
+        for x in 0..HALL_W {
+            seed = (seed*48271)%2147483647
+            let wall = hull(x.to_f32(),y.to_f32())
+            if wall >= 0.0 { put(mut pixels,y*HALL_W+x,halftone(x,y,wall),false) }
+            else if seed%601 == 0 { put(mut pixels,y*HALL_W+x,150,false) }
+            let box = cargo_light(.Crate,6,(x.to_f32()-(if outside { 566.0f32 } else { 352.0 }))/0.62,(y.to_f32()-(if outside { 96.0f32 } else { 122.0 }))/0.62)
+            if box >= 0.0 { put(mut pixels,y*HALL_W+x,halftone(x,y,box),false) }
+        }
+    }
+    let x: u64 = if outside { 468 } else { 262 }
+    stand(mut pixels,HALL_W,x,if outside { 66 } else { 76 },astronaut_pixels(Pose { x: x.to_f32()+40.0, y: if outside { 106.0 } else { 116.0 }, roll: if outside { -0.2 } else { 0.0 }, time: 0.7, reach: 0.8 }))
+    move pixels
+}
+
+priv const FACE: u64 = 44
+
+/// The agent's picture in a chat: a helmet from the front, with the fire in its visor.
+priv fn face_ink(x: f32, y: f32) -> Ink {
+    let (u,v) = ((x-1.5)/13.0,y/9.0)
+    let glass = u*u*u*u+v*v*v*v
+    if glass < 0.72 {
+        if (x+3.5)*(x+3.5)*0.35+(y+4.0)*(y+4.0) < 2.6 { return lit(1.0) }
+        if y > 2.0 && y > 5.5-3.5*bell((x-6.0)/4.0) { return hot(0.95) }
+        return lit(0.03)
+    }
+    if glass < 1.0 { return lit(1.0) }
+    let r = std.f32.sqrt(x*x+(y+0.5)*(y+0.5))
+    if std.f32.abs(x+17.5) < 2.6 && std.f32.abs(y) < 5.5 { return lit(0.9) }
+    if r < 17.5 { return lit(std.num.clamp(0.66-0.022*x-0.02*y,0.2,0.98)) }
+    if y > 13.0 && y < 19.0 && std.f32.abs(x) < 13.0 { return lit(if y < 15.0 { 0.95 } else { 0.4 }) }
+    Ink {}
+}
+
+priv fn face_pixels() -> Vec<u8> {
+    let pixels = Vec.filled<u8>(FACE*FACE*4,0)
+    for y in 0..FACE {
+        for x in 0..FACE {
+            let p = face_ink(x.to_f32()-22.0,y.to_f32()-21.0)
+            if p.light >= 0.0 { put(mut pixels,y*FACE+x,halftone(x,y,p.light),p.red) }
+        }
+    }
+    move pixels
+}
+
+/// The mark: Bloodpath's angle brackets around a drop of hot metal.
+priv fn mark_pixels() -> Vec<u8> {
+    let pixels = Vec.filled<u8>(120*96*4,0)
+    for y in 0..96 {
+        for x in 0..120 {
+            let (u,v) = (std.f32.abs(x.to_f32()-60.0),y.to_f32()-48.0)
+            let bracket = std.num.min(strut(u,v,34.0,-26.0,52.0,0.0),strut(u,v,52.0,0.0,34.0,26.0))
+            // A round foot that narrows to a point at the top.
+            let drop = if v > 6.0 { std.f32.sqrt(u*u+(v-6.0)*(v-6.0))-17.0 } else { u-17.0*smooth_unit((v+34.0)/42.0) }
+            let ink = std.num.clamp(4.5-bracket,0.0,1.0)
+            let metal = if v > -34.0 { std.num.clamp(0.5-drop,0.0,1.0) } else { 0.0 }
+            let at = (y*120+x)*4
+            if metal > 0.0 {
+                let shine = bell((x.to_f32()-53.0)/3.5)*bell((v-8.0)/7.0)
+                pixels[at] = 245
+                pixels[at+1] = (46.0+190.0*shine).to_u8()
+                pixels[at+2] = (73.0+170.0*shine).to_u8()
+                pixels[at+3] = (255.0*metal).to_u8()
+            } else if ink > 0.0 {
+                for k in 0..3 { pixels[at+k] = 239 }
+                pixels[at+3] = (255.0*ink).to_u8()
+            }
+        }
+    }
+    move pixels
+}
+
+/// Sparks fly from the anvil in bursts. `beat` is the time in ticks, so a frame always looks the same.
+priv fn sparks(mut c: ui.canvas.Ctx, beat: u64) {
+    let age = (beat%22).to_f32()/22.0
+    let round = beat/22
+    for i in 0..34 {
+        let seed = print_noise(i,round%97,61)
+        let a = -0.35-(seed%1000).to_f32()*0.00245
+        let speed = 26.0+(seed/1000%64).to_f32()
+        let run = speed*age*1.7
+        let x = 318.0+run*std.f32.cos(a)
+        let y = 139.0+run*std.f32.sin(a)+58.0*age*age
+        if y > 187.0 || age < 0.04 { continue }
+        let fade = 1.0-age
+        beam(mut c,x,y,x+4.0*fade*std.f32.cos(a),y+4.0*fade*(std.f32.sin(a)+age),1.3,if i%3 == 0 { ui.Color.srgb(255,249,238,fade) } else { ui.Color.srgb(251,42,66,fade) })
+    }
+    // Embers rise from the furnace.
+    for i in 0..9 {
+        let t = std.f32.rem_euclid(beat.to_f32()*0.012+i.to_f32()*0.111,1.0)
+        let x = 110.0+14.0*std.f32.sin(i.to_f32()*2.4+t*5.0)
+        beam(mut c,x,160.0-t*22.0,x+0.1,160.0-t*22.0,1.6,ui.Color.srgb(255,170,150,1.0-t))
+    }
+}
+
+test "every plate is distinct, mostly open and carries red" {
+    let seen: Vec<Vec<u8>> = []
+    for p in PLATES {
+        let art = plate_pixels(p)
+        let red: u64 = 0
+        let solid: u64 = 0
+        for i in 0..ART_W*ART_H {
+            if art[i*4+3] > 0 { solid += 1 }
+            if art[i*4] > 100 && art[i*4+1] < 60 { red += 1 }
+        }
+        assert red > 20 && red < 5000 && solid > 3000 && solid < 30000
+        for other in seen { assert other != art }
+        seen.push(move art)
+    }
+}

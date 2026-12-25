@@ -1,0 +1,13 @@
+// foundry's window. It reads the job folder and starts `foundry` for everything that changes
+// something, so it holds no rules of its own.
+Package {
+    name: "desk"
+    version: "0.1.0"
+    entry: "desk.main"
+    toolchain: "0.0.22"
+    // The workspace that `build` makes includes the tests of ui, which need these.
+    test_deps: [Dep { name: "verify", source: .Blood }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}
