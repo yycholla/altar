@@ -28,6 +28,7 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 
 ```sh
 ./foundry tell JOB "Call it --silent instead"   # while the agent works
+./foundry diff JOB                              # what it has changed so far, --whole for full files
 ./foundry stop JOB                              # ends it, and nothing is committed
 ./foundry run "Also document it" --after JOB    # a new agent goes on from the result
 ./foundry merge JOB                             # moves the base branch to the commit
@@ -53,7 +54,7 @@ desk/build          # makes ./foundry-desk, which has to stay beside ./foundry
 ./foundry-desk
 ```
 
-Agents are listed on the left. Each has a chat, its changes and the gate's verdict. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
+Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
 
 The window reads the job folder and runs `foundry` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look, and part of its art, come from Bloodpath.
 

@@ -184,6 +184,41 @@ test "a follow-up goes on from the last files, and is judged from the first base
     }
 }
 
+test "a working agent's changes show without touching the repository" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-diff")?
+        defer t.close_quiet()
+        let (repo, state, dir) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/job")
+        for d in [repo.clone(), "$state/jobs/one", "$dir/work/deep"] { std.sys.Fs.make_dir_all(d)? }
+        let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+        std.sys.write_text("$repo/a.txt", "one\n")?
+        let _ = foundry.git(repo, ["add", "-A"])?
+        let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
+        let base = foundry.commit_id(repo, "main")?
+        let j = foundry.Job {
+            id: "one", repo: repo.clone(), base: base.clone(), start: base, dir: dir.clone(), task: "x", status: "running", why: "",
+            branch: "", commit: "", cost_usd: 0.0, turns: 0, into: "main",
+        }
+        j.save(state)?
+        std.sys.write_text("$dir/work/a.txt", "two\n")?
+        std.sys.write_text("$dir/work/deep/b.txt", "new\n")?
+        std.sys.write_text("$dir/work/.env", "")?
+        let before = foundry.git(repo, ["count-objects"])?
+        let seen = foundry.diff(state, "one", false)?
+        assert seen.contains("-one\n+two") && seen.contains("+new") && seen.contains("2 files changed") && !seen.contains(".env")
+        assert foundry.diff(state, "one", true)?.contains("+++ b/deep/b.txt\n@@")
+        assert foundry.git(repo, ["count-objects"])? == before && foundry.git(repo, ["status", "--porcelain"])?.is_empty()
+        assert std.sys.Fs.list(dir)?.len() == 1
+        // The agent's own Git folders are not read.
+        std.sys.Fs.make_dir_all("$dir/work/deep/.git")?
+        let why = try { let _ = foundry.diff(state, "one", false)?; "" } catch { foundry.Broken { why } => why, _ => ? }
+        assert why.contains("nested Git")
+        j.status = "stopped"
+        j.save(state)?
+        assert foundry.diff(state, "one", false)?.is_empty()
+    }
+}
+
 priv fn refusal(state: str, approved: bool) -> str needs { std.sys.Fs, std.sys.Process } {
     try { let _ = foundry.merge(state, "one", approved)?; "" } catch {
         foundry.Broken { why } | foundry.GitError { why } => why,

@@ -73,9 +73,13 @@ priv struct Desk {
     priv open: str = ""
     /// The open chat, oldest job first. A follow-up is a job of its own.
     priv parts: Vec<Part> = []
-    priv diff: Vec<str> = []
-    /// The commit that `diff` shows.
+    /// The changed files, and the text they were read from.
+    priv files: Vec<FileDiff> = []
+    priv patch: str = ""
+    /// The commit that `files` shows.
     priv shown: str = ""
+    /// Why the changes could not be read.
+    priv trouble: str = ""
     priv tab: u64 = 0
     /// Groups of steps that are folded out.
     priv unfolded: Vec<str> = []
@@ -185,13 +189,23 @@ priv fn refresh(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, std.sys.Process 
     }
     if !row.job.commit.is_empty() && s.shown != row.job.commit {
         s.shown = row.job.commit.clone()
-        let c = std.sys.command("/usr/bin/git")
-        c.args = ["-C",row.job.repo.clone(),"diff","--no-color","--no-ext-diff","--no-textconv","--stat=100","--patch",row.job.base.clone(),row.job.commit.clone()]
-        let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { s.note = "$path: $kind"; return } }
-        s.diff = out.stdout.lines()
-        if out.status != .Code(0) { s.diff = ["The commit can't be shown: ${out.stderr.trim()}"] }
+        read_diff(mut s)
     }
 }
+
+/// Asks `foundry` for the changes of the open job. Between two looks at a working agent a file may
+/// be half written, so a failure then keeps what was there.
+priv fn read_diff(mut s: Desk) needs { std.sys.Process } {
+    let c = std.sys.command(s.program)
+    c.args = ["diff",s.open.clone(),"--whole"]
+    c.timeout_ns = 5_000_000_000
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { s.trouble = "$path: $kind"; return } }
+    s.trouble = if out.status == .Code(0) { "" } else { std.text.strip_prefix(out.stderr.trim(),"foundry: ") ?? out.stderr.trim() }
+    if out.status == .Code(0) && out.stdout != s.patch { s.files = read_files(out.stdout); s.patch = out.stdout.clone() }
+}
+
+/// Whether the open job's files are worth another look: an agent works, and someone watches.
+priv fn watching(s: Desk) -> bool { s.tab == 1 && (if current(s) is .Some(r) { r.stage == .Working } else { false }) }
 
 /// Shows the chat that ends in `id`, or a new one. A message that was not sent stays with its chat.
 priv fn open_job(mut s: Desk, id: str) {
@@ -203,8 +217,10 @@ priv fn open_job(mut s: Desk, id: str) {
     for k in s.kept { if k.id == id { text = k.text.clone() } }
     s.draft = lay(text,s.cols)
     s.parts.clear()
-    s.diff.clear()
+    s.files.clear()
+    s.patch = ""
     s.shown = ""
+    s.trouble = ""
     s.tab = 0
     s.unfolded.clear()
     s.sent.clear()
@@ -291,6 +307,8 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
             if !quick || s.beat%8 == 0 {
                 let before = s.rows.len()
                 refresh(mut s)
+                // About every two seconds.
+                if watching(s) && s.beat%32 == 0 { read_diff(mut s) }
                 if s.starting && s.rows.len() > before {
                     // The job that has just been launched opens by itself.
                     let id = s.rows[0].job.id.clone()
@@ -311,7 +329,7 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         }
         .New => { open_job(mut s,""); cmds.focus(line_id(s.draft.len()-1)) }
         .Open(id) => { open_job(mut s,id); refresh(mut s); cmds.focus(line_id(s.draft.len()-1)) }
-        .Tab(i) => { s.tab = i; s.confirm = false }
+        .Tab(i) => { s.tab = i; s.confirm = false; if watching(s) { read_diff(mut s) } }
         .Fold(key) => if s.unfolded.contains(key) { s.unfolded = s.unfolded.filter { k => k != key } } else { s.unfolded.push(key) }
         .Again => {
             let .Some(row) = current(s) else { return move cmds }

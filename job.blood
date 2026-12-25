@@ -20,6 +20,8 @@ pub struct Job {
     /// The finished job that this one goes on from, and the commit whose files the agent got.
     /// The gate still judges the whole change since `base`.
     pub after: str = "", pub start: str = "",
+    /// The temporary folder that holds the agent's files in `work`. It is gone when the job ends.
+    pub dir: str = "",
 }
 
 priv const RULES_FOR_AGENT: str = r#"You are making one change to the Blood project in /work. Nobody answers questions, so decide for yourself and say what you decided at the end. A person may send you a message while you work. It overrides the task.
@@ -68,10 +70,10 @@ priv fn leftovers(repo: str, base: str, work: str) -> Vec<str> needs { std.sys.P
     paths(std.sys.Process.run_status(find)?.stdout).filter { p => !known.contains(p) }
 }
 
-/// Stores the agent's files as a tree in `repo`. The agent could have written anything into its
-/// `.git`, and Git runs commands named there, so that folder is never read.
-priv fn collect(repo: str, base: str, dir: str) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
-    let work = "$dir/work"
+/// Stores the agent's files as a tree, with `env` for Git, which names an index to use. The agent could
+/// have written anything into its `.git`, and Git runs commands named there, so that folder is
+/// never read.
+priv fn snapshot(repo: str, base: str, work: str, env: Vec<str>) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let find = std.sys.command("/usr/bin/find")
     find.args = [work.clone(), "-mindepth", "2", "-name", ".git", "-print", "-quit"]
     let inner = std.sys.Process.run_status(find)?
@@ -79,12 +81,39 @@ priv fn collect(repo: str, base: str, dir: str) -> str needs { std.sys.Process }
         fail Broken { why: "the agent left a nested Git repository or a folder that can't be read" }
     }
     let git_dir = git(repo, ["rev-parse", "--absolute-git-dir"])?.trim().clone()
-    let env: Vec<str> = ["GIT_DIR=$git_dir", "GIT_WORK_TREE=$work", "GIT_INDEX_FILE=$dir/new.index"]
-    let _ = git_env(work, env, ["read-tree", base.clone()])?
+    let all: Vec<str> = ["GIT_DIR=$git_dir", "GIT_WORK_TREE=$work"]
+    for e in env { all.push(e.clone()) }
+    let _ = git_env(work, all, ["read-tree", base.clone()])?
     let add: Vec<str> = ["-c", "core.fsmonitor=false", "add", "-A", "--", "."]
     for p in leftovers(repo, base, work)? { add.push(":(exclude,literal)$p") }
-    let _ = git_env(work, env, add)?
-    git_env(work, env, ["write-tree"])?.trim().clone()
+    let _ = git_env(work, all, add)?
+    git_env(work, all, ["write-tree"])?.trim().clone()
+}
+
+/// What a job has changed since its base: its commit, or the agent's files as they are now.
+/// With `whole`, each changed file is there from its first line to its last.
+pub fn diff(state: str, id: str, whole: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let j = load_job(state, id)?
+    if !j.commit.is_empty() { return patch(j.repo, [], j.base, j.commit, whole)? }
+    if !j.working() { return "" }
+    if j.dir.is_empty() { fail Broken { why: "job $id was started by an older foundry, which did not say where its files are" } }
+    // A new index and objects of its own each time: nothing reaches the repository, and nothing
+    // that the agent did before is trusted. The agent can't see this folder.
+    let own = make_dir_in(j.dir)?
+    defer drop_dir(own)
+    std.sys.Fs.make_dir_all("$own/objects")?
+    let objects = git(j.repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])?.trim().clone()
+    let env: Vec<str> = ["GIT_INDEX_FILE=$own/index", "GIT_OBJECT_DIRECTORY=$own/objects", "GIT_ALTERNATE_OBJECT_DIRECTORIES=$objects"]
+    let tree = snapshot(j.repo, j.start, "${j.dir}/work", env)?
+    patch(j.repo, env, j.base, tree, whole)?
+}
+
+priv fn patch(repo: str, env: Vec<str>, from: str, to: str, whole: bool) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    // The user's own settings for `git diff` must not change what is parsed.
+    let args: Vec<str> = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--patch"]
+    args.push(if whole { "--unified=100000000" } else { "--stat=100" })
+    for a in [from.clone(), to.clone(), "--"] { args.push(a.clone()) }
+    git_env(repo, env, args)?
 }
 
 /// The first line of the task, short enough for a commit title.
@@ -147,9 +176,10 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     j.id = base_name(home)
     j.pid = std.sys.Process.pid().to_u64()
     j.started = now()
-    j.save(state)?
     let dir = make_dir()?
     defer drop_dir(dir)
+    j.dir = dir.clone()
+    j.save(state)?
     let done = try work_on(mut j, prompt, tools, a, dir, home)
     if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
     if j.status != "committed" { j.ended = now() }
@@ -248,7 +278,7 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
     j.turns = r.turns
     j.why = r.why.clone()
     if !r.ok { j.status = if std.sys.Fs.exists("$home/stop")? { "stopped" } else { "failed" }; return }
-    let tree = collect(j.repo, j.start, dir)?
+    let tree = snapshot(j.repo, j.start, "$dir/work", ["GIT_INDEX_FILE=$dir/new.index"])?
     if tree == git(j.repo, ["rev-parse", "${j.start}^{tree}"])?.trim() { j.status = "unchanged"; return }
     std.sys.write_text("$dir/secret", a.token)?
     if holds(j.repo, tree, "$dir/secret")? {

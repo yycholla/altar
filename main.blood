@@ -5,6 +5,7 @@ priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--rep
        foundry run MESSAGE --after JOB [--json] [--budget USD] [--minutes N] [--model NAME]
        foundry tell JOB MESSAGE
        foundry stop JOB
+       foundry diff JOB [--whole]
        foundry merge JOB [--approve]
 
   gate    judge COMMIT as the next state of the base (default: main)
@@ -14,23 +15,26 @@ priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--rep
           With --after, a new agent goes on from the files of a finished job
   tell    send a message to the agent while it works
   stop    end the agent; nothing is committed
+  diff    show what the job has changed so far, also while the agent works.
+          --whole gives the changed files from top to bottom
   merge   fast-forward the job's base branch to its commit
 
 exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that counts, 5 the agent made no commit
 "#
 
 priv struct Args {
-    priv verb: str, priv subject: str, priv base: str, priv repo: str, priv json: bool, priv text: str, priv approve: bool,
+    priv verb: str, priv subject: str, priv base: str, priv repo: str, priv json: bool, priv text: str, priv approve: bool, priv whole: bool,
     priv budget: f64, priv minutes: u64, priv model: str, priv after: str,
 }
 
 priv fn parse(argv: Vec<str>) -> Option<Args> fails { std.Malformed, std.Overflow } {
-    let a = Args { verb: "", subject: "", base: "", repo: ".", json: false, text: "", approve: false, budget: 2.0, minutes: 30, model: "", after: "" }
+    let a = Args { verb: "", subject: "", base: "", repo: ".", json: false, text: "", approve: false, whole: false, budget: 2.0, minutes: 30, model: "", after: "" }
     let i: u64 = 0
     while i < argv.len() {
         let w = argv[i].clone()
         if w == "--json" { a.json = true }
         else if w == "--approve" { a.approve = true }
+        else if w == "--whole" { a.whole = true }
         else if w.starts_with("-") {
             i += 1
             let .Some(value) = argv.get_cloned(i) else { return .None }
@@ -50,7 +54,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> fails { std.Malformed, std.Overflo
         else { return .None }
         i += 1
     }
-    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "merge"]
+    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "diff", "merge"]
     if !verbs.contains(a.verb) || (a.verb == "tell") == a.text.trim().is_empty() || a.subject.trim().is_empty() || !(a.budget > 0.0) || a.minutes == 0 || a.minutes > 1440 { return .None }
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.repo != ".") { return .None }
     if a.base.is_empty() && a.verb != "run" { a.base = "main" }
@@ -120,6 +124,7 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         "run" => return work(a, tools, state)?,
         "tell" => { tell(state, a.subject, a.text)?; return 0 },
         "stop" => { stop(state, a.subject)?; return 0 },
+        "diff" => { std.sys.Stdio.write_out(diff(state, a.subject, a.whole)?)?; return 0 },
         "merge" => {
             let j = merge(state, a.subject, a.approve)?
             std.sys.Stdio.write_out("${j.into} is now ${j.commit[0..12]}\n")?

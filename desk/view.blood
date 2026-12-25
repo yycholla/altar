@@ -238,7 +238,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, mut v: ui.View<Action>) {
             v.col("copy",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
                 v.text("stage",std.text.upper(r.stage.name()),ink(mut v,13.0,tone(r.stage)))
                 prose(mut v,"detail",detail,grey(201))
-                if last && s.diff.len() > 0 && !j.commit.is_empty() { v.text_box("size",diff_size(s.diff),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
+                if last && s.files.len() > 0 && !j.commit.is_empty() { v.text_box("size",diff_size(s.files),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
                 if last && r.stage.halted() { v.text_box("hint",if r.stage == .Refused { "Write a message to have it repaired." } else if j.commit.is_empty() { "Write a message to try again. The next agent learns what this one was asked." } else { "Write a message to go on from here." },.Fill,.Hug,ink(mut v,13.0,grey(130))) }
                 if last && !j.commit.is_empty() {
                     v.row("next",ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -254,10 +254,11 @@ priv fn result_card(s: Desk, r: Row, last: bool, mut v: ui.View<Action>) {
 
 priv fn listed(items: Vec<str>) -> str { std.text.join(["- $i" for i in items],"\n") }
 
-/// Git's own summary, such as "2 files changed, 21 insertions(+)".
-priv fn diff_size(diff: Vec<str>) -> str {
-    for l in diff { if l.contains(" changed, ") && l.starts_with(" ") { return l.trim().clone() } }
-    ""
+/// Such as "2 files changed, 21 lines added, 3 removed".
+priv fn diff_size(files: Vec<FileDiff>) -> str {
+    let (more,less) = (0u64,0u64)
+    for f in files { more += f.added; less += f.removed }
+    "${files.len()} ${if files.len() == 1 { "file" } else { "files" }} changed, $more ${if more == 1 { "line" } else { "lines" }} added, $less removed"
 }
 
 /// Three embers that take turns while something is at work.
@@ -320,20 +321,90 @@ priv fn picture(mut v: ui.View<Action>, kit: PrintKit, key: str, p: Plate, text:
 }
 
 priv const DIFF_ROWS: u64 = 1500
+priv const CODE: f32 = 7.8
 
-priv fn changes(s: Desk, r: Row, mut v: ui.View<Action>) {
-    if r.job.commit.is_empty() { picture(mut v,s.print,"none",if r.stage == .Working { .Forge } else { .Adrift },if r.stage == .Working { "The changes appear here when the agent is done." } else { "This agent left no commit." }); return }
-    v.scroll("changes${r.job.id}",ui.Box { h: .Fill, pad: ui.Insets.xy(24.0,14.0) }) { mut v =>
-        for i in 0..std.num.min(s.diff.len(),DIFF_ROWS) {
-            let l = s.diff[i]
-            let (color,back) = if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") { (grey(249),grey(20)) }
-                else if l.starts_with("+") { (mint(),ui.Color.srgb(10,24,17,1.0)) } else if l.starts_with("-") { (accent(),ui.Color.srgb(34,11,16,1.0)) }
-                else if l.starts_with("@@") { (grey(120),paper()) } else { (grey(190),paper()) }
-            v.row("line$i",ui.Box { w: .Fill, style: v.style(ui.Style { bg: .Some(back) }) }) { mut v =>
-                v.text_box("text",if l.is_empty() { " " } else { l },.Fill,.Hug,ink(mut v,13.0,color))
+/// One side of a row: the number and the line, with the changed words lit.
+priv fn half(mut v: ui.View<Action>, key: str, line: str, other: str, n: u64, changed: bool, red: bool, width: f32) {
+    let there = n != NONE
+    let back = if !there { grey(12) } else if !changed { paper() } else if red { ui.Color.srgb(34,11,16,1.0) } else { ui.Color.srgb(10,24,17,1.0) }
+    let color = if !changed { grey(180) } else if red { ui.Color.srgb(244,170,180,1.0) } else { ui.Color.srgb(170,226,192,1.0) }
+    let style = v.style(ui.Style { bg: .Some(back), pad: ui.Insets { left: 0.0, right: 6.0, top: 1.0, bottom: 1.0 } })
+    v.row(key,ui.Box { w: .Fixed(width), h: .Fill, style, gap: 10.0 }) { mut v =>
+        v.row("no",ui.Box { w: .Fixed(36.0), justify: .End }) { mut v => v.text("n",if there { "${n+1}" } else { " " },ink(mut v,12.0,grey(if changed { 130 } else { 90 }))) }
+        if !there { return }
+        let room = width-54.0
+        if changed && !other.is_empty() && !line.is_empty() {
+            let mark = v.style(ui.Style { bg: .Some(if red { ui.Color.srgb(112,24,40,1.0) } else { ui.Color.srgb(24,84,54,1.0) }), color: .Some(grey(250)), font: ui.Font.sized(13.0,ui.FACE_USER) })
+            let lines = wrap(pieces(line,other),std.num.max(8,(room/CODE).to_u64()))
+            v.col("words",ui.Box { w: .Fill }) { mut v =>
+                for k in 0..lines.len() {
+                    v.row("line$k",ui.Box { w: .Fill }) { mut v =>
+                        for i in 0..lines[k].len() {
+                            let p = lines[k][i]
+                            if p.changed { v.row("mark$i",ui.Box { w: .Hug, style: mark }) { mut v => v.text("t",p.text,ink(mut v,13.0,grey(250))) } }
+                            else { v.text("same$i",p.text,ink(mut v,13.0,color)) }
+                        }
+                    }
+                }
             }
+        } else { v.text_box("code",if line.is_empty() { " " } else { line },.Fill,.Hug,ink(mut v,13.0,color)) }
+    }
+}
+
+/// A file with its old version on the left and its new one on the right. Returns the rows drawn.
+priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Action>) -> u64 {
+    let shut = "shut${f.path}"
+    let closed = s.unfolded.contains(shut)
+    let bar = v.style(ui.Style { bg: .Some(grey(22)), hover_bg: .Some(grey(30)), radius: 5.0, pad: ui.Insets.xy(10.0,7.0) })
+    v.row("name",ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+        v.text("sign",if closed { "+" } else { "−" },ink(mut v,13.0,accent()))
+        v.text("path",f.path,ink(mut v,14.0,grey(249)))
+        v.space()
+        if !f.note.is_empty() && f.rows.is_empty() { v.text("note",f.note,ink(mut v,13.0,grey(150))) }
+        if f.added > 0 { v.text("added","+${f.added}",ink(mut v,13.0,mint())) }
+        if f.removed > 0 { v.text("removed","−${f.removed}",ink(mut v,13.0,accent())) }
+    }
+    v.on_click(.Fold(shut.clone()))
+    if closed { return 0 }
+    let wide = (width-1.0)*0.5
+    let n: u64 = 0
+    for t in stretches(f.rows) {
+        if n >= room { break }
+        let gap = "gap${f.path}:${t.from}"
+        if t.hidden && !s.unfolded.contains(gap) {
+            let style = v.style(ui.Style { bg: .Some(grey(14)), hover_bg: .Some(grey(24)), pad: ui.Insets.xy(10.0,4.0) })
+            v.row("gap${t.from}",ui.Box { justify: .Center, style }) { mut v => v.text("text","${t.to-t.from} lines are the same",ink(mut v,12.0,grey(120))) }
+            v.on_click(.Fold(gap.clone()))
+            n += 1
+            continue
         }
-        if s.diff.len() > DIFF_ROWS { prose(mut v,"rest","${s.diff.len()-DIFF_ROWS} more lines. Read them with: git show ${r.job.branch}",grey(140)) }
+        for i in t.from..std.num.min(t.to,t.from+(room-n)) {
+            let p = f.rows[i]
+            let old = if p.left == NONE { "" } else { f.old[p.left] }
+            let new = if p.right == NONE { "" } else { f.new[p.right] }
+            v.row("row$i",ui.Box { gap: 1.0 }) { mut v =>
+                half(mut v,"old",old,new,p.left,p.changed,true,wide)
+                half(mut v,"new",new,old,p.right,p.changed,false,wide)
+            }
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
+    let live = r.stage == .Working
+    if !s.trouble.is_empty() && s.files.is_empty() { picture(mut v,s.print,"none",.Adrift,cut(s.trouble,90)); return }
+    if live && s.files.is_empty() { picture(mut v,s.print,"none",.Forge,"The agent has not changed a file yet."); return }
+    if !live && r.job.commit.is_empty() { picture(mut v,s.print,"none",.Adrift,"This agent left no commit."); return }
+    if live { v.row("live",ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 12.0, bottom: 0.0 } }) { mut v => busy_line(s,"Live. ${diff_size(s.files)} so far",mut v) } }
+    v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(24.0,14.0) }) { mut v =>
+        let room = DIFF_ROWS
+        for i in 0..s.files.len() {
+            if room == 0 { break }
+            v.col("file$i",ui.Box {}) { mut v => room -= file_view(s,s.files[i],room,main-48.0,mut v) }
+        }
+        if room == 0 { prose(mut v,"rest","This is not all of it. Read the rest with: foundry diff ${r.job.id}",grey(140)) }
     }
 }
 
@@ -461,7 +532,7 @@ priv fn open_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     }
     v.row("tabs",ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 2.0, bottom: 0.0 } }) { mut v => tabs(mut v,s.print,"strip",["Chat","Changes","Gate"],s.tab,14.0) }
     rule(mut v,"under",false)
-    match s.tab { 0 => chat(s,r,main,mut v), 1 => changes(s,r,mut v), _ => gate(s,r,main,mut v) }
+    match s.tab { 0 => chat(s,r,main,mut v), 1 => changes(s,r,main,mut v), _ => gate(s,r,main,mut v) }
     complaint(s,main,mut v)
     if s.tab == 0 { composer(s,main,if r.stage == .Working { "Tell the agent something" } else { "Ask for something else, or for a correction" },mut v) }
 }

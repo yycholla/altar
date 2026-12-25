@@ -1,0 +1,181 @@
+namespace desk
+
+/// Two lines that stand beside each other. `NONE` leaves a side empty.
+@derive(Copy, Eq)
+priv struct Pair { priv left: u64, priv right: u64, priv changed: bool }
+priv const NONE: u64 = 18446744073709551615
+
+/// One changed file in both versions, aligned by the engine of bdiff.
+priv struct FileDiff {
+    priv path: str, priv old: Vec<str> = [], priv new: Vec<str> = [], priv rows: Vec<Pair> = [],
+    priv added: u64 = 0, priv removed: u64 = 0,
+    /// What Git says about a file without lines to compare.
+    priv note: str = "",
+}
+
+/// A stretch of rows. A hidden one is far from any change.
+@derive(Copy, Eq)
+priv struct Stretch { priv from: u64, priv to: u64, priv hidden: bool }
+
+priv fn whole(lines: Vec<str>) -> str { std.text.join([ "$l\n" for l in lines],"") }
+
+priv fn align(old: str, new: str) -> Vec<Pair> {
+    let rows: Vec<Pair> = []
+    let edits = diff.diff_lines(std.bytes.of_str(old),std.bytes.of_str(new))
+    let k: u64 = 0
+    while k < edits.len() {
+        let first = edits[k]
+        if first.op is .Equal {
+            for n in 0..first.a_len { rows.push(Pair { left: first.a_start+n, right: first.b_start+n, changed: false }) }
+            k += 1
+            continue
+        }
+        // Lines that went and lines that came stand side by side.
+        let (a,b) = (0u64,0u64)
+        while k < edits.len() && !(edits[k].op is .Equal) { a += edits[k].a_len; b += edits[k].b_len; k += 1 }
+        for n in 0..std.num.max(a,b) {
+            rows.push(Pair { left: if n < a { first.a_start+n } else { NONE }, right: if n < b { first.b_start+n } else { NONE }, changed: true })
+        }
+    }
+    rows
+}
+
+/// Reads what `foundry diff --whole` prints: a patch whose context is the whole file.
+priv fn read_files(text: str) -> Vec<FileDiff> {
+    let out: Vec<FileDiff> = []
+    let inside = false
+    for l in text.split("\n") {
+        if l.starts_with("diff --git ") {
+            // Both names are the same, because renames are off.
+            let path = l[(l.rfind(" b/") ?? 8)+3..l.len()].clone()
+            out.push(FileDiff { path })
+            inside = false
+            continue
+        }
+        if out.is_empty() || l.is_empty() { continue }
+        let at = out.len()-1
+        if !inside {
+            if l.starts_with("@@") { inside = true }
+            else if l.starts_with("+++ b/") { out[at].path = std.text.strip_suffix(l[6..l.len()],"\t") ?? l[6..l.len()].clone() }
+            else if l.starts_with("Binary files") { out[at].note = "Not a text file" }
+            else if out[at].note.is_empty() && (l.starts_with("new file") || l.starts_with("deleted file") || l.starts_with("old mode")) {
+                out[at].note = if l.starts_with("new") { "New and empty" } else if l.starts_with("old") { "Only its permissions changed" } else { "Removed" }
+            }
+            continue
+        }
+        if l.starts_with("+") || l.starts_with(" ") { out[at].new.push(l[1..l.len()].clone()) }
+        if l.starts_with("-") || l.starts_with(" ") { out[at].old.push(l[1..l.len()].clone()) }
+    }
+    for f in mut out {
+        f.rows = align(whole(f.old),whole(f.new))
+        for r in f.rows.clone() { if r.changed { if r.left != NONE { f.removed += 1 }; if r.right != NONE { f.added += 1 } } }
+    }
+    out
+}
+
+/// Keeps three lines around each change. A gap of a line or two is not worth hiding.
+priv fn stretches(rows: Vec<Pair>) -> Vec<Stretch> {
+    let near: Vec<bool> = [r.changed for r in rows]
+    for i in 0..rows.len() {
+        if !rows[i].changed { continue }
+        for k in (if i > 3 { i-3 } else { 0 })..std.num.min(rows.len(),i+4) { near[k] = true }
+    }
+    let out: Vec<Stretch> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let from = i
+        while i < rows.len() && near[i] == near[from] { i += 1 }
+        out.push(Stretch { from, to: i, hidden: !near[from] && i-from > 2 })
+    }
+    out
+}
+
+/// A piece of a line, and whether it differs from the other side.
+priv struct Piece { priv text: str, priv changed: bool }
+
+/// Words, and every other sign by itself.
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = false
+    for c in line.chars() {
+        let part = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+        if !(part && open) { out.push("") }
+        let last = out.len()-1
+        out[last].push_char(c)
+        open = part
+    }
+    out
+}
+
+/// Marks the words of `line` that `other` lacks. Lines with little in common are not marked at
+/// all, because a line full of marks says nothing.
+priv fn pieces(line: str, other: str) -> Vec<Piece> {
+    let (a,b) = (words(line),words(other))
+    let out: Vec<Piece> = []
+    let same: u64 = 0
+    for p in align(whole(a),whole(b)) {
+        if p.left == NONE { continue }
+        if !p.changed { same += a[p.left].trim().len() }
+        if out.len() > 0 && out[out.len()-1].changed == p.changed { let last = out.len()-1; out[last].text.push(a[p.left]) }
+        else { out.push(Piece { text: a[p.left].clone(), changed: p.changed }) }
+    }
+    if same*3 < line.trim().len() { return [Piece { text: line.clone(), changed: false }] }
+    out
+}
+
+/// Breaks a marked line into rows of at most `width` signs, between words where it can.
+priv fn wrap(parts: Vec<Piece>, width: u64) -> Vec<Vec<Piece>> {
+    let out: Vec<Vec<Piece>> = [[]]
+    let used: u64 = 0
+    for p in parts {
+        for w in words(p.text) {
+            let rest = w.clone()
+            loop {
+                if used > 0 && used+rest.len() > width { out.push([]); used = 0 }
+                // A word wider than a row is cut, except in the middle of a letter.
+                let cut = rest.len()
+                if cut > width { cut = width; while cut > 0 && !rest.is_char_boundary(cut) { cut -= 1 } }
+                if cut == 0 { cut = rest.len() }
+                let row = out.len()-1
+                let n = out[row].len()
+                if n > 0 && out[row][n-1].changed == p.changed { out[row][n-1].text.push(rest[0..cut]) }
+                else { out[row].push(Piece { text: rest[0..cut].clone(), changed: p.changed }) }
+                used += cut
+                if cut == rest.len() { break }
+                rest = rest[cut..rest.len()].clone()
+            }
+        }
+    }
+    out
+}
+
+test "both versions of a file are read back and aligned" {
+    let text = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,4 +1,5 @@\n one\n-two\n+2\n+more\n \n four\ndiff --git a/e b/e\nnew file mode 100644\nindex 0..1\n"
+    let files = read_files(text)
+    assert files.len() == 2 && files[0].old == ["one","two","","four"] && files[0].new == ["one","2","more","","four"]
+    assert files[0].rows == [Pair { left: 0, right: 0, changed: false },Pair { left: 1, right: 1, changed: true },Pair { left: NONE, right: 2, changed: true },
+        Pair { left: 2, right: 3, changed: false },Pair { left: 3, right: 4, changed: false }]
+    assert files[0].added == 2 && files[0].removed == 1 && files[1].path == "e" && files[1].note == "New and empty"
+}
+
+test "a diff inside a changed file does not start a new one" {
+    let files = read_files("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+diff --git a/y b/y\n+--- a/y\n")
+    assert files.len() == 1 && files[0].new == ["diff --git a/y b/y","--- a/y"] && files[0].old.is_empty()
+}
+
+test "only what is far from a change is hidden" {
+    let rows = [Pair { left: i, right: i, changed: i == 10 } for i in 0u64..20]
+    assert stretches(rows) == [Stretch { from: 0, to: 7, hidden: true },Stretch { from: 7, to: 14, hidden: false },Stretch { from: 14, to: 20, hidden: true }]
+}
+
+test "changed words are marked, and unlike lines are not" {
+    let marked = pieces("let total = one + 2","let total = one + 3")
+    assert marked.len() == 2 && marked[0].text == "let total = one + " && marked[1].text == "2" && marked[1].changed
+    assert pieces("completely new","fn other(x: u64)").len() == 1
+}
+
+test "a marked line wraps between words and keeps its marks" {
+    let rows = wrap([Piece { text: "one two ", changed: false },Piece { text: "three", changed: true }],8)
+    assert rows.len() == 2 && rows[0][0].text == "one two " && rows[1][0].text == "three" && rows[1][0].changed
+    assert wrap([Piece { text: "abcdefghij", changed: false }],4).len() == 3
+}
