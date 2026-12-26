@@ -69,23 +69,33 @@ Then, with a job:
 ./altar diff JOB                              # what it has changed so far, --whole for full files
 ./altar stop JOB                              # ends it, and nothing is committed
 ./altar run "Also document it" --after JOB    # a new agent goes on from the result
-./altar merge JOB                             # moves the base branch to the commit
+./altar merge JOB                             # merge on GitHub or fast-forward locally
 ```
 
-1. The agent gets a copy of the base commit in a sandbox. The base comes from `--base`, then the configured branch, then the checked out branch. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
+1. The agent gets a copy of the base commit in a sandbox. The base comes from `--base`, then the configured branch, then the default branch advertised by origin (or the only remote), then the checked out branch. Altar fetches the tracked branch, or the same branch name on the default remote, before preparing the isolated checkout. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
 3. What it leaves becomes one commit on a new branch, by default `altar/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.
 
 An agent reads a message at its next step. With `--after`, the new agent gets the files, the task, the report and the gate's complaints of the finished job. The gate judges the whole change since the first base, not only the last step. After a merge, the merged branch is the new base.
 
-`merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
+For local PRs, `merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
 
 The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache, the Blood skill and the [dependencies declared by active checks](#a-projects-own-checks). Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. altar never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
 Each job keeps `job.json` and the agent's log in `~/.local/state/altar/jobs/JOB`. A job that still says `running` when altar is gone was interrupted.
 
+## GitHub pull requests
+
+With a standard GitHub.com HTTPS or SSH remote and an authenticated `gh`, Altar automatically pushes each new judged revision to `altar/pr-JOB` and opens a GitHub PR. This includes revisions awaiting approval or with failed checks. Follow-ups and rebases update that PR using the last published commit as a lease. If another person changes the branch, Altar stops. A publication failure stays visible on the PR. Rejudge to retry.
+
+The PR overview and Gate tab show the GitHub link, merge status, check summary, review decision and up to five recent comments or reviews when available. Local review comments and approvals stay in Altar. **Merge on GitHub** and `altar merge JOB` check the local gate and approvals, verify the target and PR head, then ask GitHub to merge that exact head. GitHub enforces branch rules. Altar prefers a merge commit, then squash, then rebase as permitted by the repository. Use **Rebase and rerun gate** when the target moves. GitHub PRs bypass the local merge queue.
+
+While the desk runs it checks linked, unarchived PRs about once a minute. `altar pr JOB` refreshes immediately. After a merge on GitHub, Altar verifies the resulting merge commit on the remote branch and fast-forwards the local target. Local edits, divergent history or a target open in a different worktree can leave sync pending. Altar keeps the original reviewed SHA and records the integrated SHA separately. A new job uses the fetched target even if the local branch is still behind.
+
 ## Publishing a local merge
+
+Jobs created before GitHub integration, projects without GitHub and local-only bases retain the local workflow.
 
 After a direct or queued merge, choose **Check remote** on the pull request overview or Gate tab. Web publishing requires an owner. The CLI equivalent is `altar remote JOB`. It fetches the local target’s configured Git upstream, checks whether it already contains the merged commit and previews the destination and commit range. Publishing includes earlier unpublished commits through that job and excludes later work.
 
@@ -105,7 +115,7 @@ Each chat opens a local pull request with its first job. Follow-ups and rebases 
 ./altar queue JOB1 JOB2 JOB3   # approve these exact passing revisions in this order
 ```
 
-In the desk, open **Pull request → Overview** and choose **Add to merge queue** on each passing revision. Review the ordered list, remove any unwanted entries, then choose **Approve and merge**. Only web owners can submit. The desk runs the queue in the background. The CLI waits for completion. Both update the local target branch only.
+For local PRs, open **Pull request → Overview** and choose **Add to merge queue** on each passing revision. Review the ordered list, remove any unwanted entries, then choose **Approve and merge**. Only web owners can submit. The desk runs the queue in the background. The CLI waits for completion. Both update the local target branch only.
 
 A queue takes distinct PRs for one repository and branch. Use the latest job ID from each PR. Altar reuses a current passing verdict when the base still matches. It replays stale changes onto the preceding candidate and runs up to three gates concurrently. For A, B and C, the candidates are A, A+B and A+B+C. Altar waits for the batch, then revalidates each verdict against the actual target, rules and toolchain before fast-forwarding in order. If the target moves during testing, Altar rebuilds the remaining candidates up to three times.
 
@@ -291,13 +301,13 @@ Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` af
 
 ## Rebasing a job
 
-The gate reads the project checks from the job’s base. **Run the gate again** keeps that base. If a fix to the checks has landed upstream, choose **Check upstream** on the Gate tab. Altar fetches the target’s configured upstream and shows how many commits each side has. The local target stays put until you choose **Sync and rebase**. Both actions require an owner on the web desk.
+The gate reads the project checks from the job’s base. **Run the gate again** keeps that base. For local PRs with a fix to the checks upstream, choose **Check upstream** on the Gate tab. Altar fetches the target’s configured upstream and shows how many commits each side has. The local target stays put until you choose **Sync and rebase**. Both actions require an owner on the web desk.
 
 Altar fast-forwards a behind branch. If both sides have new commits, it makes a merge commit preserving both histories. If the target and upstream conflict, Altar lists the paths and stops before moving the branch. Save changes on a checked-out target first. A target open in another worktree must be updated there.
 
 The CLI command `altar upstream JOB` prints the preview and the corresponding `altar rebase JOB --sync TOKEN` command. Add `--no-agent` to stop at job conflicts without spending anything. Altar fetches again and refuses a stale preview. The target update stays local even if replay or the gate fails. Nothing is pushed, and merging the job still requires a separate decision.
 
-Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. A rebase without conflicts runs no agent and costs nothing, but it refuses jobs that require an independent agent review, which need a new agent run.
+Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the fetched GitHub target or current local target using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. A rebase without conflicts runs no agent and costs nothing, but it refuses jobs that require an independent agent review, which need a new agent run.
 
 If Git reports conflicts, a new agent resolves them. It gets the current target with the change merged in and the conflict markers left in place, along with the requests, the report and both sides' changes to those files. It uses the agent, model and effort of the job, and your usual budget and time limit. `--agent`, `--model`, `--effort`, `--speed`, `--budget` and `--minutes` choose otherwise. The result is one commit directly on the target and goes through the whole gate, and through the independent review if the job requires one. Altar commits nothing while conflict markers remain.
 

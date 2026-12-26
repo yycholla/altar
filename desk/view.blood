@@ -270,7 +270,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
             if pending.is_empty() { "All items approved for this round. Confirm the merge separately." }
             else { "Review these items on Gate:\n${listed(pending)}" }
         }
-        .Refused => "The gate refused the commit:\n${listed(j.fails)}", .Merged => "${j.into} has this change now."
+        .Refused => "The gate refused the commit:\n${listed(j.fails)}", .Merged => if j.forge.repo.is_empty() { "${j.into} has this change now." } else { j.forge.summary.clone() }
         .Unchanged => "The agent left the files as they were.", .Lost => "This job was interrupted. Recover it to reconcile its state."
         .Unjudged => "There is no verdict, so it can't merge.", .Stopped => "You stopped the agent. Its changes are gone."
         _ => head(j.why,6)
@@ -444,12 +444,12 @@ priv fn has_tools(r: Row) -> bool { r.job.status == "committed" || r.stage == .W
 
 priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
     if s.confirm {
-        if !small(mut v) { v.text("sure","${r.job.into} moves to this commit.",ink(mut v,13.0,grey(201))) }
+        if !small(mut v) { v.text("sure",if r.job.forge.repo.is_empty() { "${r.job.into} moves to this commit." } else { "Merge GitHub PR #${r.job.forge.number}?" },ink(mut v,13.0,grey(201))) }
         action(mut v,s.print,"cancel","Cancel",false,.Confirm(false))
         action(mut v,s.print,"merge",if r.stage == .Ask { "Approve and merge" } else { "Merge now" },true,.Merge)
     } else if r.job.status == "committed" {
         action(mut v,s.print,"judge","Rejudge",false,.Rejudge)
-        if mergeable(s,r) { action(mut v,s.print,"merge","Merge into ${r.job.into}",decision(r.job) == "approval",.Confirm(true)) }
+        if mergeable(s,r) { action(mut v,s.print,"merge",if r.job.forge.repo.is_empty() { "Merge into ${r.job.into}" } else { "Merge on GitHub" },decision(r.job) == "approval",.Confirm(true)) }
     }
     else if r.stage == .Lost { action(mut v,s.print,"recover","Recover",false,.Recover) }
     else if r.stage == .Working { action(mut v,s.print,"stop","Stop agent",false,.Stop) }

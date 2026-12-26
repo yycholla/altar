@@ -9,9 +9,17 @@ priv struct Delivery { priv outcome: str, priv reason: str, priv operator: str, 
 @derive(Copy, std.Json)
 priv struct Changes { priv files: u64, priv added: u64, priv removed: u64, priv binary: u64 = 0 }
 
+@derive(std.Json)
+priv struct Forge {
+    priv discussion: Vec<str> = [],
+    priv repo: str = "", priv branch: str = "", priv url: str = "", priv status: str = "",
+    priv summary: str = "", priv checked: u64 = 0, priv synced: bool = false, priv number: u64 = 0,
+}
+
 /// What `altar` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
+    priv forge: Forge = Forge {},
     priv queue_note: str = "", priv queued: bool = false,
     priv title: str = "",
     priv review_round: u64 = 0, priv reviews: Vec<Review> = [],
