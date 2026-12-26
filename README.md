@@ -322,8 +322,8 @@ After building the CLI, run `tests/merge.sh` for a disposable Git integration te
 
 ## Project metrics
 
-`altar metrics --repo DIR` returns local JSON for finished attempts. First-pass counts include original tasks with a recorded first verdict. Rejudging preserves that verdict. A changed verdict can also follow policy or tool changes, so it does not establish flakiness. Review seconds count from the first verdict to merge for timed merges. Proof counts cover the latest recorded claims per attempt. Reported dollars per merge divide all reported spend, including failed work, by merged jobs. Unpriced attempts are counted separately. Older records without timing or first verdicts stay out of those denominators.
+`altar metrics --repo DIR` returns local JSON for finished attempts. Select a project in desk settings for a summary. First-pass counts include original tasks with a recorded first verdict. Rejudging preserves that verdict. A changed verdict can also follow policy or tool changes, so it does not establish flakiness. Review seconds count from the first verdict to merge for timed merges. Proof counts cover the latest recorded claims per attempt. Reported dollars per merge divide all reported spend, including failed work, by merged jobs. Unpriced attempts are counted separately. Older records without timing or first verdicts stay out of those denominators.
 
 ## Coming from Foundry
 
-Altar reads `foundry.json` when `altar.json` is absent. It keeps using the old config and state folders until their Altar counterparts exist. Stop agents, the window and web service before moving those folders. Existing `foundry/JOB` branches remain valid. Update services to launch `altar-web`.
+Altar accepts the old `---foundry---` task marker and reads `foundry.json` when `altar.json` is absent. It keeps using the old config and state folders until their Altar counterparts exist. Stop agents, the window and web service before moving those folders. Existing `foundry/JOB` branches remain valid. Update services to launch `altar-web`.

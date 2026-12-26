@@ -43,3 +43,11 @@ assert job['repair'] and job['outcome'] == 'ask' and job['review_report'] == 'Te
 assert job['cost_usd'] == parent['cost_usd'] == 0.5
 PY
 test ! -e answer
+"$bin" metrics --repo . > "$tmp/metrics"
+python3 - "$tmp/metrics" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['attempts'] == 2 and m['repairs'] == 1
+assert m['initial_judgments'] == 1 and m['first_passes'] == 0
+assert m['reported_usd'] == 1 and m['reported_usd_per_merge'] is None
+PY

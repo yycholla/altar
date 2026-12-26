@@ -177,3 +177,13 @@ test "a report is asked for only while its page is open, and once" {
     take(mut s,see)
     assert s.report.rules.is_empty()
 }
+
+test "project summary uses the first verdict and only finished attempts on this project" {
+    let s = bench("merged","pass")
+    s.rows[0].job.first_outcome = "fail"
+    s.rows[0].job.approval_reason = "checked"
+    let summary = project_summary(s.rows,"/p/thing")
+    assert summary.contains("0 of 1") && summary.contains("1 merged") && summary.contains("1 approved")
+    assert project_summary(s.rows,"/other") == "No completed attempts yet."
+    assert project_summary(bench("running","").rows,"/p/thing") == "No completed attempts yet."
+}

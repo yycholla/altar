@@ -639,6 +639,7 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
         v.col("page",ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
             if !s.scope.is_empty() {
                 prose(mut v,"path","Editing ${s.scope}",grey(150))
+                prose(mut v,"metrics",project_summary(s.rows,s.scope),grey(190))
                 v.row("global",ui.Box {}) { mut v => action(mut v,s.print,"all","Edit global defaults",false,.Scope("")) }
                 setting_field(s,BRANCH,width,mut v)
             }
@@ -798,4 +799,28 @@ priv fn desk_view(s: Desk, mut v: ui.View<Action>) {
             if s.setup && s.browse { browse_view(s,main,mut v) } else if s.setup { setup_view(s,main,mut v) } else if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
         }
     }
+}
+
+/// Only original tasks with a recorded first judgment contribute to first-pass results.
+priv fn project_summary(rows: Vec<Row>, repo: str) -> str {
+    let (count, first, passed, repairs, merged, approvals) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let spent: f64 = 0.0
+    for r in rows {
+        let j = r.job
+        if j.repo != repo || j.status == "running" || j.status == "judging" { continue }
+        count += 1
+        spent += j.cost_usd
+        if j.repair { repairs += 1 }
+        if j.after.is_empty() && !j.first_outcome.is_empty() {
+            first += 1
+            if j.first_outcome == "pass" { passed += 1 }
+        }
+        if j.status == "merged" {
+            merged += 1
+            if !j.approval_reason.is_empty() { approvals += 1 }
+        }
+    }
+    if count == 0 { return "No completed attempts yet." }
+    let rate = if first == 0 { "No first verdicts recorded" } else { "$passed of $first passed on the first attempt" }
+    "$rate · $repairs automatic repairs\n$merged merged · $approvals approved with findings · ${dollars(spent)} reported"
 }

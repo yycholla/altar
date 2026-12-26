@@ -11,11 +11,11 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 - Task specifications snapshot independent acceptance checks, manual review items and path scope for CLI and desk jobs. Follow-ups retain the specification until merge.
 
-- Agent admission, per-process resource limits, incremental log reads, token masking, recovery and web operator permissions are implemented. Aggregate quotas, log expiry and cross-attempt spending controls remain open.
+- Agent admission, per-process resource limits, incremental log reads, token masking, recovery and web operator permissions are implemented. Aggregate quotas, log expiry and spending across manually started tasks remain open.
 
 - Optional independent review uses a fresh sandbox and requires human approval in the CLI and desk. Automatic repairs share a time and spending allowance and stop on repeated failures or regression.
 
-- Project metrics cover attempts, first verdicts, repairs, follow-ups, reported spend per merge, approvals, review time, verdict changes and proof counts. Desk summaries, check-level flakiness, reverts and delivery outcomes remain open.
+- Project metrics cover attempts, first verdicts, repairs, follow-ups, reported spend per merge, approvals, review time, verdict changes and proof counts. Project settings show a summary. Check-level flakiness, reverts and delivery outcomes remain open.
 
 ## Delivery order
 
