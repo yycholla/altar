@@ -16,7 +16,7 @@ priv fn details(state: str, j: Job, tab: str) -> str needs { std.sys.Fs, std.sys
         return out
     }
     let p = panel_frame(j,j.working() && !j.live())
-    "${p.label}   ${p.body}\n${j.task}\n${j.proposal}\n${j.review_report}"
+    "${p.label}   ${p.body}\n${j.task}\n\n${j.why}\n${j.proposal}\n${j.review_report}"
 }
 
 priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -92,4 +92,14 @@ priv fn workspace(input: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     let frame = browse(own_folder(root),e)?
     std.sys.Stdio.write_out("${std.json.encode(frame)}\n")?
     0
+}
+
+/// The panel only previews the first line, so the report view has to carry the rest.
+test "the report view shows the whole agent report" {
+    provide { std.sys.Host } {
+        let why = "First line that is long enough to be cut in the panel because it goes on and on.\nThe last detail"
+        let j = Job { id: "a", repo: "/r", base: "", task: "t", status: "committed", why: why.clone(), branch: "", commit: "", cost_usd: 0.0, turns: 0 }
+        assert details("/none",j,"Report").contains(why)
+        assert !details("/none",j,"Gate").contains("The last detail")
+    }
 }
