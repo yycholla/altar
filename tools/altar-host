@@ -2,6 +2,7 @@
 """Carry one Altar host request per connection, locally or via Rex."""
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import signal
 import socket
 import socketserver
+import stat
 import struct
 import subprocess
 import sys
@@ -18,6 +20,7 @@ import time
 
 REQUEST = 65536
 RESPONSE = 16 * 1024 * 1024
+WORK_LIMIT = 16
 
 
 def read_line(stream, limit):
@@ -35,7 +38,17 @@ class Handler(socketserver.StreamRequestHandler):
         self.request.settimeout(10)
         try:
             request = read_line(self.rfile, REQUEST)
-            result = subprocess.run(self.server.command, input=request, capture_output=True)
+            body = json.loads(request)
+            if not isinstance(body, dict):
+                raise ValueError("expected a host request object")
+            work = body.get("method") in ("start", "follow", "gate")
+            if work and not self.server.work_slots.acquire(blocking=False):
+                raise ValueError("host work slots are full")
+            try:
+                result = subprocess.run(self.server.command, input=request, capture_output=True)
+            finally:
+                if work:
+                    self.server.work_slots.release()
             reply = dict(version=1, code=result.returncode, output=result.stdout.decode(),
                          error=result.stderr.decode(errors="replace"))
             data = json.dumps(reply, ensure_ascii=False).encode() + b"\n"
@@ -51,7 +64,13 @@ class Handler(socketserver.StreamRequestHandler):
 
 class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = False
-    slots = threading.BoundedSemaphore(16)
+    request_queue_size = WORK_LIMIT + 4
+
+    def __init__(self, *args):
+        # Bound readers too, but leave room to inspect and stop saturated work.
+        self.slots = threading.BoundedSemaphore(self.request_queue_size)
+        self.work_slots = threading.BoundedSemaphore(WORK_LIMIT)
+        super().__init__(*args)
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
@@ -64,6 +83,31 @@ class Server(socketserver.ThreadingUnixStreamServer):
             super().process_request_thread(request, address)
         finally:
             self.slots.release()
+
+
+def bind_host(path):
+    # Serialize the probe through listen so another starter cannot mistake a
+    # freshly bound socket for one left behind by a dead process.
+    directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            old = path.lstat()
+        except FileNotFoundError:
+            old = None
+        if old and stat.S_ISSOCK(old.st_mode) and old.st_uid == os.getuid():
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.setblocking(False)
+                try:
+                    probe.connect(str(path))
+                except ConnectionRefusedError:
+                    if os.path.samestat(old, path.lstat()):
+                        path.unlink()
+                else:
+                    raise ValueError("host socket already in use")
+        return Server(str(path), Handler)
+    finally:
+        os.close(directory)
 
 
 def serve(args, path):
@@ -79,7 +123,8 @@ def serve(args, path):
     probe = subprocess.run(command, input=b'{"version":1,"method":"info"}', stdout=subprocess.PIPE)
     if probe.returncode:
         return 2
-    with Server(str(path), Handler) as server:
+    with bind_host(path) as server:
+        bound = path.lstat()
         try:
             server.command = command
             os.chmod(path, 0o600)
@@ -89,7 +134,9 @@ def serve(args, path):
         except KeyboardInterrupt:
             pass
         finally:
-            path.unlink(missing_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(bound, path.lstat()):
+                    path.unlink()
     return 0
 
 

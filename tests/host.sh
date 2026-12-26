@@ -3,6 +3,7 @@
 set -euo pipefail
 bin=$(realpath "${1:-./altar}")
 host=$(realpath tools/altar-host)
+python3 tests/host_transport.py
 tmp=$(mktemp -d)
 cleanup() {
     if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; wait "$server" || true; fi
