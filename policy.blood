@@ -4,6 +4,7 @@ namespace altar
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Policy {
+    pub reproducible: bool = false,
     pub signing_key: str = "",
     pub referee_path: str = "",
     pub assay_path: str = "",

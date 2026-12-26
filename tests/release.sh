@@ -80,6 +80,13 @@ grep -q '"version":"v1"' "$(dirname "$job")/release.json"
 grep -q '"error":""' "$(dirname "$job")/release.json"
 "$installer" "$tmp/install" --bundle "$bundle" "${trust[@]}"
 if [[ ${SIGNED:-0} == 1 ]]; then
+    grep -q '"reproduced": true' "$bundle/provenance.json"
+    ssh-keygen -q -t ed25519 -N '' -f "$tmp/next"
+    echo "altar $(cat "$tmp/next.pub")" >> "$tmp/trusted"
+    "$installer" "$tmp/install" --bundle "$bundle" "${trust[@]}"
+    cp "$tmp/key.pub" "$tmp/trusted.revoked"
+    if "$installer" "$tmp/install" --bundle "$bundle" "${trust[@]}"; then exit 1; fi
+    mv "$tmp/trusted.revoked" "$tmp/retired-test"
     cp -r "$bundle" "$tmp/forged"
     echo ' ' >> "$tmp/forged/provenance.json"
     (cd "$tmp/forged" && sha256sum $(cut -c67- SHA256SUMS) > new && mv new SHA256SUMS)
@@ -100,6 +107,9 @@ p = json.loads((pathlib.Path(sys.argv[1]) / "provenance.json").read_text())
 inventory = json.loads((pathlib.Path(sys.argv[1]) / 'inventory.json').read_text())
 assert [x['name'] for x in inventory['executables']] == p['programs']
 assert inventory['executables'][0]['bytes'] > 0
+sbom=json.loads((pathlib.Path(sys.argv[1]) / 'sbom.cdx.json').read_text())
+assert sbom['bomFormat']=='CycloneDX' and sbom['specVersion']=='1.6'
+assert [x['name'] for x in sbom['components'] if x['type']=='application']==p['programs']
 assert p['commit'] == sys.argv[2] and p['version'] == 'v1' and p['job'] == 'demo'
 assert p['integrated_checks'] == ['adopted']
 assert p['outcome'] == 'ask' and p['validated_at'] >= p['merged_at']

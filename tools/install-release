@@ -24,7 +24,9 @@ def verify(folder, signers=None):
     if signed or signers or "signature" in metadata:
         if not signers or not signed or metadata.get("signature") != "ssh-altar-release":
             raise SystemExit("Expected signed release and --signers")
-        subprocess.run(["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "altar",
+        revoked = Path(str(signers) + ".revoked")
+        revocation = ["-r", str(revoked)] if revoked.exists() or revoked.is_symlink() else []
+        subprocess.run(["/usr/bin/ssh-keygen", *revocation, "-Y", "verify", "-f", str(signers), "-I", "altar",
                         "-n", "altar-release", "-s", str(signature)],
                        input=(folder / "SHA256SUMS").read_bytes(), check=True)
     programs = metadata.get("programs", ["program"])
@@ -32,7 +34,7 @@ def verify(folder, signers=None):
     if not programs or not isinstance(programs, list) or not isinstance(assets, list):
         raise SystemExit("Invalid artifact inventory")
     names = programs + assets
-    reserved = {"package.blood", "package.lock", "runtime.txt", "provenance.json", "inventory.json", "SHA256SUMS.sig", "SHA256SUMS"}
+    reserved = {"package.blood", "package.lock", "runtime.txt", "provenance.json", "inventory.json", "sbom.cdx.json", "SHA256SUMS.sig", "SHA256SUMS"}
     if (any(not isinstance(n, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", n)
             for n in names) or len(set(names)) != len(names) or reserved.intersection(names)):
         raise SystemExit("Invalid artifact name")
@@ -41,6 +43,8 @@ def verify(folder, signers=None):
         files.append("package.lock")
     if (folder / "inventory.json").exists():
         files.append("inventory.json")
+    if (folder / "sbom.cdx.json").exists():
+        files.append("sbom.cdx.json")
     for name in assets:
         entry = folder / name
         if entry.is_dir():

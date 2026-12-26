@@ -3,6 +3,7 @@ namespace altar
 /// The bundle intentionally omits private task text, host settings and acceptance scripts.
 @derive(std.Json)
 pub struct Provenance {
+    pub reproduced: bool = false,
     pub programs: Vec<str> = ["program"], pub assets: Vec<str> = [],
     pub job: str, pub version: str, pub commit: str, pub base: str, pub branch: str,
     pub merged_at: u64, pub validated_at: u64, pub blood: str, pub rules: u64,
@@ -61,6 +62,18 @@ import hashlib, json, os, pathlib, re, shutil, subprocess, sys
 stage = pathlib.Path(sys.argv[1])
 bundle = stage / "bundle"
 info = json.loads((bundle / "provenance.json").read_text())
+if info["reproduced"]:
+    def manifest(root):
+        result = {}
+        for path in root.rglob("*"):
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                sys.exit("unsafe rebuild output")
+            if path.is_file():
+                with path.open("rb") as f:
+                    result[str(path.relative_to(root))] = (bool(path.stat().st_mode & 0o111), hashlib.file_digest(f,"sha256").hexdigest())
+        return result
+    if manifest(stage/"output") != manifest(stage/"repeat"):
+        sys.exit("non-reproducible release output")
 inventory = {"format": 1, "executables": [], "packages": []}
 lock = bundle / "package.lock"
 if lock.exists():
@@ -94,6 +107,17 @@ with (bundle / "runtime.txt").open("w") as runtime:
             shutil.copyfile(f, dest)
             dest.chmod(0o755 if name in info["programs"] else 0o644)
 (bundle / "inventory.json").write_text(json.dumps(inventory, sort_keys=True, indent=2)+"\n")
+components = []
+for pkg in inventory["packages"]:
+    components.append({"type":"library","name":pkg["name"],"version":pkg.get("version","unknown"),
+        "properties":[{"name":"blood:"+key,"value":pkg[key]} for key in ("hash","commit","path","url") if key in pkg]})
+for program in inventory["executables"]:
+    components.append({"type":"application","name":program["name"],"version":info["version"],
+        "hashes":[{"alg":"SHA-256","content":program["sha256"]}]})
+for lib in sorted({name for program in inventory["executables"] for name in program["needed"]}):
+    components.append({"type":"library","name":lib})
+sbom = {"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":components}
+(bundle/"sbom.cdx.json").write_text(json.dumps(sbom,sort_keys=True,indent=2)+"\n")
 if sys.argv[2]:
     info["signature"] = "ssh-altar-release"
     (bundle / "provenance.json").write_text(json.dumps(info, sort_keys=True))
@@ -111,7 +135,9 @@ if sys.argv[2]:
 "#
 
 priv fn checked(args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
-    let result = std.sys.Process.run_status(std.sys.argv_command(args))?
+    let command = std.sys.command(args[0])
+    command.args = [args[i].clone() for i in 1..args.len()]
+    let result = std.sys.Process.run_status(command)?
     if result.status != .Code(0) { fail Broken { why: "release step failed: ${result.stderr.trim()}" } }
 }
 
@@ -130,16 +156,22 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
     export_commit(j.repo, j.commit, "$stage/source")?
     std.sys.Fs.make_dir_all("$stage/output")?
     let project = read_project(gate_file(j.repo, j.commit)? ?? "{}")?
-    let cmd = release_box(tools, "$stage/source", "$stage/output")
-    if project.release is .Some(plan) {
-        info.programs = plan.programs.clone()
-        info.assets = plan.assets.clone()
-        let names = plan.programs.clone()
-        for name in plan.assets { names.push(name.clone()) }
-        cmd = check_box(tools, "$stage/source", plan.build(project)?, "$stage/output", names)
+    let config = policy(tools)?
+    info.reproduced = config.reproducible || !config.signing_key.is_empty()
+    for output in ["$stage/output","$stage/repeat"] {
+        if output == "$stage/repeat" && !info.reproduced { break }
+        std.sys.Fs.make_dir_all(output)?
+        let cmd = release_box(tools, "$stage/source", output)
+        if project.release is .Some(plan) {
+            info.programs = plan.programs.clone()
+            info.assets = plan.assets.clone()
+            let names = plan.programs.clone()
+            for name in plan.assets { names.push(name.clone()) }
+            cmd = check_box(tools, "$stage/source", plan.build(project)?, output, names)
+        }
+        let built = std.sys.Process.run_status(cmd)?
+        if built.status != .Code(0) { fail Broken { why: "release build failed: ${built.stderr.trim()} ${built.stdout.trim()}" } }
     }
-    let built = std.sys.Process.run_status(cmd)?
-    if built.status != .Code(0) { fail Broken { why: "release build failed: ${built.stderr.trim()} ${built.stdout.trim()}" } }
     let bundle = "$stage/bundle"
     std.sys.Fs.make_dir_all(bundle)?
     std.sys.write_text("$bundle/provenance.json", std.json.encode(info))?
@@ -148,7 +180,7 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
             std.sys.write_text("$bundle/$file", git(j.repo, ["show", "${j.commit}:$file"])?)?
         }
     }
-    checked(["/usr/bin/python3", "-I", "-c", PACKAGE, stage.clone(), policy(tools)?.signing_key])?
+    checked(["/usr/bin/python3", "-I", "-c", PACKAGE, stage.clone(), config.signing_key.clone()])?
     let bound = tools.clone()
     bound.spec = j.spec.clone()
     let .Some(old) = j.merge_verdict else { fail Broken { why: "missing merge evidence" } }
