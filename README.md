@@ -162,9 +162,18 @@ To try the file, commit it and judge that commit against itself: `altar gate HEA
 
 ### Testing with PostgreSQL
 
-Declare `"services": ["postgres"]` on each check that needs a database. Altar uses the PostgreSQL tools under `/usr` if available. Otherwise it runs `thorn build postgres@17.12` on the host outside the checkout. [Thorn](https://github.com/anomalyco/thorn#install) caches the output without adding PostgreSQL to your profile. The first build needs network access and can compile dependencies from source. Set `THORN_OFFLINE=1` to require cached inputs. The checks themselves stay offline.
+Declare `"services": ["postgres"]` on each check that needs a database. Altar uses the PostgreSQL tools under `/usr` if available. Otherwise it builds PostgreSQL 17.12 with a bundled Thorn recipe on the host outside the checkout. [Thorn](https://github.com/anomalyco/thorn#install) caches the output without adding PostgreSQL to your profile. The first build needs network access and can compile dependencies from source. Set `THORN_OFFLINE=1` to require cached inputs. The checks themselves stay offline.
 
-To try the same tools temporarily, run `thorn run postgres@17.12 -- psql --version` or open `thorn shell postgres@17.12`. Leaving the shell restores your previous environment. Altar starts the database only for checks that request it.
+To try the same tools temporarily, export the recipe to a fresh directory. The recipe pins the upstream source checksum and packages the runtime without the PGXS regression tools. Thorn 0.3.14 rejects the registry recipe because `pg_regress` cannot resolve `libpq`.
+
+```sh
+dir=$(mktemp -d)
+altar recipe postgres > "$dir/postgres.js"
+thorn run "$dir/postgres.js" -- psql --version
+thorn shell "$dir/postgres.js"
+```
+
+Leaving the shell restores your previous environment. Altar starts the database only for checks that request it.
 
 Altar chooses the package and version. Setup runs once per batch with a one-hour limit for a cold build. If it fails, only checks requesting PostgreSQL report the error, following each check's `block` setting.
 

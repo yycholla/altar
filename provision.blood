@@ -22,19 +22,21 @@ if ! command -v thorn >/dev/null; then
     echo 'Install Thorn for automatic PostgreSQL setup, or set ALTAR_POSTGRES to an installation directory.' >&2
     exit 1
 fi
-package=postgres@17.12
-root=$(thorn build "$package")
+dir=$(mktemp -d /tmp/altar-postgres.XXXXXXXX)
+trap 'rm -rf -- "$dir"' EXIT
+printf '%s' "$2" > "$dir/postgres.js"
+root=$(thorn build "$dir/postgres.js")
 case "$root" in
     /*) complete "$root" && { printf '%s\n' "$root"; exit 0; } ;;
 esac
-echo "Thorn returned an incomplete $package output at $root." >&2
+echo "Thorn returned an incomplete PostgreSQL output at $root." >&2
 exit 1
 "#
 
 priv fn postgres_command(prefix: str) -> std.sys.Command {
     let c = std.sys.command("/usr/bin/sh")
     c.cwd = "/"
-    c.args = ["-ec", FIND_POSTGRES, "altar", prefix.clone()]
+    c.args = ["-ec", FIND_POSTGRES, "altar", prefix.clone(), POSTGRES_RECIPE]
     // A cold Thorn store may need to compile the toolchain from source.
     c.timeout_ns = 3_600_000_000_000
     c
@@ -68,3 +70,29 @@ pub fn project_runs(tools: Tools, source: str, project: Project) -> Vec<Run> nee
     }
     results
 }
+
+/// Thorn 0.3.14 rejects the registry package's pg_regress linkage. The gate
+/// only needs runtime tools, with their libraries inside one read-only mount.
+priv const POSTGRES_RECIPE: str = r#"const zlib = thorn.import("zlib")
+export default thorn.build({
+  name: "altar-postgres",
+  version: "17.12",
+  source: {
+    url: "https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2",
+    sha256: "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55",
+  },
+  requires: [thorn.import("libc"), zlib],
+  tools: [thorn.import("gcc"), zlib, thorn.import("make"), thorn.import("coreutils"),
+          thorn.import("perl"), thorn.import("bison"), thorn.import("flex"), thorn.import("m4")],
+  script: `
+    ./configure --prefix="$out" --without-icu --without-readline
+    make
+    make install
+    rm -rf "$out/lib/pgxs"
+    cp -L "/usr/lib/x86_64-linux-gnu/libz.so.1" "$out/lib/libz.so.1"
+    mkdir -p "$out/share/licenses/postgres"
+    cp COPYRIGHT "$out/share/licenses/postgres/"
+    cp "/usr/share/licenses/zlib/LICENSE" "$out/share/licenses/postgres/zlib-LICENSE"
+  `,
+})
+"#

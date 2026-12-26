@@ -9,6 +9,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--base REF] [--repo 
        altar judge JOB [--json]
        altar merge JOB [--approve]
        altar agents [--json]
+       altar recipe postgres
        altar settings
        altar set NAME VALUE
        altar add|forget DIR
@@ -24,6 +25,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--base REF] [--repo 
           --whole gives the changed files from top to bottom
   judge   run the gate again on the commit of a finished job
   merge   fast-forward the job's base branch to its commit
+  recipe  print the Thorn recipe for a temporary PostgreSQL environment
   agents  ask Claude Code, Codex and pi which models they have
   set     change what `run` does unless told otherwise. NAME is agent, budget, minutes,
           or a program's own model, effort or speed, such as codex.model
@@ -77,7 +79,8 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
         else { return .None }
         i += 1
     }
-    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "diff", "judge", "merge", "agents", "settings", "set", "add", "forget"]
+    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "diff", "judge", "merge", "recipe", "agents", "settings", "set", "add", "forget"]
+    if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
     let alone = a.verb == "agents" || a.verb == "settings"
     if !verbs.contains(a.verb) || takes_two(a.verb) == a.text.trim().is_empty() || alone != a.subject.trim().is_empty() { return .None }
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.repo != ".") { return .None }
@@ -164,6 +167,7 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std
 }
 
 priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+    if a.verb == "recipe" { std.sys.Stdio.write_out(POSTGRES_RECIPE)?; return 0 }
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
     let state = own_folder(root)
