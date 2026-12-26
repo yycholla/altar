@@ -28,6 +28,9 @@ priv fn request(binary: str, e: Event) -> Option<Frame> needs { std.sys.Process 
 priv struct Selection { priv id: str = "", priv tab: str = "Jobs" }
 
 priv struct State {
+    priv chat: Chat = Chat {}
+    priv project: str = "."
+    priv composing: bool = true
     priv binary: str
     priv model: str = ""
     priv pending: Vec<str> = []
@@ -56,21 +59,26 @@ priv fn refresh(mut s: State, key: str) -> bool needs { std.sys.Process } {
     let width = if !split || gallery { s.width } else if detail { s.width-left-2 } else { left }
     let e = Event { width, height, key: key.clone(), state: s.model.clone() }
     let .Some(f) = request(s.binary,e) else { return false }
-    s.model = f.state.clone()
-    let current = selection(s.model)
-    s.detail = current.tab != "Jobs"
-    s.left = f.rows.clone()
-    s.right.clear()
-    // An auxiliary view never replaces the focused view's saved cursor or scroll offset.
+    let current = selection(f.state)
+    let focused = current.tab != "Jobs"
+    // Commit a complete pair only after both requests have succeeded.
     if split && current.tab != "Art" && !current.id.is_empty() {
-        let other = Event { width: if s.detail { left } else { s.width-left-2 }, height,
-            key: if s.detail { "q" } else { "r" }, state: s.model.clone() }
+        let other = Event { width: if focused { left } else { s.width-left-2 }, height,
+            key: if focused { "q" } else { "r" }, state: f.state.clone() }
         let .Some(preview) = request(s.binary,other) else { return false }
-        if s.detail {
+        if focused {
             s.right = f.rows.clone()
             s.left = preview.rows.clone()
-        } else { s.right = preview.rows.clone() }
+        } else {
+            s.left = f.rows.clone()
+            s.right = preview.rows.clone()
+        }
+    } else {
+        s.left = f.rows.clone()
+        s.right.clear()
     }
+    s.model = f.state.clone()
+    s.detail = focused
     true
 }
 
@@ -142,17 +150,27 @@ priv fn layout(s: State, mut v: tui.View<u8>) {
         }
         if height > 3 {
             let hint = if s.offline { "Altar unavailable · retrying   x exit" }
-                else if s.detail { "x exit    Tab jobs    PgUp/PgDn scroll" }
-                else { "x exit    Tab open    PgUp/PgDn move" }
+                else if s.detail { "i reply   n new   Tab jobs   x exit" }
+                else { "i reply   n new   Tab report   x exit" }
             v.text(hint,.{ height: .fixed(1), bold: s.offline })
         }
     }
 }
 
-priv fn draw(mut s: State, mut v: tui.View<u8>) needs { std.sys.Process } {
+priv fn draw(mut s: State, mut v: tui.View<u8>) needs { std.sys.Process, std.sys.Fs } {
     let w = v.width().to_u64()
     let h = v.height().to_u64()
     let now = v.now()
+    if s.composing {
+        if w != s.width || s.last == 0 || now >= s.last+1_900_000_000 {
+            s.last = now
+            s.width = w
+            receipt(mut s.chat)
+            transcript(mut s.chat,w)
+        }
+        chat_view(mut s.chat,mut v)
+        return
+    }
     // The toolkit may settle a layout more than once per event.
     if w != s.width || h != s.height || !s.pending.is_empty() || now >= s.last+1_900_000_000 {
         s.width = w
@@ -169,6 +187,15 @@ priv fn draw(mut s: State, mut v: tui.View<u8>) needs { std.sys.Process } {
 }
 
 priv fn key(mut s: State, ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('i',0),ev) || tui.matches_chord(tui.chord('n',0),ev) {
+        let id = if tui.matches_chord(tui.chord('i',0),ev) { selection(s.model).id } else { "" }
+        if s.chat.launch.is_empty() && s.chat.id != id {
+            s.chat = Chat { root: s.chat.root.clone(), project: s.project.clone(), id }
+        }
+        s.composing = true
+        s.last = 0
+        return .Redraw
+    }
     if tui.matches_chord(tui.chord('x',0),ev) { return .Quit }
     let .Key { code, mods, kind, .. } = ev else { return .None }
     if mods != 0 || kind == terminal.KEY_RELEASE { return .None }
@@ -198,11 +225,17 @@ pub fn main() -> u8 {
         defer terminal.WakeChannel.close(move wake)
         let inbox = std.sync.Channel.new<u8>(16)
         defer std.sync.Channel.release(inbox)
-        let s = State { binary: if args.is_empty() { std.sys.Env.var("ALTAR_BIN") ?? "altar" } else { args[0].clone() } }
+        let project = if args.len() >= 2 { args[1].clone() } else {
+            let cwd = std.sys.Process.run_status(std.sys.command("/usr/bin/pwd")) catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read current directory"); return 1 },
+            }
+            cwd.stdout.trim().clone()
+        }
+        let s = State { project: project.clone(), chat: Chat { root: folder(), project }, binary: if args.is_empty() { std.sys.Env.var("ALTAR_BIN") ?? "altar" } else { args[0].clone() } }
         let status = tui.run(mut rt,mut s,config,wake,inbox,
             { mut s, mut v => draw(mut s,mut v) },
             { mut _s, move _msg => .None },
-            { mut s, ev, _ => key(mut s,ev) })
+            { mut s, ev, bytes => if s.composing { chat_key(mut s,ev,bytes) } else { key(mut s,ev) } })
         if status == 0 { 0 } else { 1 }
     }
 }

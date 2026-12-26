@@ -12,17 +12,39 @@ From the repository root, build and open it in an existing Rex session.
 ```sh
 blood build altar.main -o altar
 (cd tui && blood pkg fetch && blood build workspace.main -o ../altar-tui)
-rex window new -s Home Altar --shell=none -- "$PWD/altar-tui" "$PWD/altar"
+rex window new -s Home Altar --shell=none -- "$PWD/altar-tui" "$PWD/altar" "$PWD"
 ```
 
-Outside Rex, run `./altar-tui "$PWD/altar"`. The optional argument names the
-trusted Altar executable. Otherwise the client uses `ALTAR_BIN`, then
-`altar` on PATH. The workspace shows this account's unarchived jobs across
-projects. Only use a session whose participants may see their content.
+Outside Rex, run `./altar-tui "$PWD/altar"`. The first argument names
+the trusted Altar executable. Otherwise the client uses `ALTAR_BIN`, then
+`altar` on PATH. The optional second argument is the project for new chats,
+defaulting to the terminal's working directory.
+
+## Chat
+
+Start typing at the prompt. Enter submits the task using Altar's configured
+agent and budget. This can incur charges and run project automation. Only
+use a private session. Anyone with keyboard access can submit work.
+
+While an agent is running, Enter queues a message via `altar tell`. Once
+the job finishes it starts a follow-up via `altar run --after`. The TUI
+shows the latest 64 jobs in the chain, including saved prompts, status
+and reports. It does not stream individual tokens. Closing the window
+leaves the job running. Press Escape to browse jobs across this account's
+projects and i to resume one. New chats always use the startup project.
+
+| Command | Action |
+| --- | --- |
+| /new | Start a fresh chat |
+| /jobs or Escape | Browse jobs |
+| /art | Open the illustration gallery |
+| /quit | Close the client |
+| Page Up / Page Down | Scroll the conversation |
+
+## Job browser
 
 At 108 columns or wider the list and selected report share the screen.
-When the CLI supplies artwork, the TUI starts in Braille. Press m on the
-jobs or gallery screen to cycle through full-color blocks, ASCII and Braille.
+The gallery starts in Braille. Press m in the gallery to cycle through full-color blocks, ASCII and Braille.
 Little Arms 0.1.2 may brighten dark half-block glyphs. Switch back to
 Braille if full-color pictures show bright horizontal lines.
 Narrower terminals show the active view. Resize at any time. The screen
@@ -31,6 +53,7 @@ the last readable frame on screen while the client retries.
 
 | Key | Action |
 | --- | --- |
+| i / n | Resume the selected chat or start a new one |
 | j/k or arrows | Move through jobs or scroll a detail view |
 | Home, End, Page Up, Page Down | Jump through the list or report |
 | Tab | Switch between list and detail |

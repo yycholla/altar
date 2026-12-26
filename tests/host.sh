@@ -206,7 +206,7 @@ if native:
             assert time.monotonic() < until, (name, view)
             time.sleep(.1)
 
-    # Too small for a picture beside the list, but the art has a view of its own.
+    # Artwork only appears in the gallery, even on wide terminals.
     assert "\u2580" not in rex("capture", "-b", app)
     rex("send-key", "-b", app, "a")
     expect_view(app, "ALTAR   Art")
@@ -219,12 +219,13 @@ if native:
     view = drawn(app, "mode (braille)", ["38;2;246;46;73"])
     assert any("\u2801" <= c <= "\u28ff" for c in view), view
     rex("send-key", "-b", app, "q")
-    view = drawn(app, "m braille", [f"> {selected}"])
-    assert any("\u2801" <= c <= "\u28ff" for c in view), view
+    view = expect_view(app, f"> {selected}")
+    assert not any("\u2801" <= c <= "\u28ff" for c in view), view
     first = json.loads(rex("block", "new", "-s", session, "com.altar.workspace",
                            '{"art":"ascii"}', "--json"))["block_ids"][0]
     rex("block", "call", "-b", first, "resize", '{"columns":80,"rows":24}')
-    expect_view(first, "m ascii")
+    rex("send-key", "-b", first, "a")
+    expect_view(first, "mode (ascii)")
     shell = json.loads(rex("window", "new", "-s", session, "Bridge", "--json",
                            "--shell=none", "--", sys.executable, bridge, session,
                            "com.altar.workspace", addr))["block_ids"][0]

@@ -860,6 +860,13 @@ protocol. The public [server API](https://www.superlogical.com/rex/docs/referenc
 describes how to create blocks from registered flavors. The panel requires
 no plugin installation.
 
+### Chat in a terminal
+
+[Altar TUI](tui/README.md) opens directly at a prompt in the current project.
+Type a task and press Enter. Escape opens the job browser. Select a job
+and press i to continue it. This works in a Rex shell or Little Arms without
+installing a plugin. Agent runs use your Altar settings and can incur charges.
+
 ### Blood Rex Block SDK and Altar workspace (experimental)
 
 The [SDK](src/rex/README.md) lets Blood apps handle keys, keep state and
@@ -870,12 +877,9 @@ diff. Scroll with j/k or Page Up/Down. Press q to return to the list.
 This workspace is read-only. Use a private session because it can show
 tasks, reports and source changes across **all projects** for the account.
 
-The workspace shows the desk's picture for the selected job's stage. It
-stands beside the list in panes of at least 100 × 12 and below it in panes
-of at least 24 × 20. Smaller panes keep the whole list. Press a in any
-view for the picture alone, then j/k to see the others. Press m in the
-list or the art view to switch the drawing mode, which the hint names and
-the block remembers:
+Press a for the gallery, starting with the selected job's stage. Use j/k
+to see the other pictures and m to switch modes. Press q to return to the
+job list. The block remembers the mode.
 
 * `blocks` prints two pixels in each cell with `▀`, one in the foreground
   and one in the background color. It needs truecolor and is the default.

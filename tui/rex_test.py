@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shlex
 import tempfile
 import time
 
@@ -36,6 +37,26 @@ def exercise(tmp):
             status="committed", why="A line\n" * 40, branch="", commit="", turns=1,
             cost_usd=0, outcome="pass", passed=["Example check"])))
 
+    # Only the read-only block request reaches the real CLI. No account required.
+    cli = tmp / "stub"
+    cli.write_text("""#!/bin/sh
+case "$1" in
+  block)
+    case "$2" in
+      *'"key":"r"'*) if [ -e "$XDG_STATE_HOME/offline" ]; then exit 1; fi ;;
+    esac
+    exec """ + shlex.quote(str(root / "altar")) + """ "$@" ;;
+  tell) printf '%s' "$3" > "$XDG_STATE_HOME/told" ;;
+  run)
+    if [ "$2" = ' fail' ]; then echo "Cannot start test agent" >&2; exit 2; fi
+    if [ "$3" = --repo ]; then id=one; after=""; else id=two; after="$4"; fi
+    d="$XDG_STATE_HOME/altar/jobs/$id"
+    mkdir -p "$d"
+    printf '{"id":"%s","pid":%s,"started":%s,"repo":"test","task":"%s","status":"committed","after":"%s","why":"Agent response"}' "$id" "$$" "$(date +%s)" "$2" "$after" > "$d/job.json" ;;
+  *) exit 2 ;;
+esac
+""")
+    cli.chmod(0o700)
     job("first", 2)
     job("second", 1)
     (tmp / "init.lua").touch()
@@ -51,9 +72,34 @@ def exercise(tmp):
         session = rex("new", "test", "--shell=none", "--", "sleep", "120").strip()
         block = json.loads(rex("window", "new", "-s", session, "TUI", "--json",
                                "--shell=none", "--", "/usr/bin/env", f"XDG_STATE_HOME={tmp}",
-                               root / "altar-tui", root / "altar"))["block_ids"][0]
+                               root / "altar-tui", cli, tmp))["block_ids"][0]
         resize(130)
+        expect("New chat", "Enter send")
+        rex("send", "-b", block, "fail")
+        rex("send-key", "-b", block, "enter")
+        expect("Cannot start test agent", "fail")
+        rex("send-key", "-b", block, *["backspace"] * 4)
+        rex("send", "-b", block, "fix x jobs")
+        rex("send-key", "-b", block, "enter")
+        expect("Chat   one", "fix x jobs", "Agent response")
+        rex("send", "-b", block, "follow up")
+        rex("send-key", "-b", block, "enter")
+        expect("Chat   two", "fix x jobs", "follow up")
+        for name in ["one", "two"]:
+            path = tmp / "altar/jobs" / name / "job.json"
+            data = json.loads(path.read_text())
+            data.update(archived=True, status="running", base="", branch="", commit="", cost_usd=0, turns=0)
+            path.write_text(json.dumps(data))
+        rex("send", "-b", block, "also do this")
+        rex("send-key", "-b", block, "enter")
+        expect("Queued for")
+        assert (tmp / "told").read_text().strip() == "also do this"
+        rex("send-key", "-b", block, "escape")
         expect("Jobs", "Report   first")
+        (tmp / "offline").touch()
+        rex("send-key", "-b", block, "down")
+        expect("Altar unavailable", "Report   first", "> first")
+        (tmp / "offline").unlink()
         rex("send-key", "-b", block, "down")
         expect("Report   second")
         job("newest", 3)
