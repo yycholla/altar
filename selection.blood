@@ -1,0 +1,72 @@
+namespace altar
+
+/// Compare initial judgments only. A follow-up, a repair or a replay isn't a fresh task.
+@derive(std.Json)
+pub struct CandidateStats {
+    pub agent: str, pub model: str, pub effort: str, pub fast: bool,
+    pub judged: u64 = 0, pub passed: u64 = 0, pub priced: u64 = 0, pub usd: f64 = 0.0,
+}
+
+priv fn observe_candidate(mut m: Metrics, j: Job) {
+    if !j.after.is_empty() || !j.rebased.is_empty() || j.repair || j.first_outcome.is_empty() { return }
+    let i = 0u64
+    while i < m.candidates.len() {
+        let c = m.candidates[i]
+        if c.agent == j.agent && c.model == j.model && c.effort == j.effort && c.fast == j.fast { break }
+        i += 1
+    }
+    if i == m.candidates.len() {
+        m.candidates.push(CandidateStats { agent: j.agent.clone(), model: j.model.clone(), effort: j.effort.clone(), fast: j.fast })
+    }
+    m.candidates[i].judged += 1
+    if j.first_outcome == "pass" { m.candidates[i].passed += 1 }
+    if j.cost_usd > 0.0 && !j.incomplete_cost {
+        m.candidates[i].priced += 1
+        m.candidates[i].usd += j.cost_usd
+    }
+}
+
+priv fn suggest_candidate(mut m: Metrics) {
+    let eligible = m.candidates.filter { c => c.judged >= 3 }
+    if eligible.len() < 2 {
+        m.selection_reason = "Need at least three original judgments each for two configurations."
+        return
+    }
+    let best = eligible[0].clone()
+    for c in eligible {
+        if c.passed * best.judged > best.passed * c.judged { best = c.clone() }
+    }
+    if eligible.filter({ c => c.passed * best.judged == best.passed * c.judged }).len() > 1 {
+        m.selection_reason = "First-pass rates are tied."
+        return
+    }
+    let model = if best.model.is_empty() { "default model" } else { best.model.clone() }
+    let effort = if best.effort.is_empty() { "default effort" } else { "${best.effort} effort" }
+    let speed = if best.fast { "fast" } else { "normal" }
+    m.selection_reason = "Highest observed first-pass rate among configurations with at least three original judgments."
+    m.actions.push("Consider ${best.agent}, $model, $effort, $speed speed. ${best.passed}/${best.judged} passed first try, ${best.priced}/${best.judged} priced.")
+    m.suggested = .Some(best)
+}
+
+/// Sparse or tied evidence must not silently change a project's settings.
+test "compare effort separately and abstain on sparse and tied first attempts" {
+    let m = Metrics { repo: "/p" }
+    let j = Job { id: "a", repo: "/p", base: "", commit: "", branch: "", status: "committed", task: "", why: "", turns: 1, cost_usd: 1.0, first_outcome: "pass", effort: "low" }
+    for _ in 0..3 { observe_candidate(mut m,j) }
+    j.effort = "high"
+    j.incomplete_cost = true
+    for _ in 0..2 { observe_candidate(mut m,j) }
+    j.repair = true
+    observe_candidate(mut m,j)
+    suggest_candidate(mut m)
+    assert m.suggested is .None && m.candidates[1].judged == 2 && m.candidates[1].priced == 0
+    j.repair = false
+    observe_candidate(mut m,j)
+    suggest_candidate(mut m)
+    assert m.suggested is .None
+    j.first_outcome = "fail"
+    observe_candidate(mut m,j)
+    suggest_candidate(mut m)
+    let .Some(winner) = m.suggested else { assert false; return }
+    assert winner.effort == "low" && winner.priced == 3
+}

@@ -3,6 +3,7 @@ namespace altar
 /// A local snapshot for one repository. Missing historical observations stay out of denominators.
 @derive(std.Json)
 pub struct Metrics {
+    pub candidates: Vec<CandidateStats> = [], pub suggested: Option<CandidateStats> = .None, pub selection_reason: str = "",
     pub clusters: Vec<FailureCount> = [], pub delivery_weeks: Vec<DeliveryWeek> = [],
     pub weeks: Vec<Cohort> = [], pub costs: Vec<Cohort> = [], pub failures: Vec<FailureCount> = [], pub actions: Vec<str> = [],
     pub unstable: Vec<str> = [],

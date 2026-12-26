@@ -26,6 +26,7 @@ priv fn Cohort.add_job(mut c: Cohort, j: Job) {
 }
 
 pub fn analyze(mut m: Metrics, j: Job) {
+    observe_candidate(mut m,j)
     history(mut m,j)
     if j.started > 0 {
         // Monday 00:00 UTC, with the first partial week clipped to the epoch.
@@ -47,6 +48,7 @@ pub fn analyze(mut m: Metrics, j: Job) {
 }
 
 pub fn recommendations(mut m: Metrics) {
+    suggest_candidate(mut m)
     m.delivery_weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.failures.sort_by() { a,b => if a.attempts > b.attempts { .Less } else if a.attempts < b.attempts { .Greater } else { std.text.cmp(a.name,b.name) } }
