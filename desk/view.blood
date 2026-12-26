@@ -653,6 +653,7 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
                 prose(mut v,"metrics",project_summary(s.rows,s.scope),grey(190))
                 v.row("global",ui.Box {}) { mut v => action(mut v,s.print,"all","Edit global defaults",false,.Scope("")) }
                 setting_field(s,BRANCH,width,mut v)
+                project_policy(s,width,mut v)
             }
             section(mut v,s.print,"who","Who writes the code",width)
             let names = ["claude","codex","pi"]

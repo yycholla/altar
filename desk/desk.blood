@@ -4,7 +4,7 @@ priv enum Action {
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
-    Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
+    InspectPolicy, Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
     Stop, Recover, Rejudge, Judge, Merge, Confirm(bool), Again, List,
 }
@@ -124,6 +124,8 @@ priv struct Desk {
     priv browse: bool = false
     priv folder: str = ""
     /// The person's settings and what the programs can do, each with the mark of its text.
+    priv instructions: ui.TextField = ui.TextField {}
+    priv policy_text: str = ""
     priv scope: str = ""
     priv prefs: Prefs = Prefs {}
     priv prefs_mark: str = ""
@@ -253,6 +255,14 @@ priv fn submit(mut s: Desk) -> Option<Order> {
 /// Shows what came of an order. `note` is the complaint, or nothing when it was carried out.
 priv fn settle(mut s: Desk, o: Order, note: str) {
     s.waiting = false
+    if o.verb == "policy" {
+        if o.repo == s.scope { s.policy_text = policy_summary(note) }
+        return
+    }
+    if o.verb == "set" && o.repo == s.scope && note.is_empty() {
+        s.policy_text = ""
+        if o.key == "instructions" && o.text == "inherit" { s.instructions.set(s.prefs.instructions) }
+    }
     if o.verb == "delivery" && note.is_empty() && s.open == o.job { s.evidence.set("") }
     if o.verb == "release" && note.is_empty() && s.open == o.job { s.version.set(""); s.publishing = true }
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
@@ -314,9 +324,13 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
         .List => { stop_browsing(mut s); s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
-        .Scope(dir) => { s.scope = dir; s.menu = NONE }
+        .InspectPolicy => return .Some(Order { verb: "policy", repo: s.scope.clone() })
+        .Inherit(key) => return .Some(Order { verb: "set", key, repo: s.scope.clone(), text: "inherit" })
+        .Instructions(c) => { let _ = s.instructions.apply_change(c) }
+        .SaveInstructions => return .Some(Order { verb: "set", key: "instructions", repo: s.scope.clone(), text: s.instructions.value.clone() })
+        .Scope(dir) => { select_scope(mut s,dir); s.menu = NONE }
         .Setup => {
-            s.scope = ""
+            select_scope(mut s,"")
             stop_browsing(mut s)
             s.setup = true
             s.list = false

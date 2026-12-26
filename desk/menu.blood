@@ -34,6 +34,7 @@ priv fn defaults_for(p: Prefs, repo: str) -> Prefs {
     for o in p.overrides {
         if o.repo != repo { continue }
         match o.key {
+            "instructions" => out.instructions = o.value.clone()
             "branch" => out.branch = if o.value == "default" { "" } else { o.value.clone() }
             "agent" => out.agent = o.value.clone()
             "budget" => out.budget = o.value.clone()
@@ -186,7 +187,7 @@ priv fn choose(mut s: Desk, i: u64, value: str) -> Option<Order> {
     s.menu = NONE
     s.other.set("")
     if s.setup {
-        if i == PROJECT { s.scope = value.clone(); return .None }
+        if i == PROJECT { select_scope(mut s,value); return .None }
         let own = "${chosen(s,AGENT)}."
         let key = match i { 1 => "branch", 2 => "budget", 3 => "minutes", 4 => "${own}model", 5 => "agent", 6 => "${own}effort", 7 => "${own}speed", _ => return .None }
         return .Some(Order { verb: "set", repo: s.scope.clone(), key, text: value.clone() })

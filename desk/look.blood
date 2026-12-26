@@ -64,6 +64,7 @@ priv fn is_job(id: str) -> bool {
 /// The arguments for `altar`, or nothing if the order makes no sense.
 priv fn order_args(o: Order) -> Option<Vec<str>> {
     match o.verb {
+        "policy" => return if o.repo.starts_with("/") { .Some(["policy","--repo",o.repo.clone()]) } else { .None }
         "agents" => return .Some(["agents"])
         "set" => {
             if o.key.is_empty() || o.key.starts_with("-") { return .None }

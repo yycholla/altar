@@ -221,3 +221,15 @@ test "merged gate controls start a release and record evidence only for owners" 
         assert s.version.value.is_empty() && s.evidence.value.is_empty() && !s.publishing
     }
 }
+test "project instructions, inheritance and policy provenance" {
+    let s = bench("merged","pass")
+    s.setup = true
+    s.prefs.instructions = "global"
+    s.prefs.overrides = [Override { repo: "/p", key: "instructions", value: "local" }]
+    select_scope(mut s,"/p")
+    assert s.instructions.value == "local"
+    let _ = page_update(mut s,.Inherit("instructions"),ui.Cmds.new<Action>())
+    assert order_args(s.order) == .Some(["set","instructions","inherit","--repo","/p"])
+    let text = policy_summary(r#"{"base":"abc","root":{"checks":[],"guard":["lock"],"profiles":[]},"project":{"checks":[],"guard":[],"profiles":[]},"effective":{"checks":[],"guard":["lock"],"profiles":[]}}"#)
+    assert text.contains("Root guard · lock")
+}

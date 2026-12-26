@@ -42,7 +42,7 @@ priv struct Pick { priv name: str, priv model: str = "", priv effort: str = "", 
 priv struct Override { priv repo: str, priv key: str, priv value: str }
 
 @derive(std.Json)
-priv struct Prefs { priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
+priv struct Prefs { priv instructions: str = "", priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
 
 // What the gate wrote down while it judged a job. `altar` says in `report.blood` what it means.
 @derive(std.Json)
