@@ -25,3 +25,22 @@ if "$installer" "$prefix" --bundle "$bundle"; then exit 1; fi
 test "$("$prefix/current/program")" = new
 "$installer" "$prefix" --rollback
 test "$("$prefix/current/program")" = old
+mkdir -p page/js
+echo content > page/js/main.js
+printf '#!/bin/sh\necho primary\n' > app
+printf '#!/bin/sh\necho secondary\n' > worker
+mv program "$tmp/rejected"
+echo '{"programs":["app","worker"],"assets":["page"]}' > provenance.json
+sha256sum app package.blood page/js/main.js provenance.json runtime.txt worker > SHA256SUMS
+"$installer" "$prefix" --bundle "$bundle"
+test "$("$prefix/current/app")" = primary
+test "$("$prefix/current/worker")" = secondary
+test ! -x "$prefix/current/page/js/main.js"
+cmp page/js/main.js "$prefix/current/page/js/main.js"
+ln -s /etc/passwd page/unsafe
+if "$installer" "$prefix" --bundle "$bundle"; then exit 1; fi
+unlink page/unsafe
+echo modified >> page/js/main.js
+if "$installer" "$prefix" --bundle "$bundle"; then exit 1; fi
+"$installer" "$prefix" --rollback
+test "$("$prefix/current/program")" = old

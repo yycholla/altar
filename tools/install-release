@@ -3,6 +3,8 @@
 import argparse
 import fcntl
 import hashlib
+import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -10,20 +12,45 @@ import tempfile
 
 
 def verify(folder):
-    files = ["program", "package.blood", "runtime.txt", "provenance.json"]
+    for path in folder.rglob("*"):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise SystemExit(f"Unsafe bundle entry {path}")
+    metadata = json.loads((folder / "provenance.json").read_text())
+    programs = metadata.get("programs", ["program"])
+    assets = metadata.get("assets", [])
+    if not programs or not isinstance(programs, list) or not isinstance(assets, list):
+        raise SystemExit("Invalid artifact inventory")
+    names = programs + assets
+    reserved = {"package.blood", "package.lock", "runtime.txt", "provenance.json", "SHA256SUMS"}
+    if (any(not isinstance(n, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", n)
+            for n in names) or len(set(names)) != len(names) or reserved.intersection(names)):
+        raise SystemExit("Invalid artifact name")
+    files = programs + ["package.blood", "runtime.txt", "provenance.json"]
     if (folder / "package.lock").exists():
         files.append("package.lock")
+    for name in assets:
+        entry = folder / name
+        if entry.is_dir():
+            children = [str(p.relative_to(folder)) for p in entry.rglob("*") if p.is_file()]
+            if not children:
+                raise SystemExit(f"Empty asset directory {name}")
+            files.extend(children)
+        else:
+            files.append(name)
+    if "programs" in metadata:
+        files.sort(key=os.fsencode)
     for name in files + ["SHA256SUMS"]:
-        path = folder / name
-        if path.is_symlink() or not path.is_file():
+        if not (folder / name).is_file() or any(ord(c) in (10, 13, 92) for c in name):
             raise SystemExit(f"Expected regular file {name}")
+    if {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()} != set(files + ["SHA256SUMS"]):
+        raise SystemExit("Undeclared bundle file")
     sums = ""
     for name in files:
         with (folder / name).open("rb") as source:
             sums += f"{hashlib.file_digest(source, 'sha256').hexdigest()}  {name}\n"
     if sums != (folder / "SHA256SUMS").read_text():
         raise SystemExit("Bundle checksum mismatch")
-    return hashlib.sha256(sums.encode()).hexdigest(), files
+    return hashlib.sha256(sums.encode()).hexdigest(), files, programs
 
 
 def activate(root, bundle):
@@ -42,7 +69,7 @@ def activate(root, bundle):
     if bundle is None and not previous.is_symlink():
         raise SystemExit("No previous installation")
     source = bundle or previous.resolve()
-    digest, files = verify(source)
+    digest, files, programs = verify(source)
     target = versions / digest
     with tempfile.TemporaryDirectory(dir=root) as temp:
         stage = Path(temp)
@@ -50,10 +77,12 @@ def activate(root, bundle):
             copy = stage / "copy"
             copy.mkdir()
             for name in files + ["SHA256SUMS"]:
+                (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / name, copy / name, follow_symlinks=False)
             if verify(copy)[0] != digest:
                 raise SystemExit("Bundle changed during installation")
-            (copy / "program").chmod(0o755)
+            for program in programs:
+                (copy / program).chmod(0o755)
             copy.rename(target)
         if target.is_symlink() or verify(target)[0] != digest:
             raise SystemExit("Invalid installation")
@@ -62,7 +91,7 @@ def activate(root, bundle):
             os.replace(stage / "old", previous)
         (stage / "new").symlink_to(target)
         os.replace(stage / "new", link)
-    print(link / "program")
+    print(link / programs[0])
 
 
 parser = argparse.ArgumentParser(description=__doc__)
