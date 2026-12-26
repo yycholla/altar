@@ -13,6 +13,16 @@ test "setup keeps the web daemon local unless explicitly published" {
     assert commands[2] == ["systemctl","--user","restart","altar-web.service"]
 }
 
+test "setup keeps the job and settings folders of the caller" {
+    let .Some(a) = parse(["setup","--user","owner"]) else { assert false; return }
+    assert !web_unit("/opt",a.setup)?.contains("XDG_")
+    let unit = web_unit("/opt",a.setup,[("XDG_STATE_HOME","/srv/My 100% \"jobs\""),("XDG_CONFIG_HOME","relative")])?
+    assert unit.contains("\nEnvironment=\"XDG_STATE_HOME=/srv/My 100%% \\\"jobs\\\"\"\n")
+    assert !unit.contains("XDG_CONFIG_HOME")
+    let refused = web_unit("/opt",a.setup,[("XDG_STATE_HOME","/a\nExecStart=/bin/sh")]) catch { Broken { why } => why }
+    assert refused == "invalid XDG_STATE_HOME"
+}
+
 test "setup routes Tailscale Serve to the configured port and preserves roles" {
     let .Some(a) = parse(["setup","--operator","worker","--user","one","--tailscale","--user","two+desk@example.com","--operator","other","--dry-run","--https","443","--port","9876"]) else { assert false; return }
     assert a.setup.dry_run

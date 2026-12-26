@@ -4,6 +4,7 @@ set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export XDG_CONFIG_HOME="$tmp/config" PATH="$tmp:$PATH" LOG="$tmp/log"
+export XDG_STATE_HOME="$tmp/my state"
 app="$tmp/My 100% Desk"
 mkdir -p "$app/altar-page"
 cp ./altar "$app/"
@@ -28,6 +29,8 @@ touch "$app/altar-page/index.html.gz"
 ln -s /usr/bin/true "$app/altar-web"
 "${setup[@]}"
 grep -Fq 'My 100%% Desk/altar-web" --systemd --port 9876 --user owner --operator worker' "$unit"
+grep -Fxq "Environment=\"XDG_STATE_HOME=$tmp/my state\"" "$unit"
+grep -Fxq "Environment=\"XDG_CONFIG_HOME=$tmp/config\"" "$unit"
 diff - "$LOG" <<'END'
 systemctl --user daemon-reload
 systemctl --user enable altar-web.service
