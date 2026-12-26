@@ -31,7 +31,9 @@ priv fn integrated(j: Job) needs { std.sys.Process } fails { GitError, std.sys.I
 priv fn validate_release(j: Job, tools: Tools) -> Provenance needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, Broken, std.sys.IoError } {
     integrated(j)?
     let .Some(old) = j.merge_verdict else { fail Broken { why: "missing merge evidence" } }
-    let bound = tools.clone()
+    let cold = tools.clone()
+    cold.stores = ""
+    let bound = cold.clone()
     bound.spec = j.spec.clone()
     let v = run_gate(j.repo, j.commit, j.base, bound, "")?
     if v.outcome == "fail" || !v.fails.is_empty() { fail Broken { why: "post-merge gate failed: ${std.text.join(v.fails, "; ")}" } }
@@ -44,7 +46,7 @@ priv fn validate_release(j: Job, tools: Tools) -> Provenance needs { std.sys.Clo
     let integrated_checks = v.passed.clone()
     let integrated_assay_sha256 = v.subject.assay_sha256.clone()
     if gate_file(j.repo, j.base)? != gate_file(j.repo, j.commit)? {
-        let active = run_gate(j.repo, j.commit, j.commit, tools, "")?
+        let active = run_gate(j.repo, j.commit, j.commit, cold, "")?
         if active.outcome != "pass" || active.subject.policy != v.subject.policy {
             fail Broken { why: "integrated project rules did not pass: ${std.text.join(active.fails, "; ")} ${std.text.join(active.asks, "; ")}" }
         }

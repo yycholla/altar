@@ -37,7 +37,7 @@ exec bwrap --unshare-user --disable-userns --die-with-parent --uid 1000 --gid 10
 priv const QUOTA: str = r#"
 dir=$1; shift
 q=$dir/quota
-mkdir "$q/tmp" "$q/home" "$q/cache"
+mkdir "$q/tmp" "$q/home" "$q/cache" "$q/upper" "$q/overlay"
 cp -a "$dir/work" "$q/work"
 "$@"
 used=$(du -sb "$q" | cut -f1)
@@ -84,6 +84,9 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
     if bounded {
         for arg in ["--bind","$dir/quota/cache","/work/.blood"] { c.args.push(arg.clone()) }
     } else { c.args.push("--tmpfs"); c.args.push("/work/.blood") }
+    if bounded && !tools.seed.is_empty() {
+        for arg in ["--overlay-src", tools.seed.clone(), "--overlay", "$dir/quota/upper", "$dir/quota/overlay", "/tmp/store"] { c.args.push(arg.clone()) }
+    } else { store_overlay(mut c.args, tools) }
     c.args.push("--chdir")
     c.args.push("/work")
     if !a.login.is_empty() { for w in ["--ro-bind", "$dir/login", a.harness.login_place()] { c.args.push(w.clone()) } }
@@ -91,7 +94,7 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
     for w in agent_args(a) { c.args.push(w.clone()) }
     let env: Vec<str> = [
         "PATH=/blood/bin:/usr/bin", "HOME=/home/agent",
-        "BLOOD_DB=/tmp/store", "BLOOD_OFFLINE=1", "BLOOD_PKG_CACHE=/packages",
+        "BLOOD_DB=/tmp/store", "BLOOD_NO_VERDICT_CACHE=1", "BLOOD_OFFLINE=1", "BLOOD_PKG_CACHE=/packages",
     ]
     if a.harness == .Claude {
         for w in ["CLAUDE_CODE_OAUTH_TOKEN=${a.token}", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1"] { env.push(w.clone()) }

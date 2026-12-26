@@ -440,7 +440,15 @@ To exercise provisioning and isolation in Altar’s own tests, run `ALTAR_TEST_P
 
 ## How it works
 
-The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache and the unpacked files, and it starts with an empty store.
+The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache, the unpacked files and, when available, a compiler snapshot for this repository.
+
+### Incremental builds and tests
+
+Altar trusts the tip of the local `main` branch for compiler snapshots. To choose another trusted branch, set `git config --local altar.cacheBranch BRANCH`. Set `ALTAR_NO_CACHE=1` to use empty compiler stores. A different `--base` alone cannot select a new publisher.
+
+The first job or gate on a trusted base exports that commit from Git, builds its declared entry point and runs its Blood tests offline. This adds work on the first run. Only successful preparation publishes a snapshot. Altar keeps one snapshot per checkout under `~/.cache/altar/stores`, checks its SHA-256 digest before reuse, and replaces it when the base commit, Blood version, package cache path or build configuration changes. Missing prerequisites or a failed warm-up leave the normal cold path available. Delete this folder while Altar is idle to reclaim space.
+
+Agents, built-in gate commands, test reruns and project checks get private copy-on-write layers. A write never flows back to the snapshot or to a sibling sandbox. Altar sets `BLOOD_NO_VERDICT_CACHE=1` so Blood executes tests again. Only the root package gets a snapshot. Acceptance checks, benchmarks and release artifact builds start cold. The snapshot builder requires Python 3.11 or newer.
 
 The sandboxes can't fetch packages, and Blood removes old ones from its shared cache when that grows too big. So before a gate, a rerun of one test, an agent or a release, altar runs `blood pkg fetch` outside a sandbox, in each directory with a tracked `package.lock`, including subprojects such as `desk/` even when the root has no lock. It copies only manifests and lockfiles into a temporary directory for these commands. It fetches into its own cache, `~/.cache/altar/pkgs`, which you can delete at any time. If a commit names a package source that its base does not have, altar fetches nothing for it, because an agent could put what it has read into such an address. The sandbox then reads Blood's shared cache, so run `blood pkg fetch` on that commit yourself if you trust the source.
 

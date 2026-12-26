@@ -1,0 +1,117 @@
+namespace altar
+
+/// Only the tip of a host-selected branch may populate the cache.
+priv fn trusted_base(repo: str, base: str) -> bool needs { std.sys.Process } fails { std.sys.IoError, GitError } {
+    let branch = git(repo, ["config", "--local", "--default", "main", "--get", "altar.cacheBranch"])?.trim().clone()
+    !branch.is_empty() && git(repo, ["show-ref", "--verify", "--hash", "refs/heads/$branch"])?.trim() == base
+}
+
+/// Fingerprint paths, permissions and contents. Never follow sandbox links.
+priv const TREE_HASH: str = r#"
+import hashlib, os, stat, sys
+def digest(path):
+    h = hashlib.sha256()
+    mode = os.lstat(path).st_mode
+    h.update(mode.to_bytes(4))
+    if stat.S_ISDIR(mode):
+        for name in sorted(os.listdir(path)):
+            h.update(name + b'\0' + digest(os.path.join(path, name)))
+    elif stat.S_ISREG(mode):
+        with open(path, 'rb') as f:
+            h.update(hashlib.file_digest(f, 'sha256').digest())
+    else:
+        sys.exit(1)
+    return h.digest()
+print(digest(os.fsencode(sys.argv[1])).hex())
+"#
+
+priv fn store_command(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let cmd = std.sys.command(args[0])
+    cmd.args = args.slice(1, args.len())
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) { fail Broken { why: "compiler cache unavailable: ${out.stderr.trim()}" } }
+    out.stdout.trim().clone()
+}
+
+priv fn tree_hash(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    store_command(["/usr/bin/python3", "-I", "-c", TREE_HASH.clone(), path.clone()])?
+}
+
+priv fn populate(tools: Tools, source: str, slot: str, key: str, binary: bool) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let stage = make_dir_in(slot)?
+    defer drop_dir(stage)
+    let store = "$stage/store"
+    std.sys.Fs.make_dir_all(store)?
+    if binary {
+        let build = std.sys.Process.run_status(compiler_box(tools, source, ["build", "-o", "/tmp/program"], store))?
+        if build.status != .Code(0) { fail Broken { why: "base build failed" } }
+    }
+    let tests = std.sys.Process.run_status(compiler_box(tools, source, ["test", "--all-reaching"], store))?
+    if tests.status != .Code(0) { fail Broken { why: "base tests failed" } }
+    let digest = tree_hash(store)?
+    if digest.len() != 64 { fail Broken { why: "missing cache digest" } }
+    std.sys.write_text("$stage/identity", "$key\n$digest")?
+    // Each reader holds private hard links, so retiring an old snapshot
+    // cannot remove a running sandbox's lower layer.
+    drop_dir("$slot/current")
+    let _ = store_command(["/usr/bin/mv", "-T", stage.clone(), "$slot/current"])?
+}
+
+priv struct BaseStore { priv lookup_only: bool = false, priv repo: str, priv base: str, priv source: str, priv version: str }
+
+priv fn acquire_store(tools: Tools, spec: BaseStore) -> str needs { std.sys.Process, std.sys.Fs } fails { GitError, std.sys.IoError, Broken } {
+    let (repo, base) = (spec.repo.clone(), spec.base.clone())
+    if tools.stores.is_empty() || !trusted_base(repo, base)? { return "" }
+    let id = store_command(["/usr/bin/python3", "-I", "-c", "import hashlib,os,sys; print(hashlib.sha256(os.fsencode(sys.argv[1])).hexdigest())", repo.clone()])?
+    if id.len() != 64 { return "" }
+    let slot = "${tools.stores}/$id"
+    let fields: Vec<str> = ["v1-dev-all-reaching", repo.clone(), base.clone(), spec.version.clone(), tools.packages.clone()]
+    let key = std.json.encode(fields)
+    std.sys.Fs.make_dir_all(slot)?
+    let lease = make_dir_in(slot)?
+    errdefer drop_dir(lease)
+    std.sys.Fs.with_lock("$slot/lock", .Exclusive) {
+        let saved = std.sys.Fs.read_text("$slot/current/identity") ?? ""
+        let digest = if saved.starts_with("$key\n") { tree_hash("$slot/current/store") ?? "" } else { "" }
+        if digest.is_empty() || saved != "$key\n$digest" {
+            if spec.lookup_only { fail Broken { why: "no compatible snapshot for rerun" } }
+            let binary = (git(repo, ["show", "$base:package.blood"]) ?? "").contains("entry:")
+            populate(tools, spec.source, slot, key, binary)?
+        }
+        let _ = store_command(["/usr/bin/cp", "-al", "--", "$slot/current/store", "$lease/store"])?
+    }?
+    lease
+}
+
+priv fn seeded(tools: Tools, spec: BaseStore) -> Tools needs { std.sys.Process, std.sys.Fs } {
+    let out = tools.clone()
+    let lease = acquire_store(tools, spec) ?? ""
+    if !lease.is_empty() {
+        out.seed = "$lease/store"
+        // Probe the actual lower filesystem. Overlay support depends on
+        // where the operator placed the cache.
+        if (blood_version(out, spec.source) ?? "") != spec.version {
+            drop_dir(lease)
+            out.seed = ""
+        }
+    }
+    out
+}
+
+priv fn release_store(tools: Tools) needs { std.sys.Process } {
+    if !tools.seed.is_empty() { drop_dir(folder(tools.seed)) }
+}
+
+/// A follow-up agent may start from a candidate. Always prepare from a
+/// separate Git export. A diagnostic rerun must never start the base suite.
+priv fn job_tools(tools: Tools, j: Job, dir: str, rerun: bool) -> Tools needs { std.sys.Process, std.sys.Fs } fails { GitError, std.sys.IoError, Broken } {
+    if tools.stores.is_empty() || !trusted_base(j.repo, j.base)? { return tools.clone() }
+    let input = if rerun { "$dir/head" } else { "$dir/work" }
+    let version = blood_version(tools, input)?
+    let source = if rerun { input.clone() } else { "$dir/seed-base" }
+    if !rerun {
+        export_commit(j.repo, j.base, source)?
+        if blood_version(tools, source)? != version { return tools.clone() }
+    }
+    seeded(tools, BaseStore { repo: j.repo.clone(), base: j.base.clone(), source, version, lookup_only: rerun })
+}
