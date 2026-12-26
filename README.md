@@ -69,6 +69,10 @@ Each job keeps `job.json` and the agent's log in `~/.local/state/foundry/jobs/JO
 
 ## Agent limits
 
+Set `max_agents` in root policy to limit concurrent agent jobs sharing this state folder. Zero means unlimited. Foundry refuses a new agent when all slots are busy. Judging does not count against the limit. Foundry checks process IDs, boot identity and process start times so that an interrupted job releases its slot.
+
+For an interrupted job, choose *Recover* or run `foundry recover JOB`. An interrupted agent becomes a failed job. An interrupted judgment retains its commit and loses its verdict. Use *Rejudge* to obtain a new one. Recovery refuses a live process and leaves the working files alone.
+
 The runner and desk read new log bytes from the last complete line. The runner stops a job whose stdout or stderr log exceeds `max_log_mib` (default 64, range 1–64). This is checked between polls and after exit, so a burst can exceed it. Foundry masks the exact login token in normal text logs at completion. Live, interrupted, oversized or malformed logs may contain secrets. Protect the state directory.
 
 Root policy can also set `max_file_mib` (size of each regular file) and `max_address_mib` (virtual address space per process). Both default to zero, disabled. Positive values use Linux `prlimit` for the agent sandbox. Runtimes may reserve much more address space than physical memory.
@@ -215,7 +219,9 @@ tailscale serve --bg --https=10443 http://127.0.0.1:8790
 
 This is the same desk, compiled to WebAssembly. Below 900 points of width it shows one thing at a time, with buttons for a finger and the old lines above the new ones. `foundry-web` reads the job folder for the page and runs `foundry` for its orders.
 
-Whoever can use the page can start agents and merge. So `foundry-web` listens on 127.0.0.1 only and answers nobody but the `--user`s (repeat it for more than one), which it knows by the `Tailscale-User-Login` header that `tailscale serve` sets. That makes two rules:
+Each `--user` is an owner who can merge and edit shared settings. Add `--operator worker@example.com` for someone who can inspect projects, run agents, send messages, stop work, recover and rejudge jobs. Operators can spend the configured agent budget and see shared job data. The server refuses their merge and settings orders even if a button is visible. Repeat either flag for multiple people. An owner must be configured. Local CLI and desktop users retain full control.
+
+`foundry-web` listens on 127.0.0.1 only and checks the `Tailscale-User-Login` header set by `tailscale serve`. Two rules apply.
 
 - Put nothing in front of it but `tailscale serve` or `desk/door.py`, because any other proxy would pass on a header that a visitor made up. Programs on the same machine can make it up too.
 - A device with a tag has no user, so it can't open the page.

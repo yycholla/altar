@@ -46,7 +46,14 @@ priv fn allowed(login: Option<str>, users: Vec<str>) -> bool {
     !who.is_empty() && users.contains(who)
 }
 
-priv layer Counter(state: str, config: str, program: str, users: Vec<str>, assets: Vec<Asset>, build: str): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+/// Operators can direct work and inspect the results. Only owners can approve or change defaults.
+priv fn may_order(login: Option<str>, users: Vec<str>, operators: Vec<str>, verb: str) -> bool {
+    if allowed(login,users) { return true }
+    if !allowed(login,operators) { return false }
+    match verb { "agents" | "run" | "tell" | "stop" | "recover" | "rejudge" => true, _ => false }
+}
+
+priv layer Counter(state: str, config: str, program: str, users: Vec<str>, operators: Vec<str>, assets: Vec<Asset>, build: str): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get,"/",0)?
         b.add(.Get,"/{name}",1)?
@@ -56,7 +63,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, asset
 
     fn handle(mut req: http.Request) -> http.Response {
         // Without `tailscale serve` in front there is no such header, so nobody gets in.
-        if !allowed(req.header("Tailscale-User-Login"),users) { return guarded(http.Response.text(403,"This desk belongs to someone else.\n")) }
+        if !allowed(req.header("Tailscale-User-Login"),users) && !allowed(req.header("Tailscale-User-Login"),operators) { return guarded(http.Response.text(403,"This desk belongs to someone else.\n")) }
         if http.unmatched_response(req) is .Some(answer) { return guarded(answer) }
         if req.route_id < 2 {
             let name = if req.route_id == 0 { "index.html" } else { req.param(0) ?? "" }
@@ -83,11 +90,14 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, asset
             return guarded((move r).with_header("ETag",tag).with_header("X-Now","$now").with_header("X-Build",build))
         }
         let order = std.json.decode<Order>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not an order.\n")) }
+        if !may_order(req.header("Tailscale-User-Login"),users,operators,order.verb) {
+            return guarded(http.Response.text(403,"Only an owner can merge or change settings.\n"))
+        }
         guarded(http.Response.text(200,carry_out(state,program,order,req.header("Tailscale-User-Login") ?? "")))
     }
 }
 
-priv struct Post { priv port: u16 = 0, priv users: Vec<str> = [] }
+priv struct Post { priv port: u16 = 0, priv users: Vec<str> = [], priv operators: Vec<str> = [] }
 
 priv fn post_of(argv: Vec<str>) -> Option<Post> {
     let p = Post {}
@@ -99,6 +109,7 @@ priv fn post_of(argv: Vec<str>) -> Option<Post> {
                 if n == 0 || n > 65535 { return .None }
                 p.port = n.to_u16()
             }
+            "--operator" => p.operators.push(argv[i+1].clone())
             "--user" => p.users.push(argv[i+1].clone())
             _ => return .None
         }
@@ -110,7 +121,7 @@ priv fn post_of(argv: Vec<str>) -> Option<Post> {
 /// Serves the desk until the process ends. Returns the exit status.
 pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host } {
     let .Some(post) = post_of(argv) else {
-        std.sys.Stdio.eprintln("usage: foundry-web --port PORT --user TAILSCALE_LOGIN [--user ...]")
+        std.sys.Stdio.eprintln("usage: foundry-web --port PORT --user TAILSCALE_LOGIN [--user ...] [--operator TAILSCALE_LOGIN ...]")
         return 2
     }
     let .Some(root) = std.sys.state_dir() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
@@ -118,7 +129,7 @@ pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host } {
     let assets = load_assets("$home/foundry-page") catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 } }
     // A page of another build reloads itself.
     let build = (std.sys.Fs.read_text("$home/foundry-page/build") ?? "").trim().clone()
-    provide { Counter("$root/foundry","${std.sys.config_dir() ?? ""}/foundry","$home/foundry",post.users,assets,build) } {
+    provide { Counter("$root/foundry","${std.sys.config_dir() ?? ""}/foundry","$home/foundry",post.users,post.operators,assets,build) } {
         try {
             let listener = http.listen(post.port)?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -142,4 +153,15 @@ test "only the named people get in" {
     let users: Vec<str> = ["ada@example.com"]
     assert allowed(.Some("ada@example.com"),users)
     for other in [Option<str>.None,.Some(""),.Some("bob@example.com"),.Some("ADA@example.com.evil")] { assert !allowed(other,users) }
+}
+
+test "operators can direct jobs but only owners can change settings and merge" {
+    let .Some(p) = post_of(["--port","8790","--user","owner","--operator","worker"]) else { assert false; return }
+    for verb in ["merge","set","add","forget"] {
+        assert !may_order(.Some("worker"),p.users,p.operators,verb)
+        assert may_order(.Some("owner"),p.users,p.operators,verb)
+    }
+    assert may_order(.Some("worker"),p.users,p.operators,"run")
+    assert !may_order(.Some("worker"),p.users,p.operators,"unknown")
+    assert !may_order(.None,p.users,p.operators,"run")
 }
