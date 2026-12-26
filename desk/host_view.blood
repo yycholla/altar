@@ -304,9 +304,14 @@ priv fn host_form(s: Desk, main: f32, mut v: ui.View<Action>) {
             for i in 0..names.len() {
                 v.col("field$i",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
                     v.text("name",names[i].0,ink(mut v,13.0,grey(190)))
-                    v.text_field("value",names[i].1,s.hosts.fields[i],ui.FieldSpec { h: .Fixed(33.0), style: field_style(mut v,14.0,s.hosts.fields[i].value.is_empty()) }) { move change => .Host(.Field(i,move change)) }
-                    v.on_key(.Enter,ui.Mods {},.Host(.Save))
-                    v.on_key(.Escape,ui.Mods {},.Host(.Cancel))
+                    v.row("entry",ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        v.text_field("value",names[i].1,s.hosts.fields[i],ui.FieldSpec { h: .Fixed(33.0), style: field_style(mut v,14.0,s.hosts.fields[i].value.is_empty()) }) { move change => .Host(.Field(i,move change)) }
+                        v.on_key(.Enter,ui.Mods {},.Host(.Save))
+                        v.on_key(.Escape,ui.Mods {},.Host(.Cancel))
+                        if i == 0 || i == 1 && !s.hosts.fields[0].value.trim().is_empty() {
+                            action(mut v,s.print,"pick","Choose ↓",false,.Menu(SERVERS+i))
+                        }
+                    }
                     label(mut v,"note",names[i].2)
                 }
             }

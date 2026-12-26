@@ -63,6 +63,7 @@ priv struct Hosts {
     priv form: bool = false
     priv editing: Option<Host> = .None
     priv fields: Vec<ui.TextField> = [ui.TextField {},ui.TextField {},ui.TextField {},ui.TextField {}]
+    priv rex: RexList = RexList {}
     priv edit: Option<HostEdit> = .None
     priv info: Option<HostInfo> = .None
     priv jobs: Vec<HostJob> = []
@@ -99,12 +100,18 @@ priv fn on_host(s: Desk) -> bool { s.hosts.form || s.hosts.on.is_some() }
 
 priv fn host_name(h: Host) -> str { "${h.socket} on ${h.server}" }
 
+priv fn rex_name_trouble(name: str, value: str) -> str {
+    if value.is_empty() { return "Type the ${name}." }
+    if value.starts_with("-") || value.len() > 200 { return "That is not the name of a ${name}." }
+    for i in 0..value.len() { if value.byte(i) <= 32 || value.byte(i) == 127 { return "The ${name} can't have spaces in it." } }
+    ""
+}
+
 /// Why these can't be the names of a host, or nothing. They become arguments, so none may pass for an option.
 priv fn host_trouble(h: Host) -> str {
     for (name,value) in [("Rex server",h.server.clone()),("session",h.session.clone())] {
-        if value.is_empty() { return "Type the ${name}." }
-        if value.starts_with("-") || value.len() > 200 { return "That is not the name of a ${name}." }
-        for i in 0..value.len() { if value.byte(i) <= 32 || value.byte(i) == 127 { return "The ${name} can't have spaces in it." } }
+        let trouble = rex_name_trouble(name,value)
+        if !trouble.is_empty() { return trouble }
     }
     let known = !h.socket.is_empty() && h.socket.len() <= 40
     for i in 0..h.socket.len() {
@@ -259,7 +266,7 @@ priv fn host_do(mut s: Desk, move a: HostAction) {
     match move a {
         .Add => open_host_form(mut s,.None)
         .Change => { let on = s.hosts.on.clone(); if on.is_some() { open_host_form(mut s,on) } }
-        .Cancel => { s.hosts.form = false; s.hosts.note = "" }
+        .Cancel => { s.menu = NONE; s.hosts.form = false; s.hosts.note = "" }
         .Field(i,c) => if i < s.hosts.fields.len() { let _ = s.hosts.fields[i].apply_change(c) }
         .Save => {
             if !s.hosts.form { return }
@@ -309,8 +316,8 @@ priv fn host_change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) {
         .SelectText(id,event) => s.selection.pending = .Some((id,move event))
         .Host(a) => host_do(mut s,move a)
         .Submit => if !s.hosts.form { send_to_host(mut s) }
-        .Menu(i) => if i == HOSTS || i == NONE { toggle(mut s,i) }
-        .Choose(i,value) => if i == HOSTS { s.menu = NONE; choose_host(mut s,value) }
+        .Menu(i) => if i == HOSTS || i == NONE { toggle(mut s,i) } else if s.hosts.form && rex_menu(i) { open_rex_list(mut s,i) }
+        .Choose(i,value) => if i == HOSTS { s.menu = NONE; choose_host(mut s,value) } else if rex_menu(i) { choose_rex(mut s,i,value) }
         .Fold(key) => flip(mut s.unfolded,key)
         _ => {}
     }
@@ -490,18 +497,24 @@ priv fn write_host(mut s: Desk, e: HostEdit) needs { std.sys.Fs } {
 /// that the window never waits for it, and closing the window does not cut off the host's work.
 priv fn send_call(s: Desk, c: Call) -> str needs { std.sys.Fs, std.sys.Process } {
     let .Some(args) = call_args(c) else { return "altar-host can't be asked for that" }
-    let dir = "${s.hosts.folder}/${c.id}"
     let root = std.path.parent(s.program) ?? "."
     let near = "$root/tools/altar-host"
     let bundled = "$root/altar-host.py"
+    let program: Vec<str> = try {
+        if std.sys.Fs.exists(bundled)? { ["python3","-I",bundled] }
+        else { [if std.sys.Fs.exists(near)? { near } else { "altar-host" }] }
+    } catch { std.sys.IoError { path, kind } => return "$path: $kind" }
+    for a in args { program.push(a.clone()) }
+    start_process(s,c.id,program)
+}
+
+priv fn start_process(s: Desk, id: u64, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
+    let dir = "${s.hosts.folder}/$id"
     try {
         std.sys.Fs.make_dir_all(s.hosts.folder)?
         std.sys.Fs.create_dir_mode(dir,448)?
         let cmd = std.sys.command("/usr/bin/setsid")
         cmd.args = ["-f","/bin/sh","-c",CALL_SCRIPT,"altar-call",dir]
-        if std.sys.Fs.exists(bundled)? {
-            for part in ["python3","-I",bundled] { cmd.args.push(part.clone()) }
-        } else { cmd.args.push(if std.sys.Fs.exists(near)? { near } else { "altar-host" }) }
         for a in args { cmd.args.push(a.clone()) }
         cmd.timeout_ns = 5_000_000_000
         cmd.stdout = .Null
@@ -512,6 +525,7 @@ priv fn send_call(s: Desk, c: Call) -> str needs { std.sys.Fs, std.sys.Process }
 
 /// Sees what the calls under way have come to, and starts the ones that are due.
 priv fn work_hosts(mut s: Desk) needs { std.sys.Fs, std.sys.Process } {
+    work_rex(mut s)
     if std.mem.take(mut s.hosts.edit) is .Some(e) { write_host(mut s,e) }
     for c in s.hosts.calls.filter({ c => c.state == .Sent }) {
         let dir = "${s.hosts.folder}/${c.id}"

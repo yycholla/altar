@@ -1,0 +1,106 @@
+namespace desk
+
+// Rex keeps the current connection and the address book separately.
+@derive(std.Json)
+priv struct RexLocation { priv endpoint: str }
+@derive(std.Json)
+priv struct RexLabel { priv label: str }
+@derive(std.Json)
+priv struct RexEntry { priv host: RexLabel }
+@derive(std.Json)
+priv struct RexBook { priv hosts: Vec<RexEntry> }
+@derive(std.Json)
+priv struct RexSessions { priv sessions: Vec<RexLabel> }
+
+priv struct RexLookup {
+    priv id: u64, priv began: u64, priv command: str, priv server: str,
+    priv sent: bool = false
+}
+
+priv struct RexList {
+    /// Older requests still need their files collected after the list closes.
+    priv first: u64 = 0
+    priv pending: Vec<RexLookup> = []
+    priv items: Vec<Choice> = []
+    priv failed: bool = false
+}
+
+priv fn rex_menu(i: u64) -> bool { i == SERVERS || i == SESSIONS }
+
+priv fn open_rex_list(mut s: Desk, i: u64) {
+    toggle(mut s,i)
+    if s.menu == NONE { return }
+    let server = s.hosts.fields[0].value.trim()
+    let commands: Vec<str> = if i == SERVERS { ["whoami","hosts"] } else { ["ls"] }
+    s.hosts.rex.first = s.hosts.last+1
+    s.hosts.rex.items.clear()
+    s.hosts.rex.failed = false
+    for command in commands {
+        s.hosts.last += 1
+        s.hosts.rex.pending.push(RexLookup { id: s.hosts.last, began: s.now, command: command.clone(), server: server.clone() })
+    }
+}
+
+priv fn rex_args(q: RexLookup) -> Vec<str> {
+    let args: Vec<str> = ["rex","--autostart=false","--timeout=4s"]
+    if q.command == "ls" {
+        if !rex_name_trouble("Rex server",q.server).is_empty() { return [] }
+        args.push("--server=${q.server}")
+    }
+    args.push(q.command.clone())
+    args.push("--json")
+    args
+}
+
+priv fn rex_item(mut list: RexList, value: str, current: bool) {
+    if !rex_name_trouble("Rex name",value).is_empty() { return }
+    if list.items.any({ c => c.value == value }) { return }
+    list.items.push(Choice { value: value.clone(), title: cut(value,32), note: if current { "Current" } else { "" } })
+}
+
+priv fn rex_answer(mut list: RexList, command: str, output: str) {
+    if command == "whoami" {
+        if (try std.json.decode<RexLocation>(output)) is .Ok(h) { rex_item(mut list,h.endpoint,true); return }
+    } else if command == "hosts" {
+        if (try std.json.decode<RexBook>(output)) is .Ok(book) {
+            for e in book.hosts { rex_item(mut list,e.host.label,false) }
+            return
+        }
+    } else if (try std.json.decode<RexSessions>(output)) is .Ok(data) {
+        for session in data.sessions { rex_item(mut list,session.label,false) }
+        return
+    }
+    list.failed = true
+}
+
+priv fn choose_rex(mut s: Desk, i: u64, value: str) {
+    if !s.hosts.form || s.menu != i || !s.hosts.rex.items.any({ c => c.value == value }) { return }
+    if i == SERVERS && s.hosts.fields[0].value != value { s.hosts.fields[1].set("") }
+    s.hosts.fields[i-SERVERS].set(value)
+    s.hosts.note = ""
+    s.menu = NONE
+}
+
+priv fn work_rex(mut s: Desk) needs { std.sys.Fs, std.sys.Process } {
+    for q in s.hosts.rex.pending.clone() {
+        let active = s.hosts.form && rex_menu(s.menu) && q.id >= s.hosts.rex.first
+        if !q.sent && active {
+            let args = rex_args(q)
+            if !args.is_empty() && start_process(s,q.id,args).is_empty() {
+                for p in mut s.hosts.rex.pending { if p.id == q.id { p.sent = true } }
+                continue
+            }
+            s.hosts.rex.failed = true
+        } else if q.sent {
+            let dir = "${s.hosts.folder}/${q.id}"
+            let code = (std.sys.Fs.read_text("$dir/code") ?? "").trim()
+            if code.is_empty() && s.now < q.began+12 { continue }
+            if active {
+                if code == "0" { rex_answer(mut s.hosts.rex,q.command,bounded("$dir/out",1_048_576)) }
+                else { s.hosts.rex.failed = true }
+            }
+            std.sys.Fs.remove_tree(dir) ?? ()
+        }
+        s.hosts.rex.pending.retain { p => p.id != q.id }
+    }
+}
