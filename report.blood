@@ -1,0 +1,147 @@
+namespace foundry
+
+// What the gate did, for a person to read. The verdict never depends on it.
+
+/// One rule of the gate. `state` is `wait`, `run`, `pass`, `fail`, `ask` or `skip`.
+@derive(std.Json)
+pub struct Rule {
+    pub name: str,
+    /// What it is for, and the command that answers it, if there is one.
+    pub about: str, pub run: str = "",
+    pub state: str = "wait",
+    /// The answer in a few words, and what the command printed.
+    pub said: str = "", pub out: str = "",
+}
+
+/// One test of the commit, or one that the commit removed.
+@derive(std.Json)
+pub struct TestRun {
+    pub name: str,
+    /// `pass`, `fail` or `gone`.
+    pub state: str,
+    /// `new` or `edited`, compared with the base.
+    pub change: str = "",
+    pub file: str = "", pub line: u64 = 0,
+    /// How often it ran, for a test that takes many inputs.
+    pub cases: u64 = 0,
+    pub said: str = "", pub out: str = "",
+    /// Its text, and what that was in the base if it is another one now.
+    pub text: str = "", pub before: str = "",
+}
+
+@derive(std.Json)
+pub struct GateReport {
+    pub commit: str = "", pub base: str = "", pub blood: str = "",
+    /// The process that works on it, and when that began and ended, in seconds since 1970.
+    pub pid: u64 = 0, pub began: u64 = 0, pub ended: u64 = 0,
+    /// Why the gate could not run to its end.
+    pub trouble: str = "",
+    pub rules: Vec<Rule> = [], pub tests: Vec<TestRun> = [],
+}
+
+pub const BUILT_ON: str = "Built on the base"
+pub const NO_STORE: str = "No compiled files"
+pub const COMPILES: str = "The code compiles"
+pub const LINT: str = "Lint"
+pub const TESTS_PASS: str = "Every test passes"
+pub const TESTS_STAY: str = "No test was removed"
+pub const ACCESS: str = "No new access"
+pub const GUARDED: str = "Guarded files are unchanged"
+
+/// The rules that every project has, in the order in which they are judged.
+pub fn own_rules() -> Vec<Rule> {
+    [
+        Rule { name: BUILT_ON, about: "The commit has to contain the branch as it was when the job began. Otherwise it was judged without what is there now." },
+        Rule { name: NO_STORE, about: "A `.blood` folder holds earlier results of the compiler, and must not come with a commit." },
+        Rule { name: COMPILES, about: "Types, ownership and what each function may do, for the whole project.", run: "blood check" },
+        Rule { name: LINT, about: "Warnings stop the merge. Advice does not.", run: "blood lint" },
+        Rule { name: TESTS_PASS, about: "All tests of the project run from an empty store, in a sandbox without network. No earlier result counts.", run: "blood test --all-reaching" },
+        Rule { name: TESTS_STAY, about: "Compares the names of the tests with those of the base. A renamed test counts as removed.", run: "blood test --list --all-reaching" },
+        Rule { name: ACCESS, about: "You have to approve when a package's public functions need a service that they did not need before, such as files or the network, or when a program has no `caps` that limit it.", run: "blood map --sig --all" },
+        Rule { name: GUARDED, about: "You have to approve a change to the manifests, the lock file, the lint settings, `.gitattributes`, `foundry.json` and whatever that guards." },
+    ]
+}
+
+/// A check of the project itself.
+pub fn check_rule(c: Check) -> Rule {
+    Rule {
+        name: c.name.clone(), run: c.run.clone()
+        about: "The project's own check, from the base's `foundry.json`. ${if c.block { "A failure stops the merge" } else { "After a failure you decide" }}. It may take ${c.minutes} ${if c.minutes == 1 { "minute" } else { "minutes" }}."
+    }
+}
+
+/// The start of `text`, in whole lines if it is too long.
+pub fn start_of(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let part = text[0..text.floor_char_boundary(most)].clone()
+    "${part[0..part.rfind("\n") ?? part.len()]}\n…"
+}
+
+/// Where a test is written.
+pub struct Source { pub file: str, pub line: u64, pub text: str }
+
+/// The tests in `files`, by their full names. It goes by the layout that Blood code has, where a
+/// test begins and ends at the start of a line. One that it does not find is only shown without its text.
+pub fn tests_in(files: Vec<(str, str)>) -> Map<str, Source> {
+    let out: Map<str, Source> = Map.new()
+    for (path, text) in files {
+        let space = ""
+        let lines = text.lines()
+        let i: u64 = 0
+        while i < lines.len() {
+            let l = lines[i].clone()
+            if space.is_empty() && l.starts_with("namespace ") { space = l[10..l.len()].trim().clone() }
+            let first = i
+            i += 1
+            if !l.starts_with("test \"") { continue }
+            let title = title_of(l[6..l.len()].clone())
+            let body = l.clone()
+            if !(l.contains("{") && l.trim().ends_with("}")) {
+                while i < lines.len() {
+                    body.push("\n${lines[i]}")
+                    i += 1
+                    if lines[i - 1] == "}" { break }
+                }
+            }
+            out.insert("$space.$title", Source { file: path.clone(), line: first + 1, text: body })
+        }
+    }
+    out
+}
+
+/// The text up to the quote that closes it.
+priv fn title_of(rest: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < rest.len() && rest.byte(i) != '"' {
+        if rest.byte(i) == '\\' && i + 1 < rest.len() { i += 1 }
+        out.push(rest.byte(i))
+        i += 1
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// Adds to each test where it is written and whether the commit changed it.
+pub fn trace_tests(mut tests: Vec<TestRun>, now: Vec<(str, str)>, base: Vec<(str, str)>, known: Set<str>) {
+    let (here, there) = (tests_in(now), tests_in(base))
+    // In a project with thousands of tests, those that did not change go without their text.
+    let room: u64 = 2_000_000
+    for t in mut tests {
+        let old = there.get_view(t.name)
+        if (if t.state == "gone" { old } else { here.get_view(t.name) }) is .Some(at) {
+            t.file = at.file.clone()
+            t.line = at.line
+            t.text = start_of(at.text, 4000)
+            if t.state != "gone" && old is .Some(was) && was.text != at.text { t.change = "edited"; t.before = start_of(was.text, 4000) }
+        }
+        if t.state != "gone" && !known.contains(t.name) { t.change = "new" }
+        if t.state == "pass" && t.change.is_empty() && t.text.len() > room { t.text = "" }
+        room -= std.num.min(room, t.text.len())
+    }
+}
+
+pub fn GateReport.save(r: GateReport, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !path.is_empty() { std.sys.Fs.write_atomic(path, std.json.encode(r))? }
+}
+
+pub fn report_path(state: str, id: str) -> str { "$state/jobs/$id/gate.json" }

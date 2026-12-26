@@ -12,6 +12,8 @@ priv struct Want { priv parts: Vec<Mark> = [], priv shown: str = "", priv live: 
     priv menu: str = "", priv repo: str = "",
     /// What it knows about the programs, as a mark.
     priv known: str = "",
+    /// The job whose gate is shown, and the mark of the report that is known already.
+    priv gate: str = "", priv gated: str = "",
 }
 @derive(std.Json)
 priv struct Mark { priv id: str, priv read: u64 = 0 }
@@ -29,6 +31,8 @@ priv struct Look {
     priv menu: str = "", priv repo: str = "", priv offers: Vec<Choice> = [],
     /// The person's settings, and what the programs can do if `known` is new.
     priv prefs: Prefs = Prefs {}, priv known: str = "", priv agents: Vec<AgentInfo> = [],
+    /// The job `gate`, whether its gate runs, and what it reported if `gated` is new.
+    priv gate: str = "", priv gating: bool = false, priv gated: str = "", priv report: str = "",
 }
 @derive(std.Json)
 priv struct Seen { priv job: Job, priv alive: bool }
@@ -66,6 +70,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
         "stop" => .Some(["stop",o.job.clone()])
+        "judge" => .Some(["judge",o.job.clone()])
         "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
         "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
         "run" => {
@@ -81,7 +86,8 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
 
 priv fn want(s: Desk) -> Want {
     let (menu,repo) = asked(s)
-    Want { menu, repo, known: s.known_mark.clone(), parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
+    let gate = if s.tab == 2 && !s.setup && !s.list { s.open.clone() } else { "" }
+    Want { menu, repo, gate, gated: s.gated.clone(), known: s.known_mark.clone(), parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
 }
 
 /// Which list needs the disk, and for which project.
@@ -120,6 +126,15 @@ priv fn take(mut s: Desk, look: Look) {
     heed(mut s,look.prefs)
     let .Some(row) = current(s) else { return }
     if row.stage != stage { s.grown += 1 }
+    if look.gate == s.open {
+        if look.gating { s.asked = false }
+        s.gating = look.gating
+        if look.gated != s.gated {
+            s.gated = look.gated.clone()
+            s.report = std.json.decode<GateReport>(look.report) catch { std.json.Bad { .. } => GateReport {} }
+            s.asked = false
+        }
+    }
     line_up(mut s)
     for news in look.parts {
         for k in 0..s.parts.len() {
@@ -154,6 +169,7 @@ test "an order becomes the arguments of foundry, and nonsense becomes nothing" {
     o.job = "aB3"
     assert order_args(o) == Option.Some(["run"," --help me","--budget","2","--minutes","30","--after","aB3"])
     assert order_args(Order { verb: "set", key: "codex.model", text: "" }) == Option.Some(["set","codex.model","default"])
+    assert order_args(Order { verb: "judge", job: "aB3" }) == Option.Some(["judge","aB3"])
     assert order_args(Order { verb: "forget", text: "/p" }) == Option.Some(["forget","/p"]) && order_args(Order { verb: "add", text: "--x" }) is .None
     let new = order_args(Order { verb: "run", text: "x", repo: "/p", agent: "pi", model: "a/b", effort: "default", speed: "normal" }) ?? []
     assert new.contains("--agent") && new.contains("a/b") && new.contains("--effort") && new.contains("normal")

@@ -5,6 +5,10 @@ priv fn alive(pid: u64) -> bool needs { std.sys.Fs } {
     pid > 0 && (std.sys.Fs.read_text("/proc/$pid/comm") ?? "").trim() == "foundry"
 }
 
+/// The part of a gate's report that says whether it is complete.
+@derive(Copy, std.Json)
+priv struct Working { priv pid: u64 = 0, priv ended: u64 = 0 }
+
 /// Looks at the state folder of `foundry` for what `want` does not have yet.
 priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let out = Look { now: (std.sys.Clock.wall().ns/1_000_000_000).to_u64(), said: std.sys.Fs.read_text("$state/launch.log") ?? "" }
@@ -32,6 +36,14 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
         if !want.repo.is_empty() && !known.contains(want.repo) { known.push(want.repo.clone()) }
         for seen in out.jobs { if !known.contains(seen.job.repo) { known.push(seen.job.repo.clone()) } }
         out.offers = find_projects(known)
+    }
+    if is_job(want.gate) {
+        let report = std.sys.Fs.read_text("$state/jobs/${want.gate}/gate.json") ?? ""
+        out.gate = want.gate.clone()
+        out.gated = mark_of(report)
+        if out.gated != want.gated { out.report = report.clone() }
+        let r = std.json.decode<Working>(report) catch { std.json.Bad { .. } => Working {} }
+        out.gating = r.ended == 0 && alive(r.pid)
     }
     for k in 0..want.parts.len() {
         let p = want.parts[k]
@@ -81,10 +93,11 @@ priv fn carry_out(state: str, program: str, o: Order) -> str needs { std.sys.Fs,
     let c = std.sys.command(program)
     c.args = args.clone()
     c.timeout_ns = 20_000_000_000
-    if o.verb == "agents" {
+    if o.verb == "agents" || o.verb == "judge" {
         // The answer shows up in the state folder.
         c = std.sys.command("/usr/bin/setsid")
-        c.args = ["-f",program.clone(),"agents"]
+        c.args = ["-f",program.clone()]
+        for a in args { c.args.push(a.clone()) }
         c.stdout = .Null
         c.stderr = .Null
     }

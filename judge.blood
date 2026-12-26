@@ -18,14 +18,47 @@ pub struct Evidence {
     /// The base's own `foundry.json`, and the text of the commit's if that differs.
     pub project: Project,
     pub next_project: Option<str>,
+    /// The Blood files of the commit and of the base. They only show what the tests are.
+    pub sources: Vec<(str, str)> = [], pub base_sources: Vec<(str, str)> = [],
 }
 
 /// `Pass` can merge. `Ask` needs a person to approve what `asks` lists.
 @derive(Copy, Eq)
 pub enum Outcome { Pass, Fail, Ask }
 
-/// `passed` names the project's own checks that did.
-pub struct Findings { pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
+/// `passed` names the project's own checks that did. `rules` and `tests` tell the same to a person.
+pub struct Findings {
+    pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [],
+    pub rules: Vec<Rule> = [], pub tests: Vec<TestRun> = [],
+}
+
+/// Closes a rule. What it found since there were `fails` and `asks` of them decides how it ended,
+/// so the list of rules can't disagree with the verdict.
+pub fn Findings.close(mut f: Findings, name: str, fails: u64, asks: u64, good: str, out: str) {
+    let all = own_rules()
+    for r in mut all {
+        if r.name != name { continue }
+        r.state = if f.fails.len() > fails { "fail" } else if f.asks.len() > asks { "ask" } else { "pass" }
+        let found = [x.clone() for x in f.fails[fails..f.fails.len()]]
+        for x in f.asks[asks..f.asks.len()] { found.push(x.clone()) }
+        r.said = if found.is_empty() { good.clone() } else { start_of(std.text.join(found, "\n"), 4000) }
+        r.out = start_of(out, 4000)
+        f.rules.push(r.clone())
+    }
+}
+
+/// Says why the rules that are left were not judged.
+pub fn Findings.skip_rest(mut f: Findings, why: str) {
+    let all = own_rules()
+    for r in mut all {
+        let seen = false
+        for x in f.rules { if x.name == r.name { seen = true } }
+        if seen { continue }
+        r.state = "skip"
+        r.said = why.clone()
+        f.rules.push(r.clone())
+    }
+}
 
 pub fn Findings.outcome(f: Findings) -> Outcome {
     if f.fails.len() > 0 { .Fail } else if f.asks.len() > 0 { .Ask } else { .Pass }
@@ -82,9 +115,34 @@ priv fn failure(choice: std.json.Value) -> str {
     out
 }
 
+/// What a person may want to know about one test of the report.
+priv fn test_run(choice: std.json.Value) -> TestRun {
+    let t = TestRun { name: text(choice, "name"), state: if finished(choice) { "pass" } else { "fail" }, cases: 0 }
+    let .Some(seen) = choice.get_view("observation") else { t.said = "It did not run."; return t }
+    t.cases = count(seen, "ran") ?? 0
+    let said: Vec<str> = []
+    for line in text(seen, "detail").lines() {
+        if line == "backtrace:" { break }
+        said.push(line.clone())
+    }
+    t.said = start_of(std.text.join(said, "\n").trim(), 2000)
+    let out = "${text(seen, "stdout")}${text(seen, "stderr")}"
+    t.out = start_of(out.trim(), 1000)
+    t
+}
+
+/// How many pieces of advice `blood lint` gave.
+priv fn advice(lint: Run) -> u64 {
+    let n: u64 = 0
+    for l in "${lint.out}\n${lint.err}".lines() { if l.contains(": advice lint[") { n += 1 } }
+    n
+}
+
 priv fn judge_tests(e: Evidence, mut f: Findings) {
+    let (fails, asks) = (f.fails.len(), f.asks.len())
     let .Some(now) = test_names(e.tests.out) else {
         f.fails.push("blood test gave no complete report: ${e.tests.said()}")
+        f.close(TESTS_PASS, fails, asks, "", "")
         return
     }
     let v = std.json.Value.parse(e.tests.out) catch { std.json.Bad { .. } => return }
@@ -96,16 +154,25 @@ priv fn judge_tests(e: Evidence, mut f: Findings) {
     }
     if v.get_view("choices") is .Some(choices) {
         for i in 0..choices.len() {
-            if choices.at_view(i) is .Some(c) && !finished(c) { f.fails.push("test failed: ${failure(c)}") }
+            let .Some(c) = choices.at_view(i) else { continue }
+            if !finished(c) { f.fails.push("test failed: ${failure(c)}") }
+            f.tests.push(test_run(c))
         }
     }
+    f.close(TESTS_PASS, fails, asks, "$passed of $picked passed", "")
+    fails = f.fails.len()
     let .Some(before) = test_names(e.base_tests.out) else {
         f.asks.push("the base's tests can't be listed, so a removed test would go unnoticed")
+        // Then none can be called new either.
+        trace_tests(mut f.tests, e.sources, e.base_sources, now)
+        f.close(TESTS_STAY, fails, asks, "", "")
         return
     }
     for name in before.items_view() {
-        if !now.contains(name) { f.fails.push("test is gone: $name") }
+        if !now.contains(name) { f.fails.push("test is gone: $name"); f.tests.push(TestRun { name: name.clone(), state: "gone" }) }
     }
+    trace_tests(mut f.tests, e.sources, e.base_sources, before)
+    f.close(TESTS_STAY, fails, asks, "${before.len()} before, ${now.len()} now", "")
 }
 
 pub fn base_name(path: str) -> str { path[(folder(path).len() + (if path.contains("/") { 1 } else { 0 }))..path.len()].clone() }
@@ -190,8 +257,10 @@ priv fn authority(map: Run, manifests: Vec<(str, str)>) -> Option<Set<str>> {
 priv fn label(dir: str) -> str { if dir.is_empty() { "the root package" } else { dir.clone() } }
 
 priv fn judge_authority(e: Evidence, mut f: Findings) {
+    let (fails, asks) = (f.fails.len(), f.asks.len())
     let .Some(now) = authority(e.map, e.manifests) else {
         f.fails.push("blood map gave no signatures: ${e.map.said()}")
+        f.close(ACCESS, fails, asks, "", "")
         return
     }
     for (dir, text) in e.manifests {
@@ -201,6 +270,7 @@ priv fn judge_authority(e: Evidence, mut f: Findings) {
     }
     let .Some(before) = authority(e.base_map, e.manifests) else {
         f.asks.push("the base's signatures can't be read, so new access would go unnoticed")
+        f.close(ACCESS, fails, asks, "", "")
         return
     }
     for item in now.items_view() {
@@ -208,6 +278,7 @@ priv fn judge_authority(e: Evidence, mut f: Findings) {
         let need = item[at + 1..item.len()].clone()
         if need != "main" && !before.contains(item) { f.asks.push("${label(item[0..at].clone())} now needs $need") }
     }
+    f.close(ACCESS, fails, asks, "nothing new is needed", "")
 }
 
 /// Decides from the evidence alone, so the same evidence always gives the same findings.
@@ -216,16 +287,26 @@ pub fn judge(e: Evidence) -> Findings {
     for p in e.files {
         if p.starts_with(".blood/") || p.contains("/.blood/") { f.fails.push("a Blood store is committed: $p") }
     }
+    f.close(NO_STORE, 0, 0, "${e.files.len()} files looked at", "")
+    let fails = f.fails.len()
     if e.check.ok() {
+        f.close(COMPILES, fails, 0, "no errors", "")
         if !e.lint.ok() { f.fails.push("blood lint: ${e.lint.said()}") }
+        let n = advice(e.lint)
+        f.close(LINT, fails, 0, if n == 0 { "nothing to say" } else { "no warnings, $n pieces of advice" }, "${e.lint.out}${e.lint.err}".trim())
         judge_tests(e, mut f)
         judge_authority(e, mut f)
     } else {
         // Every other command stops at the same error, so repeating it would only add noise.
         f.fails.push("blood check: ${e.check.said()}")
+        f.close(COMPILES, fails, 0, "", "")
     }
+    let asks = f.asks.len()
+    fails = f.fails.len()
     for p in e.changed { if p == GATE_FILE || guarded(p) || e.project.guards(p) { f.asks.push("$p changed") } }
     // The base's file counts for this commit, and the commit's for every later one.
     if e.next_project is .Some(text) && (try read_project(text)) is .Err(bad) { f.fails.push(bad.why.clone()) }
+    f.close(GUARDED, fails, asks, "${e.changed.len()} files changed, none of them guarded", "")
+    f.skip_rest("Not judged, because the code does not compile.")
     f
 }

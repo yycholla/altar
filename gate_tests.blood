@@ -20,13 +20,13 @@ priv fn project(repo: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys
     let _ = foundry.git(repo, ["checkout", "-q", "-b", "work"])?
 }
 
-priv fn gate(repo: str) -> foundry.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
+priv fn gate(repo: str) -> foundry.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
     let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
-    foundry.run_gate(repo, "work", "main", tools)?
+    foundry.run_gate(repo, "work", "main", tools, "")?
 }
 
 /// The verdict on one change to the project.
-priv fn after(path: str, text: str) -> foundry.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
+priv fn after(path: str, text: str) -> foundry.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
     let t = std.r#test.TempDir.with_prefix("foundry-test")?
     defer t.close_quiet()
     let repo = t.path()
@@ -146,5 +146,23 @@ test "a project's checks come from the base, and see only the commit" {
         let v = gate(repo)?
         assert v.asks == ["foundry.json changed"] && v.passed == ["writes"]
         assert v.fails.len() == 2 && v.fails[0] == "limit failed with 4: too many" && v.fails[1].starts_with("walls failed with 1")
+    }
+}
+
+test "the gate leaves a report, and it ends with the verdict" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        defer t.close_quiet()
+        let (repo, notes) = ("${t.path()}/repo", "${t.path()}/gate.json")
+        std.sys.Fs.make_dir_all(repo)?
+        project(repo)?
+        commit(repo, "lib_tests.blood", TESTS.replace("(2) == 4", "(3) == 6"))?
+        let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
+        assert foundry.run_gate(repo, "work", "main", tools, notes)?.outcome == "pass"
+        let r = std.json.decode<foundry.GateReport>(std.sys.Fs.read_text(notes)?)?
+        assert r.ended >= r.began && r.began > 0 && r.trouble.is_empty() && r.rules.len() == foundry.own_rules().len()
+        for x in r.rules { assert x.state == "pass" }
+        assert r.rules[0].name == foundry.BUILT_ON
+        assert ["${x.name} ${x.change} ${x.file}:${x.line}" for x in r.tests] == ["tiny.lib_tests.doubles edited lib_tests.blood:3", "tiny.lib_tests.zero  lib_tests.blood:5"]
     }
 }

@@ -60,6 +60,8 @@ priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs 
     let next_project = if changed.contains(GATE_FILE) { gate_file(repo, s.commit)? } else { Option<str>.None }
     Evidence {
         project, next_project, changed,
+        sources: blood_files(head, files)
+        base_sources: blood_files(base, paths(git(repo, ["ls-tree", "-r", "-z", "--name-only", s.base.clone()])?))
         files, manifests,
         check: r.pop() ?? lost(), lint: r.pop() ?? lost(), tests: r.pop() ?? lost(), map: r.pop() ?? lost(),
         base_tests: r.pop() ?? lost(), base_map: r.pop() ?? lost(),
@@ -93,21 +95,63 @@ priv fn subject(repo: str, commit: str, base: str, tools: Tools, dir: str) -> Su
     Subject { base: commit_id(repo, base)?, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES }
 }
 
-/// Judges `commit` as the next state of `base`.
-pub fn run_gate(repo: str, commit: str, base: str, tools: Tools) -> Verdict needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+/// The Blood files below `dir`, by their names in `files`.
+priv fn blood_files(dir: str, files: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for p in files {
+        // One that can't be read is judged by the compiler; here it is only not shown.
+        if p.ends_with(".blood") { out.push((p.clone(), std.sys.Fs.read_text("$dir/$p") ?? "")) }
+    }
+    out
+}
+
+/// Judges `commit` as the next state of `base`. While it works, the file `notes` says how far it is.
+pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let dir = make_dir()?
     defer drop_dir(dir)
+    let r = GateReport { pid: std.sys.Process.pid().to_u64(), began: now(), rules: own_rules() }
+    for x in mut r.rules { x.state = "run" }
+    r.save(notes)?
     let s = subject(repo, commit, base, tools, dir)?
+    r.commit = s.commit.clone()
+    r.base = s.base.clone()
+    r.blood = s.blood.clone()
     if git(repo, ["merge-base", s.base.clone(), s.commit.clone()])?.trim() != s.base {
+        let f = Findings { fails: ["the commit does not contain the base; rebase it first"], asks: [] }
+        f.close(BUILT_ON, 0, 0, "", "")
+        f.skip_rest("Not judged, because the commit has to be rebased first.")
+        r.rules = f.rules
+        r.ended = now()
+        r.save(notes)?
         return Verdict { subject: s, outcome: "fail", fails: ["the commit does not contain the base; rebase it first"], asks: [] }
     }
+    r.rules[0].state = "pass"
+    r.save(notes)?
     let e = gather(repo, tools, s, dir)?
     let f = judge(e)
+    // `judge` sees one commit and one base, so this rule is closed here.
+    r.rules = [r.rules[0].clone()]
+    for x in f.rules { if x.name != BUILT_ON { r.rules.push(x.clone()) } }
+    r.tests = f.tests.clone()
+    let own = r.rules.len()
+    for c in e.project.checks {
+        let x = check_rule(c)
+        x.state = if f.fails.is_empty() { "run" } else { "skip" }
+        if !f.fails.is_empty() { x.said = "Not run, because an earlier rule failed." }
+        else if !c.skip.is_empty() { x.state = "wait" }
+        r.rules.push(x)
+    }
+    r.save(notes)?
+    let judged = f.rules.len()
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
         let runs = run_all(e.project.checks.filter { c => c.skip.is_empty() }.map { c => check_box(tools, "$dir/head", c) })?
         judge_checks(e.project, runs, mut f)
+        r.rules.truncate(own)
+        for x in f.rules[judged..f.rules.len()] { r.rules.push(x.clone()) }
     }
+    r.ended = now()
+    r.save(notes)?
     Verdict { subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
 }
 

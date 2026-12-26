@@ -322,3 +322,50 @@ ls /home; test -e /run && echo run; head -n 1 | grep -o 'Change a.txt'
         assert r.log.starts_with("1000\nCapEff:\t0000000000000000\nlo\nagent\nChange a.txt\n")
     }
 }
+
+test "judging again replaces the verdict and nothing else" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-again")?
+        defer t.close_quiet()
+        let (repo, state) = ("${t.path()}/repo", "${t.path()}/state")
+        for d in [repo.clone(), "$state/jobs/one"] { std.sys.Fs.make_dir_all(d)? }
+        let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+        std.sys.write_text("$repo/package.blood", MANIFEST)?
+        let _ = foundry.git(repo, ["add", "-A"])?
+        let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
+        let id = foundry.commit_id(repo, "main")?
+        let j = foundry.Job {
+            id: "one", repo: repo.clone(), base: id.clone(), task: "x", status: "running", why: "",
+            branch: "foundry/one", commit: id.clone(), cost_usd: 0.5, turns: 1, into: "main", outcome: "pass",
+        }
+        j.save(state)?
+        assert again(state)?.contains("still at work")
+        j.status = "merged"
+        j.commit = ""
+        j.save(state)?
+        assert again(state)?.contains("has no commit") && !std.sys.Fs.exists(foundry.report_path(state, "one"))?
+        // This project has no code, so the gate fails it.
+        j.commit = id
+        j.save(state)?
+        assert again(state)? == "fail"
+        let after = foundry.load_job(state, "one")?
+        assert after.status == "merged" && after.cost_usd == 0.5
+        assert after.outcome == "fail" && after.fails.len() == 1 && after.fails[0].contains("no .blood source files")
+        assert report(state)?.ended > 0 && report(state)?.trouble.is_empty()
+        // A gate that can't run says why, and leaves the verdict that there was.
+        j.commit = "0123456789012345678901234567890123456789"
+        j.save(state)?
+        assert !again(state)?.is_empty() && !report(state)?.trouble.is_empty() && foundry.load_job(state, "one")?.outcome == "pass"
+    }
+}
+
+priv fn report(state: str) -> foundry.GateReport needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<foundry.GateReport>(std.sys.Fs.read_text(foundry.report_path(state, "one"))?)?
+}
+
+/// The outcome, or why there is none.
+priv fn again(state: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(tools) = foundry.Tools.find() else { return "no tools" }
+    let v = foundry.judge_again(state, "one", tools) catch { foundry.Broken { why } => return why, std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind } }
+    v.outcome
+}
