@@ -149,14 +149,15 @@ priv fn strip(mut s: Slate, a: Spot, b: Spot, width: f32, stuff: Stuff) {
 
 /// The picture. Solids get a dark rim where something further away begins, so that they stand
 /// apart in print too. Clear pixels let the desk show through, but for a few motes of ash.
-/// A scene fades out within `fade` dots of its sides, and sooner at its foot.
-priv fn develop(s: Slate, motes: u64, fade: f32) -> Vec<u8> {
+/// A scene fades out within `fade` dots of its sides, and sooner at its foot. Without `dots` the
+/// tones stay smooth.
+priv fn develop(s: Slate, motes: u64, fade: f32, dots: bool = true) -> Vec<u8> {
     let pixels = Vec.filled<u8>(s.w*s.h*4,0)
     for y in 0..s.h {
         for x in 0..s.w {
             let at = y*s.w+x
             if s.light[at] < 0.0 {
-                if motes > 0 && print_noise(x,y,motes)%997 == 0 { put(mut pixels,at,130,false) }
+                if dots && motes > 0 && print_noise(x,y,motes)%997 == 0 { put(mut pixels,at,130,false) }
                 continue
             }
             let rim = std.num.min(x,s.w-1-x).to_f32()
@@ -167,7 +168,7 @@ priv fn develop(s: Slate, motes: u64, fade: f32) -> Vec<u8> {
                 near = std.num.min(near,s.depth[(y+dy-1)*s.w+x+dx-1])
             }
             let tone = if near < s.depth[at]-7.0 { 0.0 } else { s.light[at] }
-            put(mut pixels,at,halftone(x,y,tone*dusk),s.red[at])
+            put(mut pixels,at,if dots { halftone(x,y,tone*dusk) } else { (9.0+235.0*tone*dusk).to_u8() },s.red[at])
         }
     }
     move pixels

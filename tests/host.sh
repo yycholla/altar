@@ -196,6 +196,35 @@ if native:
         expect_view(app, f"{tab}   {selected}")
     rex("send-key", "-b", app, "q")
     expect_view(app, "Jobs   2/")
+    def drawn(target, name, marks):
+        """The mode is named in the hint, and its glyphs and colors are on the screen."""
+        until = time.monotonic() + 10
+        while True:
+            view = rex("capture", "-b", target, "--format=vt")
+            if name in view and all(mark in view for mark in marks):
+                return view
+            assert time.monotonic() < until, (name, view)
+            time.sleep(.1)
+
+    # Too small for a picture beside the list, but the art has a view of its own.
+    assert "\u2580" not in rex("capture", "-b", app)
+    rex("send-key", "-b", app, "a")
+    expect_view(app, "ALTAR   Art")
+    drawn(app, "mode (blocks)", ["\u2580", "38;2;", "48;2;"])
+    rex("send-key", "-b", app, "m")
+    view = drawn(app, "mode (ascii)", ["@"])
+    assert not any("\u2800" <= c <= "\u28ff" or c == "\u2580" for c in view), view
+    rex("block", "call", "-b", app, "resize", '{"columns":100,"rows":40}')
+    rex("send-key", "-b", app, "m")
+    view = drawn(app, "mode (braille)", ["38;2;246;46;73"])
+    assert any("\u2801" <= c <= "\u28ff" for c in view), view
+    rex("send-key", "-b", app, "q")
+    view = drawn(app, "m braille", [f"> {selected}"])
+    assert any("\u2801" <= c <= "\u28ff" for c in view), view
+    first = json.loads(rex("block", "new", "-s", session, "com.altar.workspace",
+                           '{"art":"ascii"}', "--json"))["block_ids"][0]
+    rex("block", "call", "-b", first, "resize", '{"columns":80,"rows":24}')
+    expect_view(first, "m ascii")
     shell = json.loads(rex("window", "new", "-s", session, "Bridge", "--json",
                            "--shell=none", "--", sys.executable, bridge, session,
                            "com.altar.workspace", addr))["block_ids"][0]

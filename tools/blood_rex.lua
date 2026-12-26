@@ -8,6 +8,29 @@ local styles = {
     hint=rex.tui.style{fg="yellow"},
 }
 
+-- One style for each pair of colors in a frame, and one argument list for each row.
+local function paint(rows)
+    local made = {}
+    for _, row in ipairs(rows) do
+        if row.spans and #row.spans > 0 then
+            local args = {}
+            for _, span in ipairs(row.spans) do
+                local key = (span.fg or "") .. "/" .. (span.bg or "")
+                if not made[key] then
+                    local look = {}
+                    if span.fg and span.fg ~= "" then look.fg = span.fg end
+                    if span.bg and span.bg ~= "" then look.bg = span.bg end
+                    made[key] = rex.tui.style(look)
+                end
+                args[#args+1] = made[key]
+                args[#args+1] = span.text
+            end
+            row.args = args
+        end
+    end
+    return rows
+end
+
 function sdk.register(app)
     local function update(block, key)
         local c = block.cache
@@ -24,7 +47,7 @@ function sdk.register(app)
         local view = rex.json.decode(result.stdout)
         assert(view.version == 1 and type(view.state) == "string" and type(view.rows) == "table")
         if block.state.model ~= view.state then block.state.model = view.state end
-        c.rows = view.rows
+        c.rows = paint(view.rows)
     end
     local function send(block, key)
         local ok = pcall(update, block, key)
@@ -45,6 +68,7 @@ function sdk.register(app)
                 local style = styles[row.style]
                 if style then frame:print(1,y,style,row.text)
                 else frame:print(1,y,row.text) end
+                if row.args then frame:print((row.skip or 0)+1,y,unpack(row.args)) end
             end
         end,
     }

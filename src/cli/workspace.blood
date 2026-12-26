@@ -1,7 +1,50 @@
 namespace altar
 
 @derive(std.Json)
-priv struct Browser { priv id: str = "", priv tab: str = "Jobs", priv offset: u64 = 0 }
+priv struct Browser { priv id: str = "", priv tab: str = "Jobs", priv offset: u64 = 0, priv art: u64 = desk.SHRINE, priv mode: str = "" }
+
+/// `art` is the mode a new block starts with.
+@derive(std.Json)
+priv struct BlockOptions { priv art: str = "" }
+
+/// More cells than this show nothing new, because Braille then has a dot for every pixel of a plate.
+priv const ART_COLS: u64 = 112
+
+/// Where the picture goes beside the jobs: columns on the right, or rows at the bottom.
+@derive(Copy, Eq)
+priv enum Pane { None, Right(u64), Below(u64) }
+
+/// A pane that is too small for both keeps the list. `a` still opens the picture on its own.
+priv fn pane_of(width: u64, height: u64) -> Pane {
+    if width >= 100 && height >= 12 { .Right(std.num.min(width*2/5,ART_COLS)) }
+    else if width >= 24 && height >= 20 { .Below(height*2/5) }
+    else { .None }
+}
+
+/// Draws a picture in the middle of a box of the frame.
+priv fn hang(mut f: altar.rex.Frame, e: altar.rex.Event, n: u64, mode: altar.rex.Mode, row: u64, skip: u64, cols: u64, rows: u64) {
+    let p = desk.proof(n)
+    let cells = altar.rex.draw(altar.rex.Picture { w: p.w, h: p.h, pixels: p.pixels },mode,std.num.min(cols,ART_COLS),rows)
+    altar.rex.place(mut f,e,cells,row+(rows-cells.rows)/2,skip+(cols-cells.cols)/2)
+}
+
+priv fn plate_for(j: Job) -> u64 needs { std.sys.Fs } {
+    desk.plate_index(desk.plate_of(desk.stage_from(j.status,j.outcome,j.live())))
+}
+
+/// The picture alone, as large as it fits, with the others a key away.
+priv fn exhibit(mut m: Browser, e: altar.rex.Event, mode: altar.rex.Mode) -> altar.rex.Frame {
+    let f = altar.rex.Frame { state: "" }
+    let last = desk.GALLERY.len()-1
+    m.art = altar.rex.move_by_key(e.key,m.art,last,1)
+    altar.rex.line(mut f,e,"ALTAR   Art   ${desk.GALLERY[m.art]}   ${m.art+1}/${last+1}   ${mode.name()}","title")
+    let rows = std.num.max(2,e.height)-2
+    hang(mut f,e,m.art,mode,1,0,e.width,rows)
+    while f.rows.len() < 1+rows { altar.rex.line(mut f,e,"") }
+    altar.rex.line(mut f,e,"q jobs   m mode (${mode.name()})   j/k picture","hint")
+    f.state = std.json.encode(m)
+    f
+}
 
 priv fn details(state: str, j: Job, tab: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if tab == "Diff" {
@@ -27,15 +70,25 @@ priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sy
         "enter" | "r" => "Report",
         "g" => "Gate",
         "d" => "Diff",
+        "a" => "Art",
         "escape" | "backspace" | "q" => "Jobs",
         _ => m.tab.clone(),
     }
+    let options = std.json.decode<BlockOptions>(e.options) ?? BlockOptions {}
+    let mode = altar.rex.mode_named(m.mode) ?? altar.rex.mode_named(options.art) ?? altar.rex.Mode.Blocks
+    // The art opens on the picture of the selected job.
+    if tab == "Art" && m.tab != "Art" {
+        m.art = try { plate_for(load_job(state,m.id)?) } catch { Broken { .. } => desk.SHRINE }
+    }
     if tab != m.tab { m.offset = 0; m.tab = tab }
+    if e.key == "m" && (m.tab == "Jobs" || m.tab == "Art") { mode = mode.next(); m.mode = mode.name() }
+    if m.tab == "Art" { return exhibit(mut m,e,mode) }
     // A detail view only needs one record, even on a host with years of jobs.
     if m.tab != "Jobs" && !m.id.is_empty() {
         let j = load_job(state,m.id) catch {
             Broken { .. } => {
                 altar.rex.line(mut f,e,"Job unavailable. Returning to Jobs.","hint")
+                f.state = std.json.encode(Browser { mode: m.mode.clone() })
                 return f
             },
         }
@@ -49,7 +102,7 @@ priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sy
                 else if s.starts_with("-") || s.starts_with("FAIL ") { "bad" } else { "" }
             altar.rex.line(mut f,e,s,style)
         }
-        altar.rex.line(mut f,e,"q jobs   j/k scroll   r report   g gate   d diff","hint")
+        altar.rex.line(mut f,e,"q jobs   j/k scroll   r report   g gate   d diff   a art","hint")
         f.state = std.json.encode(m)
         return f
     }
@@ -65,11 +118,18 @@ priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sy
     if jobs.is_empty() {
         altar.rex.line(mut f,e,"ALTAR   Jobs","title")
         altar.rex.line(mut f,e,"No active jobs on this host.")
+        // The shrine is wide, so it needs few rows.
+        if e.height >= 10 && e.width >= 24 { hang(mut f,e,desk.SHRINE,mode,3,0,e.width,e.height-4) }
+        while f.rows.len()+1 < e.height { altar.rex.line(mut f,e,"") }
+        altar.rex.line(mut f,e,"m mode (${mode.name()})   a art","hint")
+        f.state = std.json.encode(Browser { mode: m.mode.clone() })
         return f
     }
     let index: u64 = 0
     for i in 0..jobs.len() { if jobs[i].id == m.id { index = i; break } }
-    if jobs[index].id != m.id { m = Browser {} }
+    let pane = pane_of(e.width,e.height)
+    let page = match pane { .Below(rows) => page-rows, _ => page }
+    let side = altar.rex.Event { version: 1, width: match pane { .Right(cols) => e.width-cols-2, _ => e.width }, height: e.height }
     index = altar.rex.move_by_key(e.key,index,jobs.len()-1,page)
     let first = index / page * page
     altar.rex.line(mut f,e,"ALTAR   Jobs   ${index+1}/${jobs.len()}","title")
@@ -78,9 +138,23 @@ priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sy
         let p = panel_frame(j,j.working() && !j.live())
         let name = if j.title.is_empty() { j.task } else { j.title }
         let mark = if i == index { "> " } else { "  " }
-        altar.rex.line(mut f,e,"$mark${j.id}   ${p.label}   $name",if i == index { "selected" } else { "" })
+        altar.rex.line(mut f,side,"$mark${j.id}   ${p.label}   $name",if i == index { "selected" } else { "" })
     }
-    altar.rex.line(mut f,e,"j/k move   Enter report   g gate   d diff","hint")
+    match pane {
+        .Right(cols) => {
+            while f.rows.len() < e.height-1 { altar.rex.line(mut f,e,"") }
+            hang(mut f,e,plate_for(jobs[index]),mode,1,e.width-cols,cols,e.height-2)
+        }
+        .Below(rows) => {
+            while f.rows.len() < e.height-1 { altar.rex.line(mut f,e,"") }
+            hang(mut f,e,plate_for(jobs[index]),mode,e.height-1-rows,0,e.width,rows)
+        }
+        .None => {}
+    }
+    let switch = if pane == .None { "" } else { "m ${mode.name()}" }
+    // A narrow pane cuts the end, so the mode comes first there.
+    altar.rex.line(mut f,e,if e.width >= 70 { "j/k move   Enter report   g gate   d diff   a art   $switch" }
+        else { std.text.trim("$switch  a art  Enter report  g gate  d diff") },"hint")
     m.id = jobs[index].id.clone()
     f.state = std.json.encode(m)
     f
@@ -102,4 +176,33 @@ test "the report view shows the whole agent report" {
         assert details("/none",j,"Report").contains(why)
         assert !details("/none",j,"Gate").contains("The last detail")
     }
+}
+
+test "the art fits every size and the mode survives" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("altar-art")?
+        defer { dir.close_quiet() }
+        let state = ""
+        for (key,mode) in [("","blocks"),("m","ascii"),("a","ascii"),("m","braille"),("q","braille")] {
+            for (width,height) in [(1u64,1u64),(23,9),(24,10),(40,20),(80,24),(130,40),(512,256)] {
+                let f = browse(dir.path(),altar.rex.Event { version: 1, width, height, state: state.clone(), key: if width == 1 { key.clone() } else { "" } })?
+                assert f.rows.len() <= height
+                for r in f.rows {
+                    let used = r.skip
+                    for s in r.spans { for _ in s.text.chars() { used += 1 } }
+                    assert r.spans.is_empty() || used <= width
+                }
+                state = f.state.clone()
+                if width >= 80 { assert f.rows[height-1].text.contains(mode) }
+            }
+        }
+        let e = altar.rex.Event { version: 1, width: 80, height: 24, options: "{\"art\":\"braille\"}" }
+        assert browse(dir.path(),e)?.rows[23].text.contains("braille")
+    }
+}
+
+test "a small pane keeps the list and a large one gets the picture" {
+    assert pane_of(99,19) == .None && pane_of(23,50) == .None
+    assert pane_of(80,24) == .Below(9)
+    assert pane_of(100,12) == .Right(40) && pane_of(512,40) == .Right(ART_COLS)
 }

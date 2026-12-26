@@ -1,0 +1,361 @@
+namespace desk
+
+// The pictures of the desk and the terminal workspace: an altar where the work is offered, and
+// the gate that judges it.
+
+/// Where a job stands, as a person would say it.
+@derive(Copy, Eq)
+pub enum Stage { Proposed, Approved, Rejected, Working, Judging, Ready, Ask, Refused, Merged, Failed, Stopped, Unchanged, Lost, Unjudged }
+
+/// `alive` says whether the job's process still runs.
+pub fn stage_from(status: str, outcome: str, alive: bool) -> Stage {
+    match status {
+        "proposed" => .Proposed
+        "approved" => .Approved
+        "rejected" => .Rejected
+        "running" => if alive { .Working } else { .Lost }
+        "merging" | "judging" => if alive { .Judging } else { .Lost }
+        "committed" => match outcome { "pass" => .Ready, "ask" => .Ask, "fail" => .Refused, _ => .Unjudged }
+        "merged" => .Merged
+        "stopped" => .Stopped
+        "unchanged" => .Unchanged
+        _ => .Failed
+    }
+}
+
+priv const ART_W: u64 = 224
+priv const ART_H: u64 = 160
+priv const HALL_W: u64 = 630
+priv const HALL_H: u64 = 220
+priv const SHRINE_H: u64 = 300
+
+@derive(Copy, Eq)
+pub enum Plate { Altar, Sealed, Ajar, Chalice, Broken, Snuffed, Moonrise }
+
+priv const PLATES: [Plate; 7] = [.Altar, .Sealed, .Ajar, .Chalice, .Broken, .Snuffed, .Moonrise]
+
+pub fn plate_of(s: Stage) -> Plate {
+    match s {
+        .Working => .Altar, .Judging => .Sealed, .Proposed | .Approved | .Ask | .Unjudged => .Ajar, .Ready => .Chalice,
+        .Refused | .Failed => .Broken, .Rejected | .Stopped | .Lost | .Unchanged => .Snuffed, .Merged => .Moonrise,
+    }
+}
+
+pub fn plate_index(p: Plate) -> u64 {
+    match p { .Altar => 0, .Sealed => 1, .Ajar => 2, .Chalice => 3, .Broken => 4, .Snuffed => 5, .Moonrise => 6 }
+}
+
+priv fn stone() -> Stuff { Stuff { tone: 0.85 } }
+priv fn gore(glow: f32) -> Stuff { Stuff { tone: 0.5, glow, red: true } }
+
+/// A candle whose foot is at `at`, burning unless it was snuffed.
+priv fn candle(mut s: Slate, at: Spot, high: f32, lit: bool) {
+    let r = 2.3
+    lathe(mut s,at,[(0.0,r*1.5),(1.5,r),(high,r*0.9)],6,Shape { rough: 0.25, seed: high.to_u64()+3 },Stuff { tone: 0.8, glow: if lit { 0.22 } else { 0.03 } })
+    let top = spot(at.x,at.y+high,at.z)
+    if lit { lathe(mut s,top,[(0.8,0.1),(3.6,1.9),(10.5,0.05)],5,Shape { lean: 0.05 },Stuff { glow: 1.0 }) }
+    else { lathe(mut s,top,[(0.0,0.4),(3.0,0.3)],4,Shape { lean: 0.3 },Stuff { glow: 0.3 }) }
+}
+
+/// A dagger that stands on its point at `at`, `z` times as large as one of 48 points.
+priv fn dagger(mut s: Slate, at: Spot, z: f32) {
+    lathe(mut s,at,[(0.0,0.3*z),(8.0*z,3.2*z),(30.0*z,3.8*z)],4,Shape { deep: 0.45 },Stuff { tone: 1.0, glow: 0.16 })
+    brick(mut s,spot(at.x,at.y+30.0*z,at.z),17.0*z,3.0*z,5.0*z,0.9,Shape {},Stuff { tone: 1.0, glow: 0.1 })
+    lathe(mut s,spot(at.x,at.y+33.0*z,at.z),[(0.0,1.7*z),(6.0*z,2.1*z),(11.0*z,1.5*z)],5,Shape {},gore(0.3))
+    lathe(mut s,spot(at.x,at.y+43.0*z,at.z),[(0.0,0.4*z),(2.8*z,2.9*z),(5.6*z,0.3*z)],5,Shape {},Stuff { tone: 1.0, glow: 0.15 })
+}
+
+/// Someone in a robe and a hood, turned to the right by `face`, or to the left if it is negative.
+priv fn cultist(mut s: Slate, at: Spot, z: f32, face: f32, seed: u64) {
+    let cloth = Stuff { tone: 0.62 }
+    lathe(mut s,at,[(0.0,12.0*z),(12.0*z,9.4*z),(30.0*z,7.8*z),(39.0*z,8.2*z),(44.0*z,3.6*z)],7,Shape { rough: 1.1*z, seed, lean: face*0.03 },cloth)
+    // The sleeves meet in front.
+    lathe(mut s,spot(at.x+face*6.0*z,at.y+25.0*z,at.z-3.0*z),[(0.0,3.4*z),(4.0*z,4.4*z),(9.0*z,3.0*z)],5,Shape { rough: 0.5*z, seed: seed+3, wide: 1.5 },cloth)
+    if std.f32.abs(face) > 0.5 {
+        // The dark in the hood, and what looks out of it.
+        let (fx,fy,fz) = (at.x+face*5.4*z,at.y+49.0*z,at.z-7.2*z)
+        fan(mut s,[spot(fx-face*3.4*z,fy-4.5*z,fz-0.6*z),spot(fx-face*4.4*z,fy+2.0*z,fz-0.6*z),spot(fx-face*2.0*z,fy+6.5*z,fz),spot(fx+face*1.4*z,fy+3.0*z,fz+2.0*z),spot(fx+face*1.0*z,fy-4.0*z,fz+2.0*z)],Stuff { tone: 0.0 })
+        fan(mut s,[spot(fx-face*2.6*z,fy+0.2*z,fz-1.4*z),spot(fx-face*2.4*z,fy+1.9*z,fz-1.4*z),spot(fx,fy+0.9*z,fz-1.4*z),spot(fx-face*0.4*z,fy-0.6*z,fz-1.4*z)],Stuff { tone: 0.0, glow: 1.0, red: true })
+    }
+    lathe(mut s,spot(at.x+face*1.5*z,at.y+41.0*z,at.z),[(0.0,5.4*z),(6.0*z,7.0*z),(12.0*z,5.6*z),(18.0*z,0.6*z)],6,Shape { rough: 0.6*z, seed: seed+5, lean: 0.0-face*0.12 },cloth)
+}
+
+/// A standing stone with a broken top.
+priv fn monolith(mut s: Slate, at: Spot, wide: f32, high: f32, lean: f32, seed: u64) {
+    lathe(mut s,at,[(0.0,wide*0.62),(high*0.34,wide*0.56),(high*0.7,wide*0.5),(high,wide*0.36)],5,Shape { turn: seed.to_f32(), deep: 0.7, lean, rough: wide*0.11, seed },Stuff { tone: 0.8 })
+}
+
+/// The altar, whose steps stand on the ground at `at`: a slab on a tapered foot, with blood on it.
+priv fn altar(mut s: Slate, at: Spot, steps: bool) {
+    if steps {
+        lathe(mut s,at,[(0.0,92.0),(7.0,90.0)],8,Shape { turn: 0.3927, deep: 0.62, rough: 0.7, seed: 5 },stone())
+        lathe(mut s,spot(at.x,at.y+7.0,at.z),[(0.0,73.0),(7.0,71.0)],8,Shape { turn: 0.3927, deep: 0.62, rough: 0.7, seed: 6 },stone())
+    }
+    let y = at.y+(if steps { 14.0f32 } else { 0.0 })
+    brick(mut s,spot(at.x,y,at.z),84.0,7.0,42.0,0.94,Shape { rough: 0.5, seed: 9 },stone())
+    brick(mut s,spot(at.x,y+7.0,at.z),58.0,32.0,28.0,1.22,Shape { rough: 0.6, seed: 12 },Stuff { tone: 0.75 })
+    let top = y+39.0
+    lathe(mut s,spot(at.x,top,at.z),[(0.0,51.0),(4.0,58.0),(12.0,58.0),(14.0,55.0)],8,Shape { turn: 0.3927, deep: 0.46, rough: 0.4, seed: 21 },Stuff { tone: 0.95 })
+    // The pool, and what runs over the edge.
+    lathe(mut s,spot(at.x,top+14.2,at.z),[(0.0,36.0),(0.5,34.0)],9,Shape { deep: 0.42, rough: 1.6, seed: 4 },gore(0.62))
+    let front = at.z-25.6
+    for (x,wide,low) in [(-17.0f32,5.0f32,19.0f32),(-8.0,3.4,9.0),(3.0,6.4,34.0),(14.0,3.6,15.0),(21.0,2.8,7.0)] {
+        strip(mut s,spot(at.x+x*0.9,top+14.8,at.z-10.0),spot(at.x+x,top+14.8,front-0.8),wide*1.2,gore(0.66))
+        drip(mut s,at.x+x,top+14.6,front-1.2,wide,low)
+    }
+}
+
+/// Blood that hangs down a front from `y`, and ends in a drop.
+priv fn drip(mut s: Slate, x: f32, y: f32, z: f32, wide: f32, low: f32) {
+    let h = wide*0.5
+    let (a,b,c,d) = (spot(x-h,y,z),spot(x+h,y,z),spot(x+h*0.55,y-low,z),spot(x-h*0.55,y-low,z))
+    facet(mut s,a,b,c,gore(0.72))
+    facet(mut s,a,c,d,gore(0.72))
+    lathe(mut s,spot(x,y-low-h*1.6,z),[(0.0,h*0.4),(h*0.8,h*0.95),(h*2.4,h*0.4)],5,Shape { deep: 0.4 },gore(0.85))
+}
+
+/// Ground of uneven slabs, bright where a light is near. Its rim is ragged.
+priv fn ground(mut s: Slate, wide: f32, near: f32, far: f32, seed: u64) {
+    let (cols,rows) = ((wide/22.0).to_u64(),((far-near)/22.0).to_u64())
+    for j in 0..rows {
+        for i in 0..cols {
+            let (u,v) = ((i.to_f32()+0.5)/cols.to_f32()*2.0-1.0,(j.to_f32()+0.5)/rows.to_f32()*2.0-1.0)
+            if u*u+v*v > 0.97+0.1*chance(i,j,seed) { continue }
+            let (a,b,c,d) = (sod(i,j,wide,near,seed),sod(i+1,j,wide,near,seed),sod(i+1,j+1,wide,near,seed),sod(i,j+1,wide,near,seed))
+            let earth = Stuff { tone: (0.42+0.14*chance(j,i,seed+2))*smooth_unit(1.5*(1.0-u*u-v*v)+0.05) }
+            if (i+j)%2 == 0 { facet(mut s,a,b,c,earth); facet(mut s,a,c,d,earth) } else { facet(mut s,a,b,d,earth); facet(mut s,b,c,d,earth) }
+        }
+    }
+}
+
+priv fn sod(i: u64, j: u64, wide: f32, near: f32, seed: u64) -> Spot {
+    spot(i.to_f32()*22.0-wide*0.5+5.0*chance(i,j,seed),-1.6+1.4*chance(i,j,seed+4),near+j.to_f32()*22.0+5.0*chance(j,i,seed))
+}
+
+/// The circle that is drawn on the ground: two rings, and a star with seven points in them.
+priv fn sigil(mut s: Slate, z: f32, r: f32) {
+    let n: u64 = 42
+    let line = gore(0.5)
+    for i in 0..n {
+        let (p,q) = (i.to_f32()/n.to_f32(),(i+1).to_f32()/n.to_f32())
+        strip(mut s,around(p,r,z),around(q,r,z),3.4,line)
+        strip(mut s,around(p,r*0.88,z),around(q,r*0.88,z),1.8,line)
+    }
+    for i in 0..7 { strip(mut s,around(i.to_f32()/7.0,r*0.88,z),around((i+3).to_f32()/7.0,r*0.88,z),2.4,line) }
+}
+
+priv fn around(part: f32, r: f32, z: f32) -> Spot { let a = part*6.2831853+1.1220; spot(r*std.f32.cos(a),0.6,z-r*std.f32.sin(a)) }
+
+/// The blood moon, behind everything. Its facets catch a light from the upper left.
+priv fn moon(mut s: Slate, x: f32, y: f32, r: f32) {
+    let (n,rings) = (14u64,7u64)
+    for j in 0..rings {
+        for i in 0..n {
+            let (a,b,c,d) = (rim(x,y,r,i,j),rim(x,y,r,i+1,j),rim(x,y,r,i+1,j+1),rim(x,y,r,i,j+1))
+            let (u,v) = (((a.x+c.x)*0.5-x)/r,((a.y+c.y)*0.5-y)/r)
+            let crater: f32 = if chance(i,j,17) > 0.62 { -0.2 } else { 0.0 }
+            let tone = 0.46-0.3*u-0.26*v+crater
+            fill(mut s,a,b,c,std.num.clamp(tone+0.09*chance(i,j,5),0.07,0.95),true)
+            fill(mut s,a,c,d,std.num.clamp(tone+0.09*chance(i,j,8),0.07,0.95),true)
+        }
+    }
+}
+
+priv fn rim(x: f32, y: f32, r: f32, i: u64, j: u64) -> Spot {
+    let k = i%14
+    let q = r*std.f32.sin(j.to_f32()/7.0*1.5708)
+    let off: f32 = if j < 7 { 0.3*chance(k,j,3) } else { 0.0 }
+    let a = (k.to_f32()+off+0.5*(j%2).to_f32())*6.2831853/14.0
+    spot(x+q*std.f32.cos(a),y+q*std.f32.sin(a),90000.0)
+}
+
+/// Where candles stand around the altar, and how high they are.
+priv const CANDLES: [(f32,f32,f32,f32); 10] = [(-45.0,67.0,3.0,17.0),(-38.0,67.0,-8.0,10.0),(44.0,67.0,4.0,13.0),(38.0,67.0,-8.0,20.0),(-79.0,7.0,-14.0,15.0),(-66.0,7.0,-32.0,22.0),(-86.0,0.0,-46.0,11.0),(77.0,7.0,-16.0,20.0),(65.0,7.0,-34.0,12.0),(87.0,0.0,-46.0,17.0)]
+
+/// A dim light from the left, candles on both sides, and the red moon from behind.
+priv fn altar_lamps() -> Vec<Lamp> {
+    [
+        Lamp { at: spot(-420.0,300.0,-90.0), power: 0.4, reach: 4000.0 },
+        Lamp { at: spot(-66.0,100.0,-34.0), power: 0.9, reach: 50.0 },
+        Lamp { at: spot(70.0,96.0,-44.0), power: 0.4, reach: 50.0 },
+        Lamp { at: spot(-84.0,26.0,-62.0), power: 1.0, reach: 34.0 },
+        Lamp { at: spot(84.0,24.0,-62.0), power: 0.8, reach: 32.0 },
+        Lamp { at: spot(60.0,170.0,190.0), power: 1.3, reach: 120.0, red: true },
+    ]
+}
+
+/// How the altar is seen in a picture `high` points high.
+priv fn shrine_eye(high: f32) -> Eye { Eye { x: 315.0, y: high*0.765, zoom: high/300.0*1.42 } }
+
+/// The altar under the blood moon, with everyone who came to see the work offered.
+priv fn shrine_pixels(h: u64, dots: bool = true) -> Vec<u8> {
+    let high = h.to_f32()
+    let s = slate(HALL_W,h,shrine_eye(high),altar_lamps())
+    moon(mut s,315.0,high*0.36,high*0.335)
+    ground(mut s,640.0,-150.0,190.0,3)
+    sigil(mut s,-4.0,116.0)
+    for (x,d,wide,tall,lean,seed) in [(-208.0f32,130.0f32,30.0f32,112.0f32,0.04f32,2u64),(-128.0,165.0,26.0,92.0,-0.03,3),(134.0,165.0,28.0,98.0,0.05,4),(212.0,130.0,31.0,118.0,-0.05,6)] {
+        monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed)
+    }
+    altar(mut s,spot(0.0,0.0,0.0),true)
+    dagger(mut s,spot(1.0,66.0,-1.0),1.25)
+    for (x,y,d,tall) in CANDLES { candle(mut s,spot(x,y,d),tall,true) }
+    for (x,d,size,face,seed) in [(-128.0f32,20.0f32,1.25f32,1.0f32,2u64),(-168.0,-26.0,1.35,1.0,5),(132.0,22.0,1.2,-1.0,3),(171.0,-24.0,1.4,-1.0,8)] { cultist(mut s,spot(x,0.0,d),size,face,seed) }
+    develop(s,97,44.0,dots)
+}
+
+/// The gate: two pillars, a lintel with an eye, and two doors that are `open` from 0 to 1. Blood
+/// light shines out of it.
+priv fn gate_stones(mut s: Slate, at: Spot, open: f32) {
+    let (x,y,z) = (at.x,at.y,at.z)
+    brick(mut s,at,150.0,6.0,56.0,0.97,Shape { rough: 0.6, seed: 31 },stone())
+    brick(mut s,spot(x,y+6.0,z),124.0,5.0,42.0,0.97,Shape { rough: 0.6, seed: 32 },stone())
+    let foot = y+11.0
+    if open > 0.0 {
+        // What is behind the doors.
+        for i in 0..6 {
+            let (a,b) = (-30.0+10.0*i.to_f32(),-20.0+10.0*i.to_f32())
+            let glow = 0.95-0.16*std.f32.abs(a+5.0)/10.0
+            fan(mut s,[spot(x+a,foot,z+9.0),spot(x+b,foot,z+9.0),spot(x+b,foot+80.0,z+9.0),spot(x+a,foot+80.0,z+9.0)],Stuff { tone: 0.0, glow, red: true })
+        }
+    } else { fan(mut s,[spot(x-30.0,foot,z+9.0),spot(x+30.0,foot,z+9.0),spot(x+30.0,foot+80.0,z+9.0),spot(x-30.0,foot+80.0,z+9.0)],Stuff { tone: 0.0, glow: 0.02 }) }
+    for side in [-1.0f32,1.0] {
+        let seed: u64 = if side < 0.0 { 41 } else { 47 }
+        lathe(mut s,spot(x+side*42.0,foot,z),[(0.0,17.0),(6.0,14.5),(28.0,13.5),(56.0,14.0),(80.0,15.5)],6,Shape { rough: 1.0, seed },stone())
+        // The doors open toward the viewer.
+        let a = open*1.25
+        let half = 14.7
+        let door = spot(x+side*(30.0-half*std.f32.cos(a)),foot,z-4.0-half*std.f32.sin(a))
+        let spin = side*a
+        brick(mut s,door,half*2.0,78.0,3.0,1.0,Shape { spin },Stuff { tone: 0.6, glow: 0.03 })
+        for band in [12.0f32,38.0,62.0] { brick(mut s,spot(door.x,foot+band,door.z-0.6),half*2.0,5.0,4.6,1.0,Shape { spin },Stuff { tone: 1.0, glow: 0.12 }) }
+    }
+    if open == 0.0 {
+        // A seal of blood on the seam.
+        lathe(mut s,spot(x,foot+44.0,z-8.0),[(0.0,2.0),(4.0,7.0),(10.0,7.0),(14.0,2.0)],6,Shape { deep: 0.3 },gore(0.5))
+        drip(mut s,x-2.0,foot+46.0,z-10.0,3.4,13.0)
+        drip(mut s,x+3.0,foot+46.0,z-10.0,2.4,7.0)
+    }
+    brick(mut s,spot(x,foot+80.0,z),124.0,25.0,36.0,1.08,Shape { rough: 1.0, seed: 52 },Stuff { tone: 0.95 })
+    lathe(mut s,spot(x,foot+105.0,z),[(0.0,48.0),(16.0,3.0)],4,Shape { deep: 0.4, rough: 0.8, seed: 53 },stone())
+    let (ey,ez) = (foot+92.5,z-21.5)
+    fan(mut s,[spot(x-19.0,ey,ez),spot(x-8.0,ey+8.0,ez),spot(x+8.0,ey+8.0,ez),spot(x+19.0,ey,ez),spot(x+8.0,ey-8.0,ez),spot(x-8.0,ey-8.0,ez)],Stuff { tone: 0.0, glow: 0.02 })
+    fan(mut s,[spot(x-15.0,ey,ez-0.4),spot(x-7.0,ey+5.6,ez-0.4),spot(x+7.0,ey+5.6,ez-0.4),spot(x+15.0,ey,ez-0.4),spot(x+7.0,ey-5.6,ez-0.4),spot(x-7.0,ey-5.6,ez-0.4)],Stuff { tone: 0.0, glow: 0.95 })
+    fan(mut s,[spot(x,ey+6.0,ez-0.8),spot(x+5.6,ey,ez-0.8),spot(x,ey-6.0,ez-0.8),spot(x-5.6,ey,ez-0.8)],Stuff { tone: 0.0, glow: 0.95, red: true })
+}
+
+priv fn gate_eye() -> Eye { Eye { x: 315.0, y: 172.0, zoom: 1.18, pitch: 0.24 } }
+
+priv fn gate_lamps(open: f32) -> Vec<Lamp> {
+    let lamps: Vec<Lamp> = [
+        Lamp { at: spot(-420.0,320.0,-150.0), power: 0.42, reach: 4000.0 },
+        Lamp { at: spot(-78.0,44.0,-62.0), power: 1.1, reach: 48.0 },
+        Lamp { at: spot(78.0,40.0,-62.0), power: 0.7, reach: 44.0 },
+    ]
+    if open > 0.0 { lamps.push(Lamp { at: spot(0.0,42.0,-34.0), power: 1.5*open, reach: 40.0, red: true }) }
+    move lamps
+}
+
+/// The gate in its own scene. The offering waits on a stone before it, or has gone through.
+priv fn gate_pixels(open: f32, dots: bool = true) -> Vec<u8> {
+    let s = slate(HALL_W,HALL_H,gate_eye(),gate_lamps(open))
+    ground(mut s,640.0,-130.0,170.0,8)
+    for (x,d,wide,tall,lean,seed) in [(-232.0f32,40.0f32,34.0f32,96.0f32,0.06f32,2u64),(-170.0,90.0,28.0,116.0,-0.04,7),(176.0,86.0,30.0,106.0,0.05,4),(236.0,34.0,34.0,84.0,-0.08,6)] {
+        monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed)
+    }
+    gate_stones(mut s,spot(0.0,0.0,10.0),open)
+    for (x,d,tall) in [(-78.0f32,-40.0f32,20.0f32),(-88.0,-28.0,12.0),(-69.0,-50.0,10.0),(78.0,-40.0,16.0),(89.0,-30.0,22.0),(68.0,-52.0,9.0)] { candle(mut s,spot(x,0.0,d),tall,true) }
+    cultist(mut s,spot(-128.0,0.0,-14.0),1.3,1.0,2)
+    cultist(mut s,spot(130.0,0.0,-14.0),1.3,-1.0,3)
+    if open < 1.0 {
+        brick(mut s,spot(0.0,0.0,-70.0),30.0,17.0,22.0,0.86,Shape { rough: 0.6, seed: 61 },stone())
+        chalice(mut s,spot(0.0,17.0,-70.0),0.5)
+    }
+    develop(s,89,60.0,dots)
+}
+
+/// A goblet that is full to its rim.
+priv fn chalice(mut s: Slate, at: Spot, z: f32) {
+    let metal = Stuff { tone: 1.0, glow: 0.08 }
+    lathe(mut s,at,[(0.0,17.0*z),(3.0*z,15.0*z),(7.0*z,4.5*z),(17.0*z,3.4*z),(20.0*z,6.4*z),(24.0*z,3.6*z),(29.0*z,7.0*z),(40.0*z,19.0*z),(58.0*z,22.0*z)],8,Shape { turn: 0.2 },metal)
+    lathe(mut s,spot(at.x,at.y+58.2*z,at.z),[(0.0,19.5*z),(0.4*z,19.0*z)],8,Shape { turn: 0.2 },gore(0.62))
+    for (x,wide,low) in [(-9.0f32,3.6f32,14.0f32),(3.0,5.0,25.0),(11.0,2.8,8.0)] { drip(mut s,at.x+x*z,at.y+58.6*z,at.z-22.5*z,wide*z,low*z) }
+}
+
+/// Smoke that rises from `at` in a thin band.
+priv fn smoke(mut s: Slate, at: Spot, high: f32, seed: f32) {
+    for i in 0..16 {
+        let (p,q) = (i.to_f32()/16.0,(i+1).to_f32()/16.0)
+        let (a,b) = (at.x+curl(p,seed),at.x+curl(q,seed))
+        let wide = 1.1+1.6*p
+        fan(mut s,[spot(a-wide,at.y+p*high,at.z),spot(a+wide,at.y+p*high,at.z),spot(b+wide,at.y+q*high,at.z),spot(b-wide,at.y+q*high,at.z)],Stuff { tone: 0.0, glow: 0.5*(1.0-p)+0.04 })
+    }
+}
+
+priv fn curl(t: f32, seed: f32) -> f32 { (1.0+6.0*t)*std.f32.sin(t*8.0+seed) }
+
+priv fn plate_pixels(kind: Plate, dots: bool = true) -> Vec<u8> {
+    let s = slate(ART_W,ART_H,plate_eye(kind),match kind { .Sealed => gate_lamps(0.0), .Ajar => gate_lamps(0.5), _ => altar_lamps() })
+    match kind {
+        .Altar => {
+            moon(mut s,118.0,58.0,50.0)
+            altar(mut s,spot(0.0,0.0,0.0),true)
+            dagger(mut s,spot(1.0,66.0,-1.0),1.2)
+            for i in 0..8 { let (x,y,d,tall) = CANDLES[[0u64,1,2,3,4,5,7,8][i]]; candle(mut s,spot(x,y,d),tall,true) }
+        }
+        .Sealed | .Ajar => gate_stones(mut s,spot(0.0,0.0,0.0),if kind == .Ajar { 0.5 } else { 0.0 })
+        .Chalice => {
+            lathe(mut s,spot(0.0,0.0,0.0),[(0.0,62.0),(5.0,66.0),(17.0,66.0),(20.0,61.0)],8,Shape { turn: 0.3927, deep: 0.5, rough: 0.8, seed: 21 },stone())
+            chalice(mut s,spot(0.0,20.0,0.0),1.25)
+            for (x,d,tall) in [(-46.0f32,2.0f32,26.0f32),(-36.0,-12.0,14.0),(45.0,0.0,18.0),(36.0,-14.0,30.0)] { candle(mut s,spot(x,20.0,d),tall,true) }
+        }
+        .Broken => {
+            lathe(mut s,spot(0.0,0.0,0.0),[(0.0,88.0),(7.0,85.0)],8,Shape { turn: 0.3927, deep: 0.6, rough: 1.4, seed: 5 },stone())
+            for side in [-1.0f32,1.0] {
+                let seed: u64 = if side < 0.0 { 71 } else { 78 }
+                brick(mut s,spot(side*24.0,7.0,0.0),30.0,if side < 0.0 { 34.0 } else { 26.0 },28.0,1.1,Shape { tilt: 0.0-side*0.13, rough: 2.4, seed },Stuff { tone: 0.75 })
+                lathe(mut s,spot(side*31.0,if side < 0.0 { 40.0 } else { 33.0 },0.0),[(0.0,31.0),(4.0,35.0),(12.0,35.0),(14.0,32.0)],6,Shape { deep: 0.72, tilt: side*(if side < 0.0 { 0.34f32 } else { 0.42 }), rough: 2.0, seed: seed+2 },Stuff { tone: 0.95 })
+            }
+            // The blood found the crack.
+            fan(mut s,[spot(-13.0,7.6,-22.0),spot(-4.0,7.6,-34.0),spot(12.0,7.6,-32.0),spot(20.0,7.6,-22.0),spot(10.0,7.6,-10.0),spot(-6.0,7.6,-10.0)],gore(0.7))
+            for (x,y,d,size) in [(-58.0f32,7.0f32,-22.0f32,7.0f32),(-44.0,7.0,-34.0,4.5),(50.0,7.0,-30.0,8.0),(66.0,7.0,-14.0,5.0),(34.0,7.0,-38.0,3.5)] { lathe(mut s,spot(x,y,d),[(0.0,size),(size*0.9,size*0.7)],5,Shape { rough: size*0.25, seed: size.to_u64()+80 },stone()) }
+            dagger(mut s,spot(0.0,8.0,-20.0),1.15)
+        }
+        .Snuffed => {
+            lathe(mut s,spot(0.0,0.0,0.0),[(0.0,70.0),(5.0,74.0),(14.0,74.0),(17.0,70.0)],8,Shape { turn: 0.3927, deep: 0.46, rough: 0.8, seed: 21 },stone())
+            for (x,d,tall,fat) in [(-40.0f32,2.0f32,30.0f32,2.3f32),(-20.0,-8.0,18.0,2.8),(0.0,4.0,46.0,2.6),(22.0,-9.0,25.0,2.4),(42.0,1.0,13.0,3.0)] {
+                lathe(mut s,spot(x,17.0,d),[(0.0,fat*3.4),(2.0,fat*2.4),(tall*0.7,fat*2.2),(tall,fat*1.9)],7,Shape { rough: 0.7, seed: tall.to_u64() },Stuff { tone: 0.95, glow: 0.04 })
+                lathe(mut s,spot(x,17.0+tall,d),[(0.0,0.7),(5.0,0.6)],4,Shape { lean: 0.2 },if x == 0.0 { gore(0.95) } else { Stuff { glow: 0.5 } })
+                smoke(mut s,spot(x+1.0,23.0+tall,d),if x == 0.0 { 52.0 } else { 34.0 },tall)
+            }
+        }
+        .Moonrise => {
+            moon(mut s,112.0,66.0,54.0)
+            lathe(mut s,spot(0.0,-4.0,14.0),[(0.0,102.0),(4.0,99.0)],9,Shape { deep: 0.48, rough: 1.4, seed: 5 },Stuff { tone: 0.6 })
+            for (x,d,wide,tall,lean,seed) in [(-88.0f32,10.0f32,24.0f32,58.0f32,0.05f32,2u64),(-50.0,44.0,20.0,70.0,-0.03,3),(52.0,44.0,21.0,66.0,0.05,4),(90.0,8.0,25.0,50.0,-0.07,6)] { monolith(mut s,spot(x,0.0,d),wide,tall,lean,seed) }
+            for (x,d,face,seed) in [(-26.0f32,-4.0f32,1.0f32,2u64),(0.0,-14.0,0.2,5),(27.0,-4.0,-1.0,3)] { cultist(mut s,spot(x,0.0,d),1.1,face,seed) }
+        }
+    }
+    develop(s,0,0.0,dots)
+}
+
+priv fn plate_eye(kind: Plate) -> Eye {
+    match kind {
+        .Altar => Eye { x: 118.0, y: 128.0, zoom: 0.94 }, .Sealed | .Ajar => Eye { x: 118.0, y: 146.0, zoom: 1.02, pitch: 0.2 },
+        .Chalice => Eye { x: 120.0, y: 130.0, zoom: 1.12 }, .Broken => Eye { x: 120.0, y: 118.0, zoom: 1.1 },
+        .Snuffed => Eye { x: 118.0, y: 132.0, zoom: 1.15 }, .Moonrise => Eye { x: 112.0, y: 138.0, zoom: 1.02 },
+    }
+}
+
+/// A picture without the dot screen, which would beat against the coarser grid of a terminal.
+pub struct Proof { pub w: u64, pub h: u64, pub pixels: Vec<u8> }
+
+/// The plates in the order of `plate_index`, and then the two wide scenes.
+pub const GALLERY: [str; 9] = ["Altar", "Sealed gate", "Open gate", "Chalice", "Broken altar", "Snuffed candles", "Moonrise", "Shrine", "Gate hall"]
+pub const SHRINE: u64 = 7
+
+pub fn proof(n: u64) -> Proof {
+    if n < PLATES.len() { return Proof { w: ART_W, h: ART_H, pixels: plate_pixels(PLATES[n],false) } }
+    if n == SHRINE { Proof { w: HALL_W, h: SHRINE_H, pixels: shrine_pixels(SHRINE_H,false) } }
+    else { Proof { w: HALL_W, h: HALL_H, pixels: gate_pixels(0.4,false) } }
+}
