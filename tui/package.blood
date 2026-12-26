@@ -1,0 +1,10 @@
+Package {
+    name: "workspace"
+    version: "0.1.0"
+    entry: "workspace.main"
+    toolchain: "0.0.22"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }]
+    grants: [Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }]
+}

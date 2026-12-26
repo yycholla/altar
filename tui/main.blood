@@ -1,0 +1,247 @@
+namespace workspace
+
+@derive(std.Json)
+priv struct Event { priv version: u64 = 1, priv options: str = "{\"art\":\"braille\"}", priv width: u64, priv height: u64, priv key: str, priv state: str }
+@derive(std.Json)
+priv struct Span { priv text: str, priv fg: str = "", priv bg: str = "" }
+@derive(std.Json)
+priv struct Row {
+    priv text: str, priv style: str = "", priv skip: u64 = 0, priv spans: Vec<Span> = []
+}
+@derive(std.Json)
+priv struct Frame { priv version: u64, priv state: str, priv rows: Vec<Row> }
+
+priv fn request(binary: str, e: Event) -> Option<Frame> needs { std.sys.Process } {
+    let c = std.sys.command("/usr/bin/env")
+    c.args.push("--")
+    c.args.push(binary.clone())
+    c.args.push("block")
+    c.args.push(std.json.encode(e))
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return .None }
+    if out.status != .Code(0) { return .None }
+    let f = std.json.decode<Frame>(out.stdout) catch { std.json.Bad { .. } => return .None }
+    if f.version != 1 { return .None }
+    .Some(f)
+}
+
+@derive(std.Json)
+priv struct Selection { priv id: str = "", priv tab: str = "Jobs" }
+
+priv struct State {
+    priv binary: str
+    priv model: str = ""
+    priv pending: Vec<str> = []
+    priv left: Vec<Row> = []
+    priv right: Vec<Row> = []
+    priv detail: bool = false
+    priv width: u64 = 0
+    priv height: u64 = 0
+    priv last: u64 = 0
+    priv offline: bool = false
+}
+
+priv fn split_width(w: u64) -> u64 {
+    if w < 108 { 0 } else { std.num.min(w*2/5,64) }
+}
+
+priv fn selection(model: str) -> Selection { std.json.decode<Selection>(model) ?? Selection {} }
+
+priv fn refresh(mut s: State, key: str) -> bool needs { std.sys.Process } {
+    let left = split_width(s.width)
+    let split = left > 0
+    let height = if s.height > 3 { s.height-1 } else { s.height }
+    let opening = key == "g" || key == "d" || key == "r" || key == "enter"
+    let detail = opening || (s.detail && key != "q")
+    let gallery = key == "a" || (selection(s.model).tab == "Art" && !opening && key != "q")
+    let width = if !split || gallery { s.width } else if detail { s.width-left-2 } else { left }
+    let e = Event { width, height, key: key.clone(), state: s.model.clone() }
+    let .Some(f) = request(s.binary,e) else { return false }
+    s.model = f.state.clone()
+    let current = selection(s.model)
+    s.detail = current.tab != "Jobs"
+    s.left = f.rows.clone()
+    s.right.clear()
+    // An auxiliary view never replaces the focused view's saved cursor or scroll offset.
+    if split && current.tab != "Art" && !current.id.is_empty() {
+        let other = Event { width: if s.detail { left } else { s.width-left-2 }, height,
+            key: if s.detail { "q" } else { "r" }, state: s.model.clone() }
+        let .Some(preview) = request(s.binary,other) else { return false }
+        if s.detail {
+            s.right = f.rows.clone()
+            s.left = preview.rows.clone()
+        } else { s.right = preview.rows.clone() }
+    }
+    true
+}
+
+priv fn color(hex: str) -> tui.Color {
+    if hex.len() != 7 || !hex.starts_with("#") { return tui.Color.default() }
+    let rgb: u32 = 0
+    for i in 1..7 {
+        let b = hex.byte(i).to_u32()
+        let digit = if b >= 48 && b <= 57 { b-48 }
+            else if b >= 97 && b <= 102 { b-87 }
+            else if b >= 65 && b <= 70 { b-55 }
+            else { return tui.Color.default() }
+        rgb = rgb*16+digit
+    }
+    tui.Color.hex(rgb)
+}
+
+priv fn picture(row: Row, width: u16, mut v: tui.View<u8>) {
+    let skip = std.num.min(row.skip,width.to_u64())
+    v.row(tui.Box { height: .fixed(1), width: .fill(), clip: true }) { mut v =>
+        if skip > 0 {
+            v.text_untrusted(row.text,.{ width: .fixed(skip.to_u16()), height: .fixed(1) })
+        }
+        v.rich(tui.TextOptions { height: .fixed(1), width: .fill() }) { mut v =>
+            for span in row.spans {
+                // Some terminal clients force contrast on identical foreground and background.
+                let text = if !span.bg.is_empty() && span.fg == span.bg {
+                    span.text.replace("▀"," ")
+                } else { span.text.clone() }
+                v.span(terminal.sanitize(text),tui.Style { foreground: color(span.fg), background: color(span.bg) })
+            }
+        }
+    }
+}
+
+priv fn pane(rows: Vec<Row>, width: u16, active: bool, mut v: tui.View<u8>) {
+    let copper = tui.Color.rgb(244,184,119)
+    let ink = tui.Color.rgb(235,230,216)
+    v.col(tui.Box { width: .fixed(width), height: .fill(), clip: true }) { mut v =>
+        for row in rows {
+            if !row.spans.is_empty() { picture(row,width,mut v); continue }
+            let selected = row.style == "selected"
+            let title = row.style == "title"
+            let fg = match row.style {
+                "good" => tui.Color.rgb(129,206,158),
+                "bad" => tui.Color.rgb(246,132,115),
+                "selected" if active => tui.Color.rgb(32,26,24),
+                "title" | "selected" => copper,
+                _ => ink,
+            }
+            let bg = if selected && active { copper } else { tui.Color.default() }
+            if row.style == "hint" { v.spacer(.fill(),.fill()) }
+            v.text_untrusted(row.text, .{ width: .fill(), height: .fixed(1), foreground: fg,
+                background: bg, bold: title || selected, dim: row.style == "hint" || (title && !active) })
+        }
+    }
+}
+
+priv fn layout(s: State, mut v: tui.View<u8>) {
+    let width = v.width()
+    let height = v.height()
+    let left = split_width(width.to_u64()).to_u16()
+    v.col(tui.Box { width: .fill(), height: .fill() }) { mut v =>
+        v.row(tui.Box { width: .fill(), height: .fill(), gap: 2 }) { mut v =>
+            if left > 0 && !s.right.is_empty() {
+                pane(s.left,left,!s.detail,mut v)
+                pane(s.right,width-left-2,s.detail,mut v)
+            } else { pane(s.left,width,true,mut v) }
+        }
+        if height > 3 {
+            let hint = if s.offline { "Altar unavailable · retrying   x exit" }
+                else if s.detail { "x exit    Tab jobs    PgUp/PgDn scroll" }
+                else { "x exit    Tab open    PgUp/PgDn move" }
+            v.text(hint,.{ height: .fixed(1), bold: s.offline })
+        }
+    }
+}
+
+priv fn draw(mut s: State, mut v: tui.View<u8>) needs { std.sys.Process } {
+    let w = v.width().to_u64()
+    let h = v.height().to_u64()
+    let now = v.now()
+    // The toolkit may settle a layout more than once per event.
+    if w != s.width || h != s.height || !s.pending.is_empty() || now >= s.last+1_900_000_000 {
+        s.width = w
+        s.height = h
+        s.last = now
+        if s.pending.is_empty() { s.pending.push("") }
+        let keys = std.mem.take(mut s.pending)
+        for k in keys {
+            s.offline = !refresh(mut s,k)
+            if s.offline { break }
+        }
+    }
+    layout(s,mut v)
+}
+
+priv fn key(mut s: State, ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('x',0),ev) { return .Quit }
+    let .Key { code, mods, kind, .. } = ev else { return .None }
+    if mods != 0 || kind == terminal.KEY_RELEASE { return .None }
+    let k = match code {
+        _ if code == terminal.KEY_UP => "up", _ if code == terminal.KEY_DOWN => "down",
+        _ if code == terminal.KEY_ENTER => "enter", _ if code == terminal.KEY_TAB => if s.detail { "q" } else { "enter" },
+        _ if code == terminal.KEY_BACKSPACE || code == terminal.KEY_ESCAPE => "q",
+        _ if code == terminal.KEY_PAGE_UP => "pageup", _ if code == terminal.KEY_PAGE_DOWN => "pagedown",
+        _ if code == terminal.KEY_HOME => "home", _ if code == terminal.KEY_END => "end",
+        _ => {
+            let text = ""
+            if code >= 32 && code < 127 { std.text.push_scalar(mut text,code) }
+            text
+        },
+    }
+    if k.is_empty() { return .None }
+    s.pending.push(k)
+    .Redraw
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let args = std.os.args()
+        let config = tui.RunConfig { title: "Altar", tick_ms: 2000, probes: false, mouse: false }
+        let rt = tui.Runtime.new<u8>(80,24,ui.tokens.Theme.Dark,terminal.caps_from_env(),config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let inbox = std.sync.Channel.new<u8>(16)
+        defer std.sync.Channel.release(inbox)
+        let s = State { binary: if args.is_empty() { std.sys.Env.var("ALTAR_BIN") ?? "altar" } else { args[0].clone() } }
+        let status = tui.run(mut rt,mut s,config,wake,inbox,
+            { mut s, mut v => draw(mut s,mut v) },
+            { mut _s, move _msg => .None },
+            { mut s, ev, _ => key(mut s,ev) })
+        if status == 0 { 0 } else { 1 }
+    }
+}
+
+test "wide panes keep the list, compact panes keep the active frame" {
+    let jobs: Vec<Row> = [Row { text: "Jobs", style: "title" }, Row { text: "selected job", style: "selected" }]
+    let report: Vec<Row> = [Row { text: "Report" }, Row { text: "PASS check", style: "good" }]
+    let s = State { binary: "", left: jobs, right: report.clone() }
+    let app = tui.TestApp.new<u8>(120,16)
+    app.draw { mut v => layout(s,mut v) }
+    assert app.row(0).contains("Jobs") && app.row(0).contains("Report")
+    assert app.contains("PASS check")
+    app.resize(48,8)
+    s.detail = true
+    s.left = report
+    s.right.clear()
+    app.draw { mut v => layout(s,mut v) }
+    assert app.contains("Report") && !app.contains("selected job")
+    app.resize(1,1)
+    app.draw { mut v => layout(s,mut v) }
+    assert split_width(107) == 0 && split_width(108) > 0
+}
+
+test "key repeats are queued and releases ignored" {
+    let s = State { binary: "" }
+    let down = terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }
+    assert key(mut s,down) == .Redraw
+    assert key(mut s,down) == .Redraw
+    assert key(mut s,.Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_RELEASE }) == .None
+    assert s.pending.len() == 2 && s.pending[0] == "down"
+    assert key(mut s,.Key { code: terminal.KEY_TAB, mods: 0, kind: terminal.KEY_PRESS }) == .Redraw
+    assert s.pending[2] == "enter"
+}
+
+test "illustrations preserve column offsets, glyphs and ink" {
+    assert color("#f62E49") == tui.Color.rgb(246,46,73)
+    assert color("#badhex") == tui.Color.default()
+    let row = Row { text: "Job", skip: 6, spans: [Span { text: "▀⠿@", fg: "#f62e49", bg: "#080707" }] }
+    let app = tui.TestApp.new<u8>(24,4)
+    app.draw { mut v => picture(row,24,mut v) }
+    assert app.row(0).contains("Job   ▀⠿@")
+}
