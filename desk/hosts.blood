@@ -1,0 +1,542 @@
+namespace desk
+
+// Altar on another machine, through `tools/altar-host` and Rex. While a host is shown, every
+// message goes to `host_change`, which can only ask that host for something. It has no way to
+// return an `Order`, so nothing clicked or typed there can reach the jobs of this machine.
+
+/// Where `altar-host serve` waits: the Rex server, a session on it, and the name of the project's socket.
+@derive(std.Json, Eq)
+priv struct Host { priv server: str, priv session: str, priv socket: str = "default",
+    /// The folder of the socket there, if it is not the usual one.
+    priv folder: str = "",
+}
+
+/// Where `altar-host` keeps its sockets unless it is told otherwise.
+priv const SOCKETS: str = "~/.altar-host"
+
+priv fn socket_path(h: Host) -> str { "${if h.folder.is_empty() { SOCKETS } else { h.folder }}/${h.socket}.sock" }
+
+/// The file with the hosts. It belongs to the desk, because `altar` itself has no use for it.
+@derive(std.Json)
+priv struct HostBook { priv hosts: Vec<Host> = [] }
+
+@derive(std.Json)
+priv struct HostInfo { priv version: u64, priv repo: str, priv head: str, priv checks: str, priv agents: bool }
+@derive(std.Json)
+priv struct HostJob { priv id: str, priv title: str, priv status: str, priv commit: str, priv outcome: str, priv started: u64 }
+@derive(std.Json)
+priv struct HostSubject { priv commit: str, priv base: str }
+@derive(std.Json)
+priv struct HostVerdict { priv subject: HostSubject, priv outcome: str, priv fails: Vec<str>, priv asks: Vec<str>, priv passed: Vec<str> = [] }
+/// What `start` and `follow` answer once the agent and the gate are done.
+@derive(std.Json)
+priv struct HostRun { priv job: Job, priv verdict: Option<HostVerdict> = .None }
+
+priv enum HostAction {
+    New, Open(str), Refresh, Add, Change, Cancel, Save, Remove, Field(u64,ui.FieldChange), Commit(ui.FieldChange),
+    /// Judges a commit, or stops an agent. Each says what it is about, so a click that comes late can't hit another.
+    Gate(str), Stop(str),
+}
+
+@derive(Copy, Eq)
+priv enum CallState { Due, Sent, Done, Failed }
+
+/// One request to a host. `text` is the message, or the commit for a gate.
+priv struct Call {
+    priv id: u64 = 0, priv host: Host, priv method: str, priv job: str = "", priv text: str = "",
+    priv state: CallState = .Due, priv began: u64 = 0, priv ended: u64 = 0,
+    priv error: str = "", priv verdict: Option<HostVerdict> = .None,
+    /// The job that a message became.
+    priv made: str = "",
+}
+
+/// What has to be written to the file: `was` gives way to `now`.
+priv struct HostEdit { priv was: Option<Host> = .None, priv now: Option<Host> = .None }
+
+priv struct HostDraft { priv host: Host, priv job: str, priv text: str }
+
+priv struct Hosts {
+    priv all: Vec<Host> = []
+    /// The host that is shown. Nothing stands for this machine.
+    priv on: Option<Host> = .None
+    /// Whether the form for a host is open, and which one it changes.
+    priv form: bool = false
+    priv editing: Option<Host> = .None
+    priv fields: Vec<ui.TextField> = [ui.TextField {},ui.TextField {},ui.TextField {},ui.TextField {}]
+    priv edit: Option<HostEdit> = .None
+    priv info: Option<HostInfo> = .None
+    priv jobs: Vec<HostJob> = []
+    /// When the jobs were last read, and why reading failed since.
+    priv listed: u64 = 0
+    priv trouble: str = ""
+    priv open: str = ""
+    priv detail: Option<Job> = .None
+    priv draft: Vec<Line> = [Line {}]
+    priv kept: Vec<HostDraft> = []
+    priv commit: ui.TextField = ui.TextField {}
+    priv note: str = ""
+    priv calls: Vec<Call> = []
+    priv last: u64 = 0
+    /// What still has to be read, and when to look again by itself.
+    priv want_info: bool = false, priv want_jobs: bool = false, priv want_job: bool = false
+    priv again: u64 = 0
+    /// Where the answers of this desk's calls go.
+    priv folder: str = ""
+}
+
+// Every look opens a Rex forward of its own, which shows as a block in the session for a moment.
+priv const LOOK_BUSY: u64 = 15
+priv const LOOK_IDLE: u64 = 60
+priv const LOOK_FAILED: u64 = 30
+/// The most that `altar-host` answers, 16 MiB.
+priv const HOST_ANSWER: u64 = 16_777_216
+/// Seconds that `altar-host` waits for an answer. An agent and its gate may take two hours.
+priv const HOST_READ: u64 = 20
+priv const HOST_WORK: u64 = 7200
+
+/// Whether the window belongs to another machine now, or to the form for one.
+priv fn on_host(s: Desk) -> bool { s.hosts.form || s.hosts.on.is_some() }
+
+priv fn host_name(h: Host) -> str { "${h.socket} on ${h.server}" }
+
+/// Why these can't be the names of a host, or nothing. They become arguments, so none may pass for an option.
+priv fn host_trouble(h: Host) -> str {
+    for (name,value) in [("Rex server",h.server.clone()),("session",h.session.clone())] {
+        if value.is_empty() { return "Type the ${name}." }
+        if value.starts_with("-") || value.len() > 200 { return "That is not the name of a ${name}." }
+        for i in 0..value.len() { if value.byte(i) <= 32 || value.byte(i) == 127 { return "The ${name} can't have spaces in it." } }
+    }
+    let known = !h.socket.is_empty() && h.socket.len() <= 40
+    for i in 0..h.socket.len() {
+        let c = h.socket.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') { known = false }
+    }
+    if !known { return "The project socket has up to 40 letters, digits, - and _." }
+    let f = h.folder
+    if f.is_empty() || (f.starts_with("/") || f.starts_with("~/")) && !f.contains(":") && !f.contains("\n") && f.len() <= 200 { "" } else { "The socket folder starts with / or ~/ and has no colon." }
+}
+
+priv fn reads(method: str) -> bool { method == "info" || method == "jobs" || method == "job" }
+/// Whether the call lasts as long as the work that it asks for.
+priv fn works(method: str) -> bool { method == "start" || method == "follow" || method == "gate" }
+priv fn under_way(c: Call) -> bool { c.state == .Due || c.state == .Sent }
+
+/// The arguments for `altar-host`, or nothing if the call makes no sense.
+priv fn call_args(c: Call) -> Option<Vec<str>> {
+    if !host_trouble(c.host).is_empty() || !c.job.is_empty() && !is_job(c.job) { return .None }
+    let given: Vec<str> = match c.method {
+        "info" | "jobs" => []
+        "job" | "stop" => [c.job.clone()]
+        "gate" | "start" => [c.text.clone()]
+        "follow" | "tell" => [c.job.clone(),c.text.clone()]
+        _ => return .None
+    }
+    if given.any({ x => x.trim().is_empty() }) { return .None }
+    let args: Vec<str> = ["rex","--name=${c.host.socket}","--socket-dir=${if c.host.folder.is_empty() { SOCKETS } else { c.host.folder }}","--timeout","${if works(c.method) { HOST_WORK } else { HOST_READ }}",c.host.server.clone(),c.host.session.clone(),c.method.clone()]
+    // Whatever follows is text, also if it starts with a dash.
+    if !given.is_empty() { args.push("--"); for x in given { args.push(x.clone()) } }
+    .Some(args)
+}
+
+/// Remembers a call that has to be sent. A second one for the same thing is refused while the first is under way.
+priv fn ask_host(mut s: Desk, method: str, job: str, text: str) -> bool {
+    let .Some(host) = s.hosts.on.clone() else { return false }
+    let twin = s.hosts.calls.any({ c => under_way(c) && c.host == host && c.method == method && c.job == job && (method == "follow" || c.text == text) })
+    let call = Call { id: s.hosts.last+1, host, method: method.clone(), job: job.clone(), text: text.clone(), began: s.now }
+    if twin || call_args(call) is .None { return false }
+    s.hosts.last += 1
+    s.hosts.calls.push(move call)
+    true
+}
+
+/// Keeps what is typed, for the next time that this job is opened.
+priv fn keep_host_draft(mut s: Desk) {
+    let .Some(host) = s.hosts.on.clone() else { return }
+    let (job,text) = (s.hosts.open.clone(),draft_text(s.hosts.draft))
+    s.hosts.kept = s.hosts.kept.filter { k => k.host != host || k.job != job }
+    if !text.trim().is_empty() { s.hosts.kept.push(HostDraft { host, job, text }) }
+}
+
+/// Opens a job of the host, or the page for a new chat.
+priv fn open_host_job(mut s: Desk, id: str) {
+    keep_host_draft(mut s)
+    s.hosts.open = id.clone()
+    s.hosts.detail = .None
+    s.hosts.note = ""
+    s.hosts.want_job = !id.is_empty()
+    let text = ""
+    for k in s.hosts.kept { if s.hosts.on is .Some(h) && k.host == h && k.job == id { text = k.text.clone() } }
+    s.hosts.draft = lay(text,s.cols)
+}
+
+/// Shows `host`, or this machine again. The view of this machine is left as it was.
+priv fn show_host(mut s: Desk, host: Option<Host>) {
+    s.menu = NONE
+    s.hosts.form = false
+    s.selection = Selection {}
+    if s.hosts.on == host { return }
+    keep_host_draft(mut s)
+    s.hosts.on = host.clone()
+    s.hosts.info = .None
+    s.hosts.jobs.clear()
+    s.hosts.listed = 0
+    s.hosts.trouble = ""
+    s.hosts.commit.set("")
+    s.hosts.open = ""
+    s.hosts.draft = [Line {}]
+    open_host_job(mut s,"")
+    s.hosts.want_info = host.is_some()
+    s.hosts.want_jobs = host.is_some()
+}
+
+priv fn open_host_form(mut s: Desk, host: Option<Host>) {
+    s.menu = NONE
+    s.hosts.form = true
+    s.hosts.note = ""
+    s.hosts.editing = host.clone()
+    let h = host ?? Host { server: "", session: "" }
+    let i: u64 = 0
+    for text in [h.server.clone(),h.session.clone(),h.socket.clone(),h.folder.clone()] { s.hosts.fields[i].set(text); i += 1 }
+}
+
+/// What the list of hosts offers. A host stands for itself in full, so a list that changed can't point at another.
+priv fn host_choices(s: Desk) -> Vec<Choice> {
+    let out: Vec<Choice> = [Choice { value: "", title: "This machine" }]
+    for h in s.hosts.all { out.push(Choice { value: std.json.encode(h), title: cut(host_name(h),26), note: cut(h.session,12) }) }
+    out.push(Choice { value: "add", title: "Add a Rex host…" })
+    out
+}
+
+priv fn choose_host(mut s: Desk, value: str) {
+    if value.is_empty() { show_host(mut s,.None); return }
+    if value == "add" { open_host_form(mut s,.None); return }
+    if (try std.json.decode<Host>(value)) is .Ok(h) && s.hosts.all.contains(h) { show_host(mut s,.Some(h)) }
+}
+
+priv fn host_job(s: Desk) -> Option<HostJob> {
+    for j in s.hosts.jobs { if j.id == s.hosts.open { return .Some(j.clone()) } }
+    .None
+}
+
+/// The host's own word for it. Whether the process behind it still lives can only be seen there.
+priv fn host_stage(status: str, outcome: str) -> Stage {
+    stage_of(Job { id: "", repo: "", base: "", task: "", status: status.clone(), why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0, outcome: outcome.clone() },true)
+}
+
+/// The stage of the open job by what was read last.
+priv fn open_stage(s: Desk) -> Option<Stage> {
+    if host_job(s) is .Some(j) { return .Some(host_stage(j.status,j.outcome)) }
+    if s.hosts.detail is .Some(j) { return .Some(host_stage(j.status,j.outcome)) }
+    .None
+}
+
+priv fn host_agents(s: Desk) -> bool { if s.hosts.info is .Some(i) { i.agents } else { false } }
+priv fn host_checks(s: Desk) -> bool { if s.hosts.info is .Some(i) { !i.checks.is_empty() } else { false } }
+
+/// What sending the message would ask for, or nothing where the host can't take one.
+priv fn host_method(s: Desk) -> str {
+    if !host_agents(s) { return "" }
+    if s.hosts.open.is_empty() { return "start" }
+    let .Some(stage) = open_stage(s) else { return "" }
+    if s.hosts.detail is .Some(j) && j.planning { return "" }
+    match stage { .Working => "tell", .Judging | .Proposed | .Approved | .Rejected => "", _ => "follow" }
+}
+
+priv fn send_to_host(mut s: Desk) {
+    let text = draft_text(s.hosts.draft).trim().clone()
+    let method = host_method(s)
+    if text.is_empty() || method.is_empty() { return }
+    // A request to the host is one line of JSON with at most 65536 bytes.
+    if std.json.encode(text).len() > 60_000 { s.hosts.note = "This message is too long for the host."; return }
+    let job = s.hosts.open.clone()
+    if !ask_host(mut s,method,job,text) { s.hosts.note = "The same request is still under way."; return }
+    s.hosts.note = ""
+    s.hosts.draft = [Line {}]
+    keep_host_draft(mut s)
+}
+
+priv fn host_do(mut s: Desk, move a: HostAction) {
+    match move a {
+        .Add => open_host_form(mut s,.None)
+        .Change => { let on = s.hosts.on.clone(); if on.is_some() { open_host_form(mut s,on) } }
+        .Cancel => { s.hosts.form = false; s.hosts.note = "" }
+        .Field(i,c) => if i < s.hosts.fields.len() { let _ = s.hosts.fields[i].apply_change(c) }
+        .Save => {
+            if !s.hosts.form { return }
+            let h = Host { server: s.hosts.fields[0].value.trim().clone(), session: s.hosts.fields[1].value.trim().clone(), socket: s.hosts.fields[2].value.trim().clone(), folder: s.hosts.fields[3].value.trim().clone() }
+            s.hosts.note = host_trouble(h)
+            if s.hosts.note.is_empty() { s.hosts.edit = .Some(HostEdit { was: s.hosts.editing.clone(), now: .Some(h) }) }
+        }
+        .Remove => {
+            let .Some(h) = s.hosts.editing.clone() else { return }
+            if s.hosts.calls.any({ c => c.host == h && under_way(c) }) { s.hosts.note = "Requests to this host are still under way."; return }
+            s.hosts.edit = .Some(HostEdit { was: .Some(h) })
+        }
+        .New => if s.hosts.on.is_some() { open_host_job(mut s,"") }
+        .Open(id) => if s.hosts.on.is_some() && is_job(id) { open_host_job(mut s,id) }
+        .Refresh => if s.hosts.on.is_some() {
+            s.hosts.want_info = true
+            s.hosts.want_jobs = true
+            s.hosts.want_job = !s.hosts.open.is_empty()
+        }
+        .Commit(c) => { let _ = s.hosts.commit.apply_change(c) }
+        .Gate(commit) => {
+            if !host_checks(s) { return }
+            let name = commit.trim().clone()
+            if name.is_empty() || name.starts_with("-") || name.len() > 300 { s.hosts.note = "Type a commit or branch of the host."; return }
+            let job = s.hosts.open.clone()
+            s.hosts.note = if ask_host(mut s,"gate",job,name) { "" } else { "This gate is still under way." }
+        }
+        .Stop(id) => {
+            if !host_agents(s) || id != s.hosts.open || open_stage(s) != .Some(Stage.Working) { return }
+            s.hosts.note = if ask_host(mut s,"stop",id,"") { "" } else { "The host has been asked to stop it." }
+        }
+    }
+}
+
+/// Everything that a message can do while another machine is shown. What is not here does nothing.
+priv fn host_change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) {
+    if msg is .Edit(_,_) || msg is .Newline(_) || msg is .Join(_) || msg is .Up(_) || msg is .Down(_) {
+        // The message is typed like any other, so it takes that one's place for a moment.
+        let mine = std.mem.take(mut s.hosts.draft)
+        let local = std.mem.replace(mut s.draft,move mine)
+        let _ = change_desk(mut s,move msg,mut cmds)
+        s.hosts.draft = std.mem.replace(mut s.draft,move local)
+        return
+    }
+    if !(msg is .SelectText(_,_)) && !(msg is .Settle) { s.selection = Selection {} }
+    match move msg {
+        .SelectText(id,event) => s.selection.pending = .Some((id,move event))
+        .Host(a) => host_do(mut s,move a)
+        .Submit => if !s.hosts.form { send_to_host(mut s) }
+        .Menu(i) => if i == HOSTS || i == NONE { toggle(mut s,i) }
+        .Choose(i,value) => if i == HOSTS { s.menu = NONE; choose_host(mut s,value) }
+        .Fold(key) => flip(mut s.unfolded,key)
+        _ => {}
+    }
+}
+
+/// Whether anything on the host is under way, as far as is known here.
+priv fn host_busy(s: Desk) -> bool {
+    let .Some(host) = s.hosts.on else { return false }
+    s.hosts.jobs.any({ j => host_stage(j.status,j.outcome).busy() }) || s.hosts.calls.any({ c => c.host == host && under_way(c) && !reads(c.method) })
+}
+
+/// Asks for the next thing that has to be read, one at a time.
+priv fn read_host(mut s: Desk) {
+    let .Some(host) = s.hosts.on.clone() else { return }
+    if s.hosts.form || s.hosts.calls.any({ c => c.host == host && under_way(c) && reads(c.method) }) { return }
+    if !(s.hosts.want_info || s.hosts.want_jobs || s.hosts.want_job) {
+        if s.hosts.again == 0 || s.now < s.hosts.again { return }
+        s.hosts.want_info = s.hosts.info.is_none()
+        s.hosts.want_jobs = true
+    }
+    let open = s.hosts.open.clone()
+    if s.hosts.want_info { s.hosts.want_info = false; let _ = ask_host(mut s,"info","","") }
+    else if s.hosts.want_jobs { s.hosts.want_jobs = false; let _ = ask_host(mut s,"jobs","","") }
+    else { s.hosts.want_job = false; if !open.is_empty() { let _ = ask_host(mut s,"job",open,"") } }
+}
+
+/// A line of an error without the name of the program that wrote it.
+priv fn host_line(line: str) -> str {
+    std.text.strip_prefix(line.trim(),"altar-host: ") ?? std.text.strip_prefix(line.trim(),"altar: ") ?? line.trim().clone()
+}
+
+/// What a person can do about a failure. `error` is what `altar-host` and Rex wrote.
+priv fn host_error(c: Call, code: str, error: str) -> str {
+    if code == "127" || code == "126" { return "altar-host can't be started here. Run the desk from an Altar checkout, or put tools/altar-host on the PATH." }
+    let lines = error.trim().lines().filter { l => !l.trim().is_empty() }
+    if lines.len() > 4 { lines = lines.slice(lines.len()-4,lines.len()) }
+    let said = std.text.join([host_line(l) for l in lines],"\n")
+    if said.is_empty() { said = "altar-host ended with $code and gave no reason" }
+    let unsent = error.contains("Rex could not open the forward") || error.contains("Rex forward timed out")
+    // Rex opens the connection first and drops it when there is no socket behind it.
+    let silent = ["incomplete or oversized host message","Broken pipe","Connection reset"].any({ x => error.contains(x) })
+    if silent { said = "Nothing answered at ${socket_path(c.host)} on ${c.host.server}. Check that altar-host serve runs there." }
+    else if unsent { said = "$said\nCheck the Rex server ${c.host.server} and its session ${c.host.session}." }
+    if reads(c.method) || unsent || !(silent || error.contains("altar-host: ") || code.is_empty()) { return said }
+    // The connection broke after the request may have gone out.
+    "$said\nThe host may have received this request. Check its jobs before you send it again."
+}
+
+/// Gives a message back that did not get through, unless something else is typed by now.
+priv fn give_back(mut s: Desk, c: Call) {
+    if c.method != "start" && c.method != "follow" && c.method != "tell" { return }
+    if s.hosts.on is .Some(h) && h == c.host && s.hosts.open == c.job {
+        if draft_text(s.hosts.draft).trim().is_empty() { s.hosts.draft = lay(c.text,s.cols) }
+        return
+    }
+    if !s.hosts.kept.any({ k => k.host == c.host && k.job == c.job }) { s.hosts.kept.push(HostDraft { host: c.host.clone(), job: c.job.clone(), text: c.text.clone() }) }
+}
+
+/// Takes the answer to call `id`. `code` is the exit status of `altar-host`, or nothing if it never told.
+priv fn answer_call(mut s: Desk, id: u64, code: str, output: str, error: str) {
+    let found = s.hosts.calls.filter { c => c.id == id && under_way(c) }
+    if found.is_empty() { return }
+    let c = found[0].clone()
+    let shown = if s.hosts.on is .Some(h) { h == c.host } else { false }
+    let failure = ""
+    let good = code == "0" || works(c.method) && (code == "1" || code == "3" || code == "5")
+    if !good { failure = host_error(c,code,error) }
+    else if c.method == "info" {
+        if (try std.json.decode<HostInfo>(output)) is .Ok(info) {
+            if info.version != 1 { failure = "This host speaks version ${info.version} of the protocol, and the desk knows version 1." }
+            else if shown { s.hosts.info = .Some(info) }
+        } else { failure = "The host's answer can't be read." }
+    } else if c.method == "jobs" {
+        if (try std.json.decode<Vec<HostJob>>(output)) is .Ok(jobs) {
+            if shown { take_host_jobs(mut s,jobs) }
+        } else { failure = "The host's list of jobs can't be read." }
+    } else if c.method == "job" {
+        if (try std.json.decode<Job>(output)) is .Ok(job) && job.id == c.job {
+            if shown && s.hosts.open == c.job { s.hosts.detail = .Some(job) }
+        } else { failure = "The host's record of this job can't be read." }
+    } else if c.method == "gate" {
+        if (try std.json.decode<HostVerdict>(output)) is .Ok(v) { c.verdict = .Some(v) }
+        else { failure = "The gate answered, but its verdict can't be read." }
+    } else if c.method == "start" || c.method == "follow" {
+        if (try std.json.decode<HostRun>(output)) is .Ok(r) { c.made = r.job.id.clone(); c.verdict = r.verdict.clone() }
+        else { failure = "The host finished, but its answer can't be read. Look for the job in the list." }
+    }
+    c.state = if failure.is_empty() { .Done } else { .Failed }
+    c.error = failure.clone()
+    c.ended = s.now
+    if reads(c.method) {
+        s.hosts.calls = s.hosts.calls.filter { x => x.id != id }
+        if !shown { return }
+        s.hosts.trouble = if failure.is_empty() { "" } else { failure.clone() }
+        if !failure.is_empty() {
+            s.hosts.want_info = false
+            s.hosts.want_jobs = false
+            s.hosts.want_job = false
+        }
+        s.hosts.again = s.now+(if !failure.is_empty() { LOOK_FAILED } else if host_busy(s) { LOOK_BUSY } else { LOOK_IDLE })
+        return
+    }
+    for x in mut s.hosts.calls { if x.id == id { x = c.clone() } }
+    // What is done stays readable for a while.
+    let done = s.hosts.calls.filter { x => !under_way(x) }.len()
+    let drop = if done > 12 { done-12 } else { 0 }
+    while drop > 0 {
+        let oldest: u64 = 0
+        for x in s.hosts.calls { if !under_way(x) { oldest = x.id; break } }
+        s.hosts.calls = s.hosts.calls.filter { x => x.id != oldest }
+        drop -= 1
+    }
+    if !failure.is_empty() { give_back(mut s,c) }
+    if !shown { return }
+    // Beside the message, where whoever sent it looks. The card with the reason may be out of sight.
+    if !failure.is_empty() && c.method != "gate" && s.hosts.open == c.job { s.hosts.note = failure.clone() }
+    s.hosts.want_jobs = true
+    // The chat goes on in the job that the message became.
+    if !c.made.is_empty() && s.hosts.open == c.job && draft_text(s.hosts.draft).trim().is_empty() { open_host_job(mut s,c.made) }
+    s.hosts.want_job = !s.hosts.open.is_empty()
+}
+
+priv fn take_host_jobs(mut s: Desk, jobs: Vec<HostJob>) {
+    let list = jobs.filter { j => is_job(j.id) }
+    list.sort_by() { a, b => if a.started == b.started { std.text.cmp(a.id,b.id) } else if a.started > b.started { .Less } else { .Greater } }
+    s.hosts.jobs = move list
+    s.hosts.listed = s.now
+    let .Some(j) = host_job(s) else { return }
+    let same = if s.hosts.detail is .Some(d) { d.status == j.status && d.outcome == j.outcome && d.commit == j.commit } else { false }
+    if !same || host_stage(j.status,j.outcome).busy() { s.hosts.want_job = true }
+}
+
+// What follows touches the disk and starts programs. The window calls it, and never the page.
+
+/// Runs a call and writes down what came of it. It is a fixed text: names and messages are its arguments.
+priv const CALL_SCRIPT: str = r#"umask 077; d=$1; shift; echo $$ > "$d/pid"; "$@" > "$d/out" 2> "$d/err" < /dev/null; echo $? > "$d/code.new"; mv "$d/code.new" "$d/code""#
+
+priv fn read_book(config: str) -> Option<HostBook> needs { std.sys.Fs } {
+    let path = "$config/hosts.json"
+    if !(std.sys.Fs.exists(path) ?? true) { return .Some(HostBook {}) }
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    (try std.json.decode<HostBook>(text)).ok()
+}
+
+/// Reads the hosts and clears away the answers that desks before this one left behind.
+priv fn prepare_hosts(mut s: Desk) needs { std.sys.Fs, std.sys.Process } {
+    if read_book(s.config) is .Some(book) { s.hosts.all = book.hosts.filter { h => host_trouble(h).is_empty() } }
+    let root = "${s.state}/desk-calls"
+    for e in std.sys.Fs.list(root) ?? [] {
+        let pid = std.num.parse_u64(e.name.split(".")[0]) ?? continue
+        if e.name != "$pid.${owner(pid)}" { std.sys.Fs.remove_tree("$root/${e.name}") ?? () }
+    }
+    let pid = std.sys.Process.pid().to_u64()
+    s.hosts.folder = "$root/$pid.${owner(pid)}"
+}
+
+/// Writes a change to the file. Another desk may have changed it too, so it is read again first.
+priv fn write_host(mut s: Desk, e: HostEdit) needs { std.sys.Fs } {
+    let .Some(book) = read_book(s.config) else { s.hosts.note = "${s.config}/hosts.json can't be read. Repair or remove it first."; return }
+    let at = book.hosts.len()
+    if e.was is .Some(was) { for i in 0..book.hosts.len() { if book.hosts[i] == was { at = i } } }
+    let all: Vec<Host> = []
+    for i in 0..book.hosts.len()+1 {
+        if i == at && e.now is .Some(now) { all.push(now.clone()) }
+        else if i < book.hosts.len() && i != at && e.now != .Some(book.hosts[i].clone()) { all.push(book.hosts[i].clone()) }
+    }
+    try {
+        std.sys.Fs.make_dir_all(s.config)?
+        std.sys.Fs.write_atomic("${s.config}/hosts.json",std.json.encode(HostBook { hosts: all.clone() }))?
+    } catch { std.sys.IoError { path, kind } => { s.hosts.note = "$path: $kind"; return } }
+    s.hosts.all = move all
+    s.hosts.note = ""
+    show_host(mut s,e.now)
+}
+
+/// Starts a call and returns why it could not be started. The call gets a session of its own, so
+/// that the window never waits for it, and closing the window does not cut off the host's work.
+priv fn send_call(s: Desk, c: Call) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(args) = call_args(c) else { return "altar-host can't be asked for that" }
+    let dir = "${s.hosts.folder}/${c.id}"
+    let root = std.path.parent(s.program) ?? "."
+    let near = "$root/tools/altar-host"
+    let bundled = "$root/altar-host.py"
+    try {
+        std.sys.Fs.make_dir_all(s.hosts.folder)?
+        std.sys.Fs.create_dir_mode(dir,448)?
+        let cmd = std.sys.command("/usr/bin/setsid")
+        cmd.args = ["-f","/bin/sh","-c",CALL_SCRIPT,"altar-call",dir]
+        if std.sys.Fs.exists(bundled)? {
+            for part in ["python3","-I",bundled] { cmd.args.push(part.clone()) }
+        } else { cmd.args.push(if std.sys.Fs.exists(near)? { near } else { "altar-host" }) }
+        for a in args { cmd.args.push(a.clone()) }
+        cmd.timeout_ns = 5_000_000_000
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        if std.sys.Process.run_status(cmd)?.status == .Code(0) { "" } else { "The call did not start" }
+    } catch { std.sys.IoError { path, kind } => "$path: $kind" }
+}
+
+/// Sees what the calls under way have come to, and starts the ones that are due.
+priv fn work_hosts(mut s: Desk) needs { std.sys.Fs, std.sys.Process } {
+    if std.mem.take(mut s.hosts.edit) is .Some(e) { write_host(mut s,e) }
+    for c in s.hosts.calls.filter({ c => c.state == .Sent }) {
+        let dir = "${s.hosts.folder}/${c.id}"
+        let most = if works(c.method) { HOST_WORK } else { HOST_READ }
+        let gone = s.now > c.began+most+90
+        let pid = std.num.parse_u64((std.sys.Fs.read_text("$dir/pid") ?? "").trim()) ?? 0
+        if pid > 0 && owner(pid).is_empty() { gone = true }
+        // Read after the look at the process, because it writes this last of all.
+        let code = (std.sys.Fs.read_text("$dir/code") ?? "").trim().clone()
+        if code.is_empty() && !gone { continue }
+        let error = if code.is_empty() { "altar-host: the connection ended without an answer" } else { bounded("$dir/err",65_536) }
+        answer_call(mut s,c.id,code,bounded("$dir/out",HOST_ANSWER),error)
+        std.sys.Fs.remove_tree(dir) ?? ()
+    }
+    read_host(mut s)
+    for c in s.hosts.calls.filter({ c => c.state == .Due }) {
+        for x in mut s.hosts.calls { if x.id == c.id { x.state = .Sent } }
+        let why = send_call(s,c)
+        if !why.is_empty() { answer_call(mut s,c.id,"2","",why) }
+        // Its job shows up in the list while the call still waits for the end.
+        else if works(c.method) { s.hosts.again = s.now+5 }
+    }
+}
+
+priv fn bounded(path: str, most: u64) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path,most) ?? return ""
+    std.text.from_utf8_slice(bytes.view_of()) ?? ""
+}

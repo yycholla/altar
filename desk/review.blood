@@ -40,7 +40,7 @@ priv fn reviewable(s: Desk, r: Row) -> bool {
 priv fn droppable(s: Desk, r: Row, i: u64) -> bool { reviewable(s,r) && i < r.job.reviews.len() && on_line(r.job,r.job.reviews[i]) }
 
 /// Whether something is being written about the pull request, where it can be seen.
-priv fn writing(s: Desk) -> bool { s.tab == PR && !s.open.is_empty() && (s.asking || s.view == FILES && !s.anchor.is_empty()) }
+priv fn writing(s: Desk) -> bool { !on_host(s) && s.tab == PR && !s.open.is_empty() && (s.asking || s.view == FILES && !s.anchor.is_empty()) }
 
 priv fn target(s: Desk) -> str { "${s.open} ${if s.asking { "" } else { "${s.anchor}:${s.at_line}" }}" }
 

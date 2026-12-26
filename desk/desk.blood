@@ -1,6 +1,8 @@
 namespace desk
 
 priv enum Action {
+    /// Something about another machine. See `hosts.blood`.
+    Host(HostAction),
     SelectText(ui.Id,ui.InputEvent),
     ApproveItem(str,u64), ToggleEvidence,
     // The pull request: its two views, what is decided and written about it, and the way through its files.
@@ -91,6 +93,7 @@ priv struct Kept { priv image: str = "", priv id: str, priv text: str }
 priv struct TargetPlan { priv action: str = "", priv summary: str = "", priv token: str = "" }
 
 priv struct Desk {
+    priv hosts: Hosts = Hosts {}
     priv queue: Vec<str> = []
     priv selection: Selection = Selection {}
     priv remote: TargetPlan = TargetPlan {}
@@ -405,6 +408,7 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
 priv fn main_id() -> ui.Id { ui.key("all").child("desk").child("main") }
 /// The lines of the message, or of the remark while one is being written.
 priv fn lines_id(s: Desk) -> ui.Id {
+    if on_host(s) { return main_id().child("remote").child("composer").child("box").child("lines") }
     if !writing(s) { return main_id().child("composer").child("box").child("lines") }
     if s.asking { return main_id().child("ask").child("compose").child("lines") }
     let at: u64 = 0
@@ -423,7 +427,7 @@ priv fn rewrite(mut s: Desk, text: str, caret: u64, mut cmds: ui.Cmds<Action>) {
 }
 
 /// Puts the caret in line `i` of the message. The page's own field keeps its caret itself.
-priv fn caret_to(s: Desk, mut cmds: ui.Cmds<Action>, i: u64) { if !s.page && (writing(s) || s.tab == CHAT || s.open.is_empty()) { cmds.focus(line_id(s,i)) } }
+priv fn caret_to(s: Desk, mut cmds: ui.Cmds<Action>, i: u64) { if !s.page && (on_host(s) || writing(s) || s.tab == CHAT || s.open.is_empty()) { cmds.focus(line_id(s,i)) } }
 
 /// Puts the caret back in the message when a list closes. The settings have none.
 priv fn to_message(s: Desk, mut cmds: ui.Cmds<Action>) { if !s.setup { caret_to(s,mut cmds,s.draft.len()-1) } }
@@ -439,7 +443,8 @@ priv fn moving(s: Desk) -> bool { s.starting || s.gating || if current(s) is .So
 /// Whether a picture on screen moves, also while nothing is at work. Who asked for less motion
 /// only sees work that is under way.
 priv fn lively(s: Desk) -> bool {
-    if moving(s) { return true }
+    if moving(s) || host_busy(s) { return true }
+    if on_host(s) { return false }
     if s.still || s.tab != GATE || s.setup || s.list || !s.board.verb.is_empty() { return false }
     if current(s) is .Some(r) { animated(r.stage) } else { false }
 }
@@ -452,7 +457,7 @@ priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
         s.archive = false
         if s.filter_repo != s.rows[0].job.repo { s.filter_repo = "" }
         open_job(mut s,id)
-        caret_to(s,mut cmds,0)
+        if !on_host(s) { caret_to(s,mut cmds,0) }
     } else if !said.trim().is_empty() {
         s.starting = false
         s.note = head(std.text.strip_prefix(said.trim(),"altar: ") ?? said.trim(),3)
@@ -466,6 +471,7 @@ priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
 /// The half of every message that only concerns the desk itself. What `altar` has to do comes
 /// back as an order, because a window runs it at once and a page sends it to its server.
 priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Option<Order> {
+    if on_host(s) { host_change(mut s,move msg,mut cmds); return .None }
     if !writing(s) || !(msg is .Edit(_,_) || msg is .Newline(_) || msg is .Join(_) || msg is .Up(_) || msg is .Down(_)) { return change_desk(mut s,move msg,mut cmds) }
     // A remark is typed like a message, so it takes the message's place for a moment.
     let remark = std.mem.take(mut s.remark)
@@ -483,6 +489,7 @@ priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) ->
     match move msg {
         .SelectText(id,event) => s.selection.pending = .Some((id,move event))
         .Beat(_) | .Settle => {}
+        .Host(a) => host_do(mut s,move a)
         .Propose => {
             if !s.open.is_empty() || !s.criteria.is_empty() || !s.image.is_empty() { return .None }
             if draft_text(s.draft).trim().is_empty() { s.note = "Describe the change before asking for criteria."; return .None }
@@ -792,11 +799,12 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
             let open = s.open.clone()
             arrive(mut s,before,said,mut cmds)
             if s.open != open { let _ = refresh(mut s) }
+            work_hosts(mut s)
         }
         cmds.after(std.time.millis(if quick { 60 } else if live { 120 } else { 450 }),.Beat(s.beat))
         return move cmds
     }
-    if msg is .PasteImage {
+    if msg is .PasteImage && !on_host(s) {
         let data = clipboard()
         if data.is_empty() { s.note = "No PNG found. Copy an image and install wl-clipboard or xclip." }
         else { attach(mut s,data) }
@@ -810,6 +818,7 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         if s.setup || order.verb == "archive" || order.verb == "restore" || order.verb == "clear-worktree" || about_review(order.verb) { look = true }
     }
     if look { let _ = refresh(mut s) }
+    work_hosts(mut s)
     move cmds
 }
 
@@ -823,6 +832,7 @@ priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     let root = std.sys.state_dir()?
     let own = std.sys.Process.self_path() ?? return .None
     let s = Desk { state: own_folder(root), config: own_folder(std.sys.config_dir() ?? ""), settings: blank_settings(""), program: "${std.path.parent(own) ?? "."}/altar" }
+    prepare_hosts(mut s)
     let _ = refresh(mut s)
     let initial = first_project(s.rows,"${std.sys.home_dir() ?? ""}/Projects/")
     let _ = choose(mut s,PROJECT,initial)

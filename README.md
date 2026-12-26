@@ -731,6 +731,20 @@ tools/altar-host serve ~/Projects/thing --altar "$PWD/altar" --name thing --chec
 tools/altar-host local --name thing info
 ```
 
+In the desktop desk, open **This machine** above the sidebar and choose
+**Add a Rex host…**. Enter the Rex server, session and project socket name
+(`thing` in this example), then choose **Save and connect**. The desktop
+saves connections in the Altar config directory under `hosts.json`. Select
+**This machine** to return to local work. The browser desk has no host picker.
+
+The host view lists remote jobs, gate results and requests from this window.
+Open a job to inspect it, message a running agent or follow up after it finishes.
+Remote chats support text. Approvals and merges stay on the machine doing the
+work. Closing the desk clears its request cards and leaves remote jobs running.
+The installed desk uses the bundled `altar-host.py` with Python 3 and the
+local Rex CLI. Run the service from a release with
+`python3 -I ./altar-host.py serve ~/Projects/thing --altar "$PWD/altar" --name thing --checks main`.
+
 From another machine, use the Rex host label and an existing session on that host.
 For example, with host `studio` and session `work`:
 

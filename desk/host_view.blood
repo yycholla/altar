@@ -1,0 +1,322 @@
+namespace desk
+
+// What the window shows of another machine. Its parts look like those of this machine, but every
+// button says which host it acts on, and every message goes through `host_change`.
+
+/// Which machine the window shows. A click opens the list of hosts.
+priv fn host_picker(s: Desk, mut v: ui.View<Action>) {
+    let (name,color) = if s.hosts.on is .Some(h) { (host_name(h),wax()) } else { ("This machine",grey(204)) }
+    let style = v.style(ui.Style { bg: .Some(grey(if s.menu == HOSTS { 30 } else { 17 })), hover_bg: .Some(grey(36)), pad: ui.Insets.xy(18.0,10.0) })
+    v.row("host",ui.Box { w: .Fill, align: .Center, gap: 10.0, style }) { mut v =>
+        v.text("label","HOST",ink(mut v,12.0,grey(130)))
+        v.text("name",cut(name,21),ink(mut v,13.0,color))
+        v.space()
+        v.text("mark","↓",ink(mut v,12.0,grey(140)))
+    }
+    v.describe(0u8,"Host: $name")
+    v.on_click(.Menu(HOSTS))
+}
+
+priv fn host_view(s: Desk, main: f32, mut v: ui.View<Action>) {
+    host_sidebar(s,mut v)
+    rule(mut v,"split",true)
+    v.col("main",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // Its own name keeps the parts apart from those of this machine.
+        v.col("remote",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.hosts.form { host_form(s,main,mut v) }
+            else if s.hosts.on is .Some(h) { if s.hosts.open.is_empty() { host_home(s,h,main,mut v) } else { host_job_view(s,h,main,mut v) } }
+        }
+    }
+}
+
+priv fn host_reading(s: Desk) -> bool { s.hosts.want_info || s.hosts.want_jobs || s.hosts.want_job || s.hosts.calls.any({ c => under_way(c) && reads(c.method) && s.hosts.on == .Some(c.host.clone()) }) }
+
+/// Whether the host answers, in a few words.
+priv fn host_state(s: Desk) -> (str, ui.Color) {
+    if !s.hosts.trouble.is_empty() { return ("Not reachable",accent()) }
+    if s.hosts.info.is_none() || s.hosts.listed == 0 { return ("Connecting…",grey(150)) }
+    ("Read ${ago(s,s.hosts.listed)}",grey(130))
+}
+
+priv fn host_sidebar(s: Desk, mut v: ui.View<Action>) {
+    v.col("side",ui.Box { w: .Fixed(SIDE), h: .Fill, style: v.style(ui.Style { bg: .Some(grey(12)) }) }) { mut v =>
+        v.row("brand",ui.Box { h: .Fixed(64.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0,0.0) }) { mut v =>
+            if !s.print.logo.is_none() { v.image("mark",ui.Size { w: 40.0, h: 32.0 },s.print.logo) }
+            if s.print.word.is_none() { v.text("logo","ALTAR",heading(mut v,22.0)) } else { v.image("logo",ui.Size { w: WORD_W.to_f32()*0.5, h: WORD_H.to_f32()*0.5 },s.print.word) }
+            v.space()
+            if s.hosts.on.is_some() && !s.hosts.form { action(mut v,s.print,"new","+ New",!s.hosts.open.is_empty(),.Host(.New)) }
+        }
+        host_picker(s,mut v)
+        v.scroll("jobs",ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0,8.0) }) { mut v =>
+            if s.hosts.on.is_some() {
+                for j in s.hosts.jobs { host_entry(s,j,mut v) }
+                if s.hosts.jobs.is_empty() {
+                    let text = if !s.hosts.trouble.is_empty() { "The jobs can't be read now." } else if s.hosts.listed == 0 { "Reading the jobs…" } else { "This project has no jobs there yet." }
+                    v.row("none",ui.Box { pad: ui.Insets.xy(10.0,8.0) }) { mut v => prose(s,mut v,"text",text,grey(130)) }
+                }
+            }
+        }
+        if s.hosts.on.is_some() {
+            let (text,color) = host_state(s)
+            v.row("state",ui.Box { align: .Center, pad: ui.Insets { left: 18.0, right: 12.0, top: 10.0, bottom: 10.0 } }) { mut v =>
+                v.text("text",text,ink(mut v,12.0,color))
+                v.space()
+                if host_reading(s) { v.text("reading","Reading…",ink(mut v,12.0,grey(150))) }
+                else { action(mut v,s.print,"refresh","Refresh",false,.Host(.Refresh)) }
+            }
+        }
+    }
+}
+
+priv fn host_entry(s: Desk, j: HostJob, mut v: ui.View<Action>) {
+    let stage = host_stage(j.status,j.outcome)
+    let picked = j.id == s.hosts.open && !s.hosts.form
+    let style = v.style(ui.Style { bg: .Some(if picked { grey(31) } else { grey(12) }), hover_bg: .Some(grey(if picked { 31 } else { 21 })) })
+    let name = if j.title.trim().is_empty() { j.id.clone() } else { first_line(j.title) }
+    v.row("job${j.id}",ui.Box { h: .Fixed(54.0), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+        let star = if stage.busy() { s.print.beacon } else if stage.waiting() { s.print.point } else { s.print.faint }
+        let size: f32 = if stage.busy() { 27.0 } else if stage.waiting() { 21.0 } else { 15.0 }
+        v.row("star",ui.Box { w: .Fixed(27.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if !star.is_none() { v.image("light",ui.Size { w: size, h: size },star) }
+        }
+        v.col("copy",ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text("title",cut(name,26),ink(mut v,14.0,grey(if picked { 249 } else { 214 })))
+            v.row("about",ui.Box { gap: 7.0 }) { mut v =>
+                v.text("stage",stage.name(),ink(mut v,12.0,tone(stage)))
+                if j.started > 0 { v.text("age",ago(s,j.started),ink(mut v,12.0,grey(120))) }
+            }
+        }
+    }
+    v.describe(0u8,"$name. ${stage.name()}")
+    v.on_click(.Host(.Open(j.id.clone())))
+}
+
+/// The top of a page: what it is about, the host, and what can be done with it.
+priv fn host_bar(mut v: ui.View<Action>, title: str, about: |mut ui.View<Action>|, tools: |mut ui.View<Action>|) {
+    v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(24.0,0.0) }) { mut v =>
+        v.col("name",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            v.text("title",title,heading(mut v,17.0))
+            v.row("about",ui.Box { gap: 9.0 }) { mut v => about(mut v) }
+        }
+        tools(mut v)
+    }
+    rule(mut v,"under",false)
+}
+
+/// Why the host can't be read, and that what is shown may be old.
+priv fn host_banner(s: Desk, h: Host, width: f32, mut v: ui.View<Action>) {
+    if s.hosts.trouble.is_empty() { return }
+    let style = v.style(ui.Style { bg: .Some(grey(13)), border: .Some(accent()), border_w: 1.0, pad: ui.Insets.xy(16.0,14.0) })
+    v.col("trouble",ui.Box { w: .Fixed(width), gap: 10.0, style }) { mut v =>
+        v.text("title","${std.text.upper(h.server)} CAN'T BE READ",ink(mut v,13.0,accent()))
+        prose(s,mut v,"why",s.hosts.trouble,grey(205))
+        if s.hosts.listed > 0 { label(mut v,"old","What you see is from ${ago(s,s.hosts.listed)}.") }
+        v.row("next",ui.Box { gap: 8.0 }) { mut v =>
+            action(mut v,s.print,"again","Try again",true,.Host(.Refresh))
+            action(mut v,s.print,"edit","Edit host",false,.Host(.Change))
+        }
+    }
+}
+
+/// What the host allows, and what to start there to allow more.
+priv fn host_grants(s: Desk, info: HostInfo, width: f32, mut v: ui.View<Action>) {
+    v.col("facts",ui.Box { w: .Fixed(width) }) { mut v =>
+        datum(mut v,"project","Project",near(info.repo,((width-140.0)/8.4).to_u64()),grey(226))
+        datum(mut v,"head","HEAD",short(info.head),grey(226))
+        datum(mut v,"agents","Chats with agents",if info.agents { "Allowed" } else { "Off" },if info.agents { wax() } else { grey(150) })
+        datum(mut v,"checks","Gates",if info.checks.is_empty() { "Off" } else { "Allowed, against ${cut(info.checks,30)}" },if info.checks.is_empty() { grey(150) } else { wax() })
+    }
+    let missing = if info.agents { if info.checks.is_empty() { "--checks BASE" } else { "" } } else if info.checks.is_empty() { "--agents and --checks BASE" } else { "--agents" }
+    if !missing.is_empty() { prose(s,mut v,"missing","The host decides this when it starts. Restart altar-host serve there with $missing to allow more.",grey(130)) }
+}
+
+priv fn gate_form(s: Desk, h: Host, mut v: ui.View<Action>) {
+    v.row("gate",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text_field("commit","A commit or branch on ${h.server}, such as HEAD",s.hosts.commit,ui.FieldSpec { h: .Fixed(31.0), style: field_style(mut v,13.0,s.hosts.commit.value.is_empty()) }) { move change => .Host(.Commit(move change)) }
+        v.on_key(.Enter,ui.Mods {},.Host(.Gate(s.hosts.commit.value.clone())))
+        action(mut v,s.print,"run","Run gate on ${cut(h.server,16)}",false,.Host(.Gate(s.hosts.commit.value.clone())))
+    }
+}
+
+priv fn call_title(c: Call) -> str {
+    match c.method { "start" => "New chat", "follow" => "Follow-up", "tell" => "Message to the agent", "stop" => "Stop the agent", _ => "Gate on ${if c.text.len() == 40 { short(c.text) } else { cut(c.text,40) }}" }
+}
+
+/// The requests to this host since the desk was opened, newest first. For a job, only its own.
+priv fn host_calls(s: Desk, h: Host, job: str, width: f32, mut v: ui.View<Action>) {
+    let list = s.hosts.calls.filter { c => c.host == h && !reads(c.method) && (job.is_empty() || c.job == job || c.made == job) }
+    if list.is_empty() { return }
+    list.reverse()
+    section(mut v,s.print,"callsTitle","Requests from this desk",width)
+    v.col("calls",ui.Box { w: .Fixed(width), gap: 8.0 }) { mut v =>
+        for c in list { call_card(s,c,mut v) }
+    }
+}
+
+priv fn call_card(s: Desk, c: Call, mut v: ui.View<Action>) {
+    let verdict = if c.verdict is .Some(r) { r.outcome.clone() } else { "" }
+    let (state,color) = if under_way(c) { ("Under way, ${span(std.num.max(s.now,c.began)-c.began)}",grey(190)) }
+        else if c.state == .Failed { ("Failed",accent()) }
+        else { match verdict { "pass" => ("Passed the gate",wax()), "ask" => ("The gate asks for approval",wax()), "fail" => ("Failed the gate",accent()), _ => ("Done",wax()) } }
+    let style = v.style(ui.Style { bg: .Some(grey(13)), border: .Some(if c.state == .Failed { accent() } else { grey(38) }), border_w: 1.0, pad: ui.Insets.xy(14.0,12.0) })
+    v.col("call${c.id}",ui.Box { w: .Fill, gap: 7.0, style }) { mut v =>
+        v.row("head",ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.text("title",call_title(c),ink(mut v,14.0,grey(226)))
+            v.space()
+            v.text("state",state,ink(mut v,13.0,color))
+        }
+        if c.method != "gate" && !c.text.is_empty() { prose(s,mut v,"text",head(c.text,3),grey(150)) }
+        if !c.error.is_empty() { prose(s,mut v,"error",c.error,grey(215)) }
+        if under_way(c) && works(c.method) { label(mut v,"wait","You can go on or close the window. The host finishes this by itself.") }
+        if c.verdict is .Some(r) { verdict_lines(s,"call${c.id}",r,mut v) }
+        if !c.made.is_empty() && c.made != s.hosts.open { v.row("open",ui.Box {}) { mut v => action(mut v,s.print,"job","Open the job",false,.Host(.Open(c.made.clone()))) } }
+    }
+}
+
+priv fn verdict_lines(s: Desk, key: str, r: HostVerdict, mut v: ui.View<Action>) {
+    label(mut v,"subject","${short(r.subject.commit)} against ${short(r.subject.base)}")
+    if !r.fails.is_empty() { prose(s,mut v,"fails",listed(r.fails),grey(215)) }
+    if !r.asks.is_empty() { prose(s,mut v,"asks","A person has to look at this on the host:\n${listed(r.asks)}",grey(201)) }
+    passed_lines(s,key,r.passed,mut v)
+}
+
+/// The checks that went well stay folded, because nobody has to act on them.
+priv fn passed_lines(s: Desk, key: str, passed: Vec<str>, mut v: ui.View<Action>) {
+    if passed.is_empty() { return }
+    let fold = "passed:$key"
+    let out = is_out(s,fold,false)
+    v.row("passed",ui.Box {}) { mut v => action(mut v,s.print,"toggle","${if out { "Hide" } else { "Show" }} ${plural(passed.len(),"passed check")}",false,.Fold(fold)) }
+    if out { prose(s,mut v,"list",listed(passed),grey(170)) }
+}
+
+priv fn host_note(s: Desk, main: f32, mut v: ui.View<Action>) {
+    if s.hosts.note.is_empty() { return }
+    v.row("note",ui.Box { justify: .Center, pad: ui.Insets.xy(24.0,6.0) }) { mut v =>
+        v.col("text",ui.Box { w: .Fixed(measure(main)) }) { mut v => prose(s,mut v,"text",s.hosts.note,accent()) }
+    }
+}
+
+/// The message to an agent on the host. Its button names the host, because the work and its cost are there.
+priv fn host_composer(s: Desk, h: Host, main: f32, mut v: ui.View<Action>) {
+    let method = host_method(s)
+    if method.is_empty() { return }
+    let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0 })
+    v.row("composer",ui.Box { justify: .Center, pad: ui.Insets { left: 24.0, right: 24.0, top: 6.0, bottom: 16.0 } }) { mut v =>
+        v.col("box",ui.Box { w: .Fixed(measure(main)), style, gap: 2.0, pad: ui.Insets.xy(12.0,9.0) }) { mut v =>
+            let hint = match method { "start" => "Describe the change for ${h.socket}", "tell" => "Tell the agent something", _ => "Ask for something else, or for a correction" }
+            type_lines(s,s.hosts.draft,hint,1,false,mut v)
+            v.row("foot",ui.Box { align: .Center, pad: ui.Insets { left: 8.0, right: 0.0, top: 2.0, bottom: 0.0 } }) { mut v =>
+                v.text("keys",if method == "tell" { "Goes to the agent at work" } else { "Starts an agent there, with the host's own settings and limits" },ink(mut v,12.0,grey(105)))
+                v.space()
+                action(mut v,s.print,"send","Send to ${cut(h.server,16)}",true,.Submit)
+            }
+        }
+    }
+}
+
+priv fn host_home(s: Desk, h: Host, main: f32, mut v: ui.View<Action>) {
+    let width = measure(main)
+    host_bar(mut v,cut(host_name(h),50),{ mut v => v.text("session","Session ${cut(h.session,40)}",ink(mut v,13.0,grey(140))) },{ mut v => action(mut v,s.print,"edit","Edit host",false,.Host(.Change)) })
+    v.scroll("home",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
+        v.col("page",ui.Box { w: .Fixed(width), gap: 16.0 }) { mut v =>
+            host_banner(s,h,width,mut v)
+            if s.hosts.info is .Some(info) {
+                section(mut v,s.print,"what","What this host offers",width)
+                host_grants(s,info,width,mut v)
+                if host_checks(s) {
+                    section(mut v,s.print,"judge","Judge a commit there",width)
+                    gate_form(s,h,mut v)
+                    prose(s,mut v,"about","Commits are looked up on the host. Yours have to be pushed or copied there first. The verdict is for reading and never allows a merge.",grey(130))
+                }
+            } else if s.hosts.trouble.is_empty() { prose(s,mut v,"wait","Asking ${h.server} through Rex what it offers…",grey(150)) }
+            host_calls(s,h,"",width,mut v)
+        }
+    }
+    host_note(s,main,mut v)
+    host_composer(s,h,main,mut v)
+}
+
+priv fn host_job_view(s: Desk, h: Host, main: f32, mut v: ui.View<Action>) {
+    let width = measure(main)
+    let stage = open_stage(s)
+    let name = if host_job(s) is .Some(j) && !j.title.trim().is_empty() { first_line(j.title) } else if s.hosts.detail is .Some(d) { if d.title.is_empty() { first_line(d.task) } else { d.title.clone() } } else { s.hosts.open.clone() }
+    host_bar(mut v,clip(name,((main-260.0)/10.0).to_u64()),{ mut v =>
+        if stage is .Some(at) { v.text("stage",at.name(),ink(mut v,13.0,tone(at))) }
+        v.text("host",cut(host_name(h),40),ink(mut v,13.0,grey(140)))
+    },{ mut v =>
+        if stage == .Some(Stage.Working) && host_agents(s) { action(mut v,s.print,"stop","Stop agent on ${cut(h.server,16)}",false,.Host(.Stop(s.hosts.open.clone()))) }
+    })
+    v.scroll("job${s.hosts.open}",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
+        v.col("page",ui.Box { w: .Fixed(width), gap: 16.0 }) { mut v =>
+            host_banner(s,h,width,mut v)
+            if s.hosts.detail is .Some(j) { host_record(s,h,j,width,mut v) }
+            else { host_calls(s,h,s.hosts.open,width,mut v) }
+            if s.hosts.detail.is_none() && s.hosts.trouble.is_empty() { prose(s,mut v,"wait","Reading the job from ${h.server}…",grey(150)) }
+        }
+    }
+    host_note(s,main,mut v)
+    host_composer(s,h,main,mut v)
+}
+
+/// What the host wrote down about a job.
+priv fn host_record(s: Desk, h: Host, j: Job, width: f32, mut v: ui.View<Action>) {
+    let stage = host_stage(j.status,j.outcome)
+    bubble(s,mut v,"task",j.task.trim(),width,false)
+    track(mut v,s.print,stage,std.num.min(width/5.0,130.0),true)
+    if !j.after.is_empty() { v.row("before",ui.Box {}) { mut v => action(mut v,s.print,"open","‹ The job before this one",false,.Host(.Open(j.after.clone()))) } }
+    if !j.why.trim().is_empty() { prose(s,mut v,"why",j.why,grey(215)) }
+    if !j.fails.is_empty() {
+        section(mut v,s.print,"failsTitle","What the gate refused",width)
+        prose(s,mut v,"fails",listed(j.fails),grey(215))
+    }
+    if !j.asks.is_empty() {
+        section(mut v,s.print,"asksTitle","What needs approval",width)
+        prose(s,mut v,"asks",listed(["$a${if approved(j,a) { " (approved)" } else { "" }}" for a in j.asks]),grey(215))
+    }
+    if stage.waiting() { prose(s,mut v,"owner","Approving and merging happen in Altar on ${h.server}. A host never does that for another machine.",grey(150)) }
+    host_calls(s,h,j.id,width,mut v)
+    section(mut v,s.print,"recordTitle","Record",width)
+    v.col("record",ui.Box { w: .Fixed(width) }) { mut v =>
+        datum(mut v,"id","Job",j.id,grey(226))
+        datum(mut v,"worker","Agent",cut(worker(s,j),48),grey(226))
+        if !j.into.is_empty() { datum(mut v,"into","Meant for",cut(j.into,40),grey(226)) }
+        if !j.commit.is_empty() { datum(mut v,"commit","Commit",short(j.commit),grey(226)) }
+        if j.changes is .Some(c) { datum(mut v,"changes","Changes",change_summary(c),grey(226)) }
+        datum(mut v,"cost","Reported cost",dollars(j.cost_usd),grey(226))
+        if j.started > 0 { datum(mut v,"time",if j.ended > 0 { "Took" } else { "Runs for" },age(s,j),grey(226)) }
+    }
+    passed_lines(s,"job${j.id}",j.passed,mut v)
+    if host_checks(s) && !j.commit.is_empty() && !stage.busy() {
+        v.row("judge",ui.Box {}) { mut v => action(mut v,s.print,"gate","Run gate on ${short(j.commit)}",false,.Host(.Gate(j.commit.clone()))) }
+    }
+    label(mut v,"log","The host shares this record, but not the agent's log or the changed files.")
+}
+
+priv fn host_form(s: Desk, main: f32, mut v: ui.View<Action>) {
+    let width = std.num.min(measure(main),620.0)
+    let changes = s.hosts.editing.is_some()
+    v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, pad: ui.Insets.xy((main-width)*0.5,0.0) }) { mut v => v.text("title",if changes { "EDIT HOST" } else { "ADD A REX HOST" },heading(mut v,20.0)) }
+    rule(mut v,"under",false)
+    v.scroll("form",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
+        v.col("page",ui.Box { w: .Fixed(width), gap: 16.0 }) { mut v =>
+            prose(s,mut v,"about","Start `tools/altar-host serve PROJECT --name NAME` on the other machine first. The desk reaches it through Rex, with the servers and logins that Rex knows.",grey(160))
+            let names = [("Rex server","studio","The host's label in Rex, or a server address."),("Session","work","A session that exists there. It only carries the connection."),("Project socket","default","The --name that altar-host serve was started with."),("Socket folder, if it is another one",SOCKETS,"Only needed when altar-host serve was started with --socket-dir.")]
+            for i in 0..names.len() {
+                v.col("field$i",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    v.text("name",names[i].0,ink(mut v,13.0,grey(190)))
+                    v.text_field("value",names[i].1,s.hosts.fields[i],ui.FieldSpec { h: .Fixed(33.0), style: field_style(mut v,14.0,s.hosts.fields[i].value.is_empty()) }) { move change => .Host(.Field(i,move change)) }
+                    v.on_key(.Enter,ui.Mods {},.Host(.Save))
+                    v.on_key(.Escape,ui.Mods {},.Host(.Cancel))
+                    label(mut v,"note",names[i].2)
+                }
+            }
+            if !s.hosts.note.is_empty() { prose(s,mut v,"trouble",s.hosts.note,accent()) }
+            v.row("next",ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v,s.print,"save","Save and connect",true,.Host(.Save))
+                action(mut v,s.print,"cancel","Cancel",false,.Host(.Cancel))
+                v.space()
+                if changes { action(mut v,s.print,"remove","Remove from the desk",false,.Host(.Remove)) }
+            }
+        }
+    }
+}
