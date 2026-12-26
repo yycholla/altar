@@ -15,6 +15,7 @@ priv const MODEL: u64 = 4
 priv const AGENT: u64 = 5
 priv const EFFORT: u64 = 6
 priv const SPEED: u64 = 7
+priv const FILTER: u64 = 8
 
 /// The settings of a new task, with nothing chosen yet.
 priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in [project.clone(),"","2","30","","claude","",""]] }
@@ -23,6 +24,7 @@ priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in 
 
 /// The value of setting `i`, where the person is now.
 priv fn chosen(s: Desk, i: u64) -> str {
+    if i == FILTER { return s.filter_repo.clone() }
     if !s.setup { return setting(s,i) }
     let p = defaults_for(s.prefs,s.scope)
     let k = pick_of(p,p.agent)
@@ -34,6 +36,8 @@ priv fn defaults_for(p: Prefs, repo: str) -> Prefs {
     for o in p.overrides {
         if o.repo != repo { continue }
         match o.key {
+            "auto_archive" => out.auto_archive = o.value == "on" || o.value == "true"
+            "clear_worktrees" => out.clear_worktrees = o.value == "on" || o.value == "true"
             "instructions" => out.instructions = o.value.clone()
             "branch" => out.branch = if o.value == "default" { "" } else { o.value.clone() }
             "agent" => out.agent = o.value.clone()
@@ -78,6 +82,17 @@ priv fn idle_setting(s: Desk, i: u64) -> bool {
 
 /// Everything that the open list offers. Projects and branches come from the disk.
 priv fn all_choices(s: Desk) -> Vec<Choice> {
+    if s.menu == FILTER {
+        let list: Vec<Choice> = [Choice { value: "", title: "All projects" }]
+        let seen: Set<str> = Set.new()
+        for r in s.rows {
+            let repo = r.job.repo
+            if !repo.is_empty() && seen.insert(repo.clone()) {
+                list.push(Choice { value: repo.clone(), title: cut(project_name(repo),18), note: path_end(std.path.parent(repo) ?? "",19) })
+            }
+        }
+        return list
+    }
     let plain: Vec<(str,str)> = match s.menu {
         0 | 1 => return s.offers.clone()
         2 => [("1","$$1"),("2","$$2"),("5","$$5"),("10","$$10"),("20","$$20")]
@@ -112,6 +127,7 @@ priv fn choices(s: Desk) -> Vec<Choice> {
 priv fn meant(s: Desk) -> str {
     let typed = s.other.value.trim().clone()
     let list = choices(s)
+    if s.menu == FILTER { return if list.is_empty() { s.filter_repo.clone() } else { list[0].value.clone() } }
     if s.menu == DOLLARS || s.menu == MINUTES || typed.starts_with("/") || list.is_empty() { return typed }
     for c in list { if c.value == typed { return typed } }
     list[0].value.clone()
@@ -135,6 +151,7 @@ priv fn setting_text(s: Desk, i: u64) -> str {
 
 /// Where the field of setting `i` may stand: under a new task, on a phone, or in the settings.
 priv fn field_ids(i: u64) -> Vec<ui.Id> {
+    if i == FILTER { return [ui.key("all").child("desk").child("side").child("filters").child("project")] }
     let wide = main_id().child("under").child("options")
     let tall = main_id().child("welcome")
     let page = main_id().child("setup").child("page")
@@ -186,6 +203,7 @@ priv fn task_defaults(mut s: Desk) {
 priv fn choose(mut s: Desk, i: u64, value: str) -> Option<Order> {
     s.menu = NONE
     s.other.set("")
+    if i == FILTER { s.filter_repo = value.clone(); return .None }
     if s.setup {
         if i == PROJECT { select_scope(mut s,value); return .None }
         let own = "${chosen(s,AGENT)}."
@@ -211,14 +229,14 @@ priv fn menu_view(s: Desk, mut v: ui.View<Action>) {
     let want = tall*std.num.max(1,list.len()).to_f32()
     let up = below < std.num.min(want+tall+20.0,260.0) && above > below
     let high = std.num.clamp(want,tall,std.num.max(tall,std.num.min(360.0,(if up { above } else { below })-tall-30.0)))
-    let width = std.num.min(std.num.max(s.spot.w,if s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
+    let width = std.num.min(std.num.max(s.spot.w,if s.menu == FILTER || s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
     let left = std.num.max(8.0,std.num.min(s.spot.x,v.width()-width-8.0))
     v.stack("menu",ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape,ui.Mods {},.Menu(NONE))
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.rect("back",ui.Box { w: .Fill, h: .Fill, style: clear })
         // A number or a folder that was typed counts, unless Escape drops it. A search does not.
-        v.on_click(if s.menu == DOLLARS || s.menu == MINUTES || s.other.value.trim().starts_with("/") { .Typed } else { .Menu(NONE) })
+        v.on_click(if s.menu == DOLLARS || s.menu == MINUTES || s.menu != FILTER && s.other.value.trim().starts_with("/") { .Typed } else { .Menu(NONE) })
         v.decorative()
         v.col("down",ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.spacer("top",.Fixed(0.0),if up { .Fill } else { .Fixed(s.spot.y+s.spot.h+4.0) })
@@ -237,7 +255,7 @@ priv fn menu_rows(s: Desk, list: Vec<Choice>, tall: f32, high: f32, mut v: ui.Vi
     let now = chosen(s,i)
     v.scroll("list",ui.Box { w: .Fill, h: .Fixed(high) }) { mut v =>
         if list.is_empty() {
-            let what = match i { 0 => "project", 1 => "branch", _ => "model" }
+            let what = match i { 0 | 8 => "project", 1 => "branch", _ => "model" }
             let known = !all_choices(s).is_empty()
             v.row("none",ui.Box { h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(9.0,0.0) }) { mut v => v.text("text",if known { "No $what here has that name" } else { "No $what to choose from yet" },ink(mut v,13.0,grey(130))) }
         }
@@ -253,9 +271,9 @@ priv fn menu_rows(s: Desk, list: Vec<Choice>, tall: f32, high: f32, mut v: ui.Vi
             v.on_click(.Choose(i,c.value.clone()))
         }
     }
-    if i >= AGENT { return }
+    if i >= AGENT && i != FILTER { return }
     rule(mut v,"line",false)
-    let hint = match i { 0 => "Search, or type a folder", 1 => "Search, or type a commit", 4 => "Search, or type a model", _ => "Another number" }
+    let hint = match i { 8 => "Search projects", 0 => "Search, or type a folder", 1 => "Search, or type a commit", 4 => "Search, or type a model", _ => "Another number" }
     v.text_field("other",hint,s.other,ui.FieldSpec { h: .Fixed(tall-2.0), style: field_style(mut v,13.0,s.other.value.is_empty()) }) { move change => .Setting(move change) }
     v.on_key(.Enter,ui.Mods {},.Typed)
 }

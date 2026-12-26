@@ -239,6 +239,12 @@ Use `altar adopt COMMIT 0 --base REF` to create the first generated regression i
 
 Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` after building Altar. It exercises a real overflow in a callee, preservation of base policy and invalidation after a verifier change. Omit ANTT_ROOT to exercise Assay alone. Use a build with call support and the ASSAY_REFEREE interface. The referee snapshot follows library file links within the AnTT checkout. The core test suite runs without it.
 
+## Rebasing a job
+
+Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. No agent runs. Jobs requiring an independent agent review need a new agent run.
+
+If Git reports conflicts, Altar stops before creating a job. Resolve the change as one commit directly on the current target in a separate branch, then use `altar rebase JOB --resolved COMMIT`. This judges the entire supplied tree. Review the diff before merging. A later target change still blocks merge.
+
 ## Refreshing a verdict
 
 Merge checks the current verdict against the job and refuses changed findings or an expired verdict. Earlier versions' jobs need a fresh judgment. Choose *Rejudge* or run the following commands.
@@ -258,6 +264,20 @@ desk/build window   # makes ./altar-desk, which has to stay beside ./altar
 ```
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. Tree-sitter colors the code in them, and the tests on the gate's page. It knows Blood, Python, JavaScript, TypeScript, Rust, C, Bash and JSON, by the end of a file's name or by the program its first line names. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
+
+Use **All projects** to filter the inbox and archive by repository. The spending total covers all attempts in that project, including archived ones. New commits show file counts and lines added and removed since the job's base. The Changes tab includes live totals and counts binary files separately.
+
+Choose **Archive** on a finished chat to move it out of the inbox. Open **Archive** in the sidebar and choose **Restore** to bring it back. This keeps the conversation, branch, verdict, delivery history and metrics. A follow-up appears in the inbox with the earlier messages. The CLI takes the latest job ID in the conversation.
+
+```sh
+./altar archive JOB
+./altar restore JOB
+./altar set auto_archive on             # archive successful merges
+./altar set clear_worktrees on --repo . # clean up abandoned agent files
+./altar clear-worktree JOB              # clean up one finished job
+```
+
+Both settings start off. Change them under **Finished chats** in global or project settings. A normal run always removes its temporary checkout. After an interruption, recover the job first. With cleanup enabled, recovery, merging and archiving remove leftover temporary files, including uncommitted edits. Cleanup requires an Altar ownership marker and leaves the project's Git worktrees alone. Restoring a chat cannot recover deleted temporary files.
 
 Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 
@@ -406,7 +426,7 @@ After building the CLI, run `tests/merge.sh` for approval, recovery and concurre
 
 ## Project metrics
 
-Open **Dashboard** above the job list and select a project for weekly first-pass and merge counts, mean spend by agent and model, and follow-up suggestions. The CLI reports `weeks` by job start time from Monday at 00:00 UTC, `costs` for priced attempts per agent and model, `failures` ordered by affected attempts and `actions` for repeated failures, unstable results, missing prices and delivery problems. Each failed named check or test counts once per attempt's latest observations. A later successful rejudge can remove it from this snapshot. Mean costs exclude zero and incomplete reports. Compare similar workloads and check the sample counts.
+Open **Dashboard** above the job list and select a project for weekly first-pass and merge counts, failing checks, mean spend by agent and model, and follow-up suggestions. The CLI reports `weeks` by job start time from Monday at 00:00 UTC, `costs` for priced attempts per agent and model, `failures` ordered by affected attempts and `actions` for repeated failures, unstable results, missing prices and delivery problems. Each failed named check or test counts once per attempt's latest observations. A later successful rejudge can remove it from this snapshot. Mean costs exclude zero and incomplete reports. Compare similar workloads and check the sample counts.
 
 `altar metrics --repo DIR` returns local JSON for finished attempts. Select a project in desk settings for a summary. First-pass counts include original tasks with a recorded first verdict. Rejudging preserves that verdict. The `unstable` list and desk gate flag checks and tests that switched between passing and failing on consecutive judgments of one job with identical commit, base, toolchain, rules, policy, verifier and specification. Skips and approval requests are excluded. These signals warrant investigation. They do not establish a cause. Review seconds count from the first verdict to merge for timed merges. Proof counts cover the latest recorded claims per attempt. Reported dollars per merge divide all reported spend, including failed work, by merged jobs. Unpriced attempts are counted separately. Older records without timing or first verdicts stay out of those denominators.
 
@@ -501,7 +521,7 @@ Use the exact ask and round from `altar reviews`. Rejudging starts a new round, 
 
 Open **Dashboard** above the job list, or use `altar dashboard` for finished jobs across repositories. On a phone, choose **‹ All** to reach the list. The desk shows a snapshot. **Refresh** reloads the current report.
 
-Select a project to see **Quality**, **Policy** and **History**. Expand a policy check to see its command, services and read access. Skipped checks show the reason first. History lists the latest 20 decisions and their exceptions. Web reports use the same owner access as project settings.
+Projects stand in a table, the busiest first. A dash means that nothing was recorded, and a project without a single price has no cost per merge. Select one to see **Quality**, **Policy** and **History**. Quality charts first passes and deliveries for the last 12 weeks, or 8 on a phone. The height of a column is the number of judgments or delivery reports. Checks that passed and failed on the same commit are marked *Inconsistent*. Expand a policy check to see its command, services and read access. Skipped checks show the reason first. History lists the latest 20 decisions with their time, failures and exceptions, and opens the job if the desk still has it. Web reports use the same owner access as project settings.
 
 The quality report groups failure causes once per affected attempt per category. Weekly delivery totals count events by their own date. Mean time from merge to first delivery uses only jobs with both times, attributed to the delivery week. A later revert appears in the week it happened.
 

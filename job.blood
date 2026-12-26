@@ -5,6 +5,8 @@ namespace altar
 @derive(std.Json)
 pub struct Job {
     pub review_round: u64 = 0, pub reviews: Vec<Review> = [],
+    pub archived: bool = false, pub worktree: bool = false,
+    pub changes: Option<Changes> = .None,
     pub merge_verdict: Option<Verdict> = .None,
     pub deliveries: Vec<Delivery> = [],
     pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
@@ -107,6 +109,27 @@ priv fn snapshot(repo: str, base: str, work: str, env: Vec<str>) -> str needs { 
     git_env(work, all, ["write-tree"])?.trim().clone()
 }
 
+@derive(Copy, std.Json)
+pub struct Changes {
+    pub files: u64 = 0, pub added: u64 = 0, pub removed: u64 = 0, pub binary: u64 = 0,
+}
+
+/// Match the desk's base-to-candidate patch. With -z even tabs and newlines
+/// in filenames cannot introduce another record.
+priv fn change_counts(repo: str, base: str, commit: str) -> Changes needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    let stats = git(repo, ["diff","--no-ext-diff","--no-textconv","--no-renames","--numstat","-z",base.clone(),commit.clone(),"--"])?
+    let c = Changes {}
+    for record in paths(stats) {
+        let fields = record.split("\t")
+        if fields.len() < 3 { continue }
+        c.files += 1
+        if fields[0] == "-" { c.binary += 1; continue }
+        c.added += std.num.parse_u64(fields[0]) ?? 0
+        c.removed += std.num.parse_u64(fields[1]) ?? 0
+    }
+    c
+}
+
 /// What a job has changed since its base: its commit, or the agent's files as they are now.
 /// With `whole`, each changed file is there from its first line to its last.
 pub fn diff(state: str, id: str, whole: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
@@ -181,7 +204,8 @@ pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str, rep
     if old.into.is_empty() { fail Broken { why: "job $id is too old to go on from" } }
     // After a merge the next change starts from the branch as it is now.
     let base = if old.status == "merged" { commit_id(old.repo, old.into)? } else { old.base.clone() }
-    let start = if old.status == "merged" || old.commit.is_empty() { base.clone() } else { old.commit.clone() }
+    let start = if old.status == "unchanged" && !old.start.is_empty() { old.start.clone() }
+        else if old.status == "merged" || old.commit.is_empty() { base.clone() } else { old.commit.clone() }
     need_blood(old.repo, base)?
     let _ = combine(policy(tools)?, read_project(gate_file(old.repo, base)? ?? "{}")?)?
     let j = Job {
@@ -219,6 +243,8 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     let dir = make_dir()?
     defer drop_dir(dir)
     j.dir = dir.clone()
+    j.worktree = true
+    std.sys.write_text("$dir/.altar-job", j.id)?
     let root = policy(tools)?
     if root.max_spend_usd > 0.0 && !a.harness.counts_money() { fail Broken { why: "spending ceiling requires a priced harness" } }
     j.reserved_usd = a.budget_usd
@@ -226,6 +252,8 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     let done = try work_on(mut j, if brief.is_empty() { prompt.clone() } else { "$prompt\n\n$brief" }, tools, a, dir, home)
     if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
     if j.status != "committed" { j.ended = now() }
+    j.dir = ""
+    j.worktree = false
     j.save(state)?
     j
 }
@@ -240,6 +268,9 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         j.owner = owner(j.pid)
         j.reviews = current.reviews.clone()
         j.review_round = current.review_round + 1
+        j.archived = current.archived
+        j.dir = current.dir.clone()
+        j.worktree = current.worktree
         j.status = "judging"
         if j.last_outcome.is_empty() { j.last_outcome = current.outcome.clone() }
         j.clear_verdict()
@@ -384,6 +415,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
         advance(j, target)?
         if commit_id(j.repo, target)? != j.commit { fail Broken { why: "target changed during merge; recover job $id" } }
         j.status = "merged"
+        apply_history_settings(mut j)
         j.save(state)?
         j
     }?
@@ -454,6 +486,7 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
             return
         }
     }
+    j.changes = try change_counts(j.repo, j.base, id)
     let branch = "altar/${j.id}"
     // The empty old value makes Git refuse a branch that already exists.
     let _ = git(j.repo, ["update-ref", "refs/heads/$branch", id.clone(), ""])?
@@ -496,4 +529,65 @@ pub fn Job.record_outcome(mut j: Job, outcome: str, at: u64) {
     }
     j.last_outcome = outcome.clone()
     j.outcome = outcome.clone()
+}
+
+/// Replay the complete candidate delta without checking out either branch.
+/// An unchanged turn has no commit, but still points at the previous candidate.
+pub fn rebase_job(state: str, id: str, resolved: str) -> Job needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { GitError, std.sys.IoError, Broken } {
+    let old = load_job(state,id)?
+    let seen: Vec<str> = []
+    while old.status == "unchanged" && !old.after.is_empty() {
+        if seen.contains(old.id) { fail Broken { why: "cyclic job history" } }
+        seen.push(old.id.clone())
+        let parent = load_job(state,old.after)?
+        if parent.repo != old.repo || parent.into != old.into || parent.base != old.base { fail Broken { why: "different job target" } }
+        old = parent
+    }
+    if old.status != "committed" || old.into.is_empty() { fail Broken { why: "rebase requires an unmerged commit" } }
+    if acceptance(old.spec)?.independent_review { fail Broken { why: "a new independent review requires an agent run" } }
+    let repo = old.repo.clone()
+    let target = "refs/heads/${old.into}"
+    let base = commit_id(repo,target)?
+    need_blood(repo,base)?
+    let tree = if resolved.is_empty() {
+        let command = std.sys.command("/usr/bin/git")
+        command.args = ["-C",repo.clone(),"merge-tree","--write-tree","--name-only","--no-messages",
+            "--merge-base=${old.base}",base.clone(),old.commit.clone(),
+        ]
+        let result = std.sys.Process.run_status(command)?
+        if result.status == .Code(1) {
+            let lines = result.stdout.lines()
+            let paths = if lines.len() > 1 { std.text.join(lines.slice(1,lines.len()),", ") } else { old.branch.clone() }
+            fail Broken { why: "Conflicts in $paths. Resolve the changes on ${old.into} and run altar rebase $id --resolved COMMIT." }
+        }
+        if result.status != .Code(0) { fail GitError { why: "git merge-tree: ${result.stderr.trim()}" } }
+        result.stdout.trim().clone()
+    } else {
+        let commit = commit_id(repo,resolved)?
+        if git(repo,["show","-s","--format=%P",commit.clone()])?.trim() != base { fail Broken { why: "the resolution must be one commit directly on ${old.into}" } }
+        git(repo,["rev-parse","$commit^{tree}"])?.trim().clone()
+    }
+    if tree == git(repo,["rev-parse","$base^{tree}"])?.trim() { fail Broken { why: "no changes remain on ${old.into}" } }
+    let home = make_dir_in("$state/jobs")?
+    let key = base_name(home)
+    let branch = "altar/$key"
+    let message = "${title(old.task)}\n\nRebased from ${old.commit}\nAltar-Job: $key"
+    let who: Vec<str> = ["GIT_AUTHOR_NAME=altar","GIT_AUTHOR_EMAIL=altar@localhost","GIT_COMMITTER_NAME=altar","GIT_COMMITTER_EMAIL=altar@localhost"]
+    let commit = git_env(repo,who,["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
+    let changes = change_counts(repo,base,commit)?
+    let j = Job {
+        id: key, repo, base: base.clone(), start: base, after: id.clone(), into: old.into.clone(),
+        task: "Rebase and rerun gate", why: "Rebased ${old.branch} onto ${old.into}.", spec: old.spec.clone(),
+        agent: old.agent.clone(), model: old.model.clone(), effort: old.effort.clone(), fast: old.fast,
+        started: now(), status: "committed", branch, commit, changes: .Some(changes), cost_usd: 0.0, turns: 0,
+    }
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let latest = load_job(state,old.id)?
+        if latest.status != "committed" || latest.commit != old.commit || commit_id(j.repo,target)? != j.base {
+            fail Broken { why: "job or target changed during rebase" }
+        }
+        let _ = git(j.repo,["update-ref","refs/heads/${j.branch}",j.commit.clone(),""])?
+        j.save(state)?
+    }?
+    j
 }

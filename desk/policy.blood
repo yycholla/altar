@@ -60,10 +60,11 @@ priv struct GroupStats {
 priv struct Quality {
     priv attempts: u64, priv first_passes: u64, priv initial_judgments: u64, priv merged: u64,
     priv failures: Vec<Cluster> = [], priv unstable: Vec<str> = [], priv unpriced: u64, priv reported_usd: f64,
+    priv delivered: u64 = 0, priv delivery_failed: u64 = 0, priv reverted: u64 = 0,
     priv clusters: Vec<Cluster> = [], priv delivery_weeks: Vec<DeliveryStats> = [], priv weeks: Vec<GroupStats>, priv costs: Vec<GroupStats>, priv actions: Vec<str> }
 
 @derive(std.Json)
-priv struct AuditRow { priv commit: str, priv policy: str, priv outcome: str, priv exceptions: Vec<str> }
+priv struct AuditRow { priv at: u64 = 0, priv failed: Vec<str> = [], priv commit: str, priv policy: str, priv outcome: str, priv exceptions: Vec<str> }
 @derive(std.Json)
 priv struct AuditReport { priv decisions: Vec<AuditRow>, priv passed: u64, priv failed: u64, priv review: u64, priv exceptions: u64 }
 
@@ -74,91 +75,162 @@ priv struct DeliveryStats { priv start: u64, priv delivered: u64, priv failed: u
 @derive(std.Json)
 priv struct Comparison {
     priv repo: str, priv attempts: u64, priv merged: u64, priv first_passes: u64, priv initial_judgments: u64,
-    priv delivered: u64, priv delivery_failed: u64, priv reverted: u64, priv unpriced: u64, priv reported_usd_per_merge: Option<f64>,
+    priv delivered: u64, priv delivery_failed: u64, priv reverted: u64, priv unpriced: u64, priv reported_usd: f64 = 0.0, priv reported_usd_per_merge: Option<f64>,
 }
 
 priv fn origin(root: Vec<str>, project: Vec<str>, name: str) -> str {
     if root.contains(name) { "Root" } else if project.contains(name) { "Project" } else { "Profile" }
 }
 
+/// The policy that the gate applies: the checks first, then who has to approve what, then the limits.
 priv fn policy_view(s: Desk, p: PolicyView, width: f32, mut v: ui.View<Action>) {
     let r = p.root
     let e = p.effective
-    datum(mut v,"base","Effective policy",cut(p.base,12),wax())
-    datum(mut v,"version","Root version",cut(r.version,20),grey(220))
+    v.text_box("base","At commit ${cut(p.base,12)}, with root policy version ${cut(r.version,20)}.",.Fill,.Hug,ink(mut v,13.0,grey(160)))
     let skipped = e.checks.filter { c => !c.skip.is_empty() }
     if !skipped.is_empty() {
-        section(mut v,s.print,"exceptions","Skipped checks",width)
+        part(mut v,"exceptions","Skipped checks","")
         for i in 0..skipped.len() {
-            prose(mut v,"skip$i",skipped[i].name,accent())
-            prose(mut v,"why$i",skipped[i].skip,grey(205))
+            v.col("skip$i",ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets.xy(10.0,10.0) }) { mut v =>
+                prose(mut v,"name",skipped[i].name,accent())
+                prose(mut v,"why",skipped[i].skip,grey(205))
+            }
         }
     }
-    section(mut v,s.print,"checks","Gate checks",width)
-    if e.checks.is_empty() { prose(mut v,"empty","Only the built-in gate checks apply.",grey(165)) }
+    part(mut v,"checks","Gate checks","")
+    if e.checks.is_empty() { v.row("empty",ui.Box { pad: ui.Insets.xy(10.0,10.0) }) { mut v => prose(mut v,"text","Only the built-in gate checks apply.",grey(165)) } }
+    let table = width >= 640.0
+    if table && !e.checks.is_empty() { column_names(mut v,"",[("From",80.0),("Result",90.0),("Time limit",90.0),("",12.0)],16.0,10.0) }
     for i in 0..e.checks.len() {
         let c = e.checks[i]
         let source = if r.checks.any({ x => x.name == c.name }) { "Root" } else if p.project.checks.any({ x => x.name == c.name }) { "Project" } else { "Profile" }
         let mode = if !c.skip.is_empty() { "Skipped" } else if c.block { "Required" } else { "Advisory" }
         let key = "check:${s.board.repo}:${c.name}"
         let out = is_out(s,key,false)
-        let style = v.style(ui.Style { bg: .Some(grey(17)), hover_bg: .Some(grey(31)), pad: ui.Insets.xy(12.0,10.0) })
-        v.col("check$i",ui.Box { w: .Fill, style, gap: 6.0 }) { mut v =>
-            datum(mut v,"title",c.name,if out { "−" } else { "+" },grey(210))
-            v.text("meta","$source    $mode    ${c.minutes} min",ink(mut v,13.0,if c.skip.is_empty() { wax() } else { accent() }))
+        v.row("check$i",ui.Box { w: .Fill, gap: 16.0, align: .Center, style: row_style(mut v) }) { mut v =>
+            v.col("title",ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.text_box("name",c.name,.Fill,.Hug,ink(mut v,14.0,grey(226)))
+                if !table { label(mut v,"meta","$source, ${std.text.ascii_lower_str(mode)}, ${c.minutes} min") }
+            }
+            if table {
+                for (name,value,wide) in [("source",source.clone(),80.0f32),("mode",mode.clone(),90.0),("time","${c.minutes} min",90.0)] {
+                    v.row(name,ui.Box { w: .Fixed(wide), justify: .End }) { mut v => v.text("text",value,ink(mut v,13.0,if name == "mode" && mode == "Skipped" { accent() } else { grey(175) })) }
+                }
+            }
+            v.row("sign",ui.Box { w: .Fixed(12.0), justify: .End }) { mut v => v.text("text",if out { "−" } else { "+" },ink(mut v,14.0,grey(160))) }
         }
         v.on_click(.Fold(key))
         if out {
-            if !c.description.trim().is_empty() { prose(mut v,"description$i",c.description.trim(),grey(214)) }
-            block(mut v,"run$i",c.run,grey(222))
-            for j in 0..c.reads.len() { datum(mut v,"read$i-$j",c.reads[j],"Read access",grey(170)) }
-            for j in 0..c.services.len() { datum(mut v,"service$i-$j",c.services[j],"Service",grey(170)) }
+            v.col("run$i",ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 14.0 } }) { mut v =>
+                if !c.description.trim().is_empty() { prose(mut v,"description",c.description.trim(),grey(214)) }
+                block(mut v,"command",c.run,grey(222))
+                for j in 0..c.reads.len() { datum(mut v,"read$j",c.reads[j],"Read access",grey(170)) }
+                for j in 0..c.services.len() { datum(mut v,"service$j",c.services[j],"Service",grey(170)) }
+            }
         }
-    }
-    if !e.guard.is_empty() {
-        section(mut v,s.print,"guard","Paths requiring approval",width)
-        for i in 0..e.guard.len() { datum(mut v,"guard$i",e.guard[i],origin(r.guard,p.project.guard,e.guard[i]),wax()) }
+        hairline(mut v,"below$i")
     }
     let controls: Vec<str> = []
     policy_checks("Root",r,mut controls)
     policy_checks("Project",p.project,mut controls)
-    if !controls.is_empty() || !e.profiles.is_empty() || !e.prove.is_empty() || e.min_proof_percent > 0 || !r.referee_path.is_empty() {
-        section(mut v,s.print,"proof","Engineering rules",width)
-        if e.min_proof_percent > 0 { datum(mut v,"coverage","Minimum proof coverage","${e.min_proof_percent}%",wax()) }
-        if !r.referee_path.is_empty() { datum(mut v,"referee","Root referee","AnTT",wax()) }
-        for i in 0..e.profiles.len() { datum(mut v,"profile$i",e.profiles[i],origin(r.profiles,p.project.profiles,e.profiles[i]),wax()) }
-        for i in 0..e.prove.len() { datum(mut v,"prove$i",e.prove[i],"Assay",grey(180)) }
-        for i in 0..controls.len() { prose(mut v,"control$i",controls[i],grey(210)) }
+    let rules = !controls.is_empty() || !e.profiles.is_empty() || !e.prove.is_empty() || e.min_proof_percent > 0 || !r.referee_path.is_empty()
+    let wide = width >= 860.0 && (rules || !e.guard.is_empty())
+    let half = if wide { (width-48.0)*0.5 } else { width }
+    beside(mut v,"rest",wide) { mut v =>
+        if rules || !e.guard.is_empty() { rules_part(p,controls,rules,half,mut v) }
+        limits_part(r,half,mut v)
     }
-    section(mut v,s.print,"limits","Root limits",width)
-    datum(mut v,"time","Time per task",if r.max_minutes == 0 { "No ceiling" } else { "${r.max_minutes} min" },grey(220))
-    datum(mut v,"budget","Budget per task",if r.max_budget == 0.0 { "No ceiling" } else { dollars(r.max_budget) },grey(220))
-    if r.max_spend_usd > 0.0 { datum(mut v,"spend","Cumulative budget",dollars(r.max_spend_usd),wax()) }
-    if r.max_agents > 0 { datum(mut v,"agents","Agent slots","${r.max_agents}",grey(220)) }
-    if r.log_retention_days > 0 { datum(mut v,"logs","Log retention","${r.log_retention_days} days",grey(220)) }
-    for (name,n) in [("Memory",r.max_memory_mib),("Disk",r.max_disk_mib),("Log",r.max_log_mib),("File",r.max_file_mib),("Address space",r.max_address_mib)] {
-        if n > 0 { datum(mut v,name,name,"$n MiB",grey(220)) }
-    }
-    if r.reproducible || !r.signing_key.is_empty() { datum(mut v,"builds","Reproducible builds","Required",wax()) }
-    if !r.signing_key.is_empty() { datum(mut v,"signed","Signed releases","Required",wax()) }
     if !r.instructions.is_empty() {
-        section(mut v,s.print,"instructions","Root instructions",width)
-        prose(mut v,"body",r.instructions,grey(205))
+        part(mut v,"instructions","Root instructions","")
+        space_below(mut v)
+        v.row("body",ui.Box { w: .Fill, pad: ui.Insets.xy(10.0,6.0) }) { mut v => prose(mut v,"text",r.instructions,grey(205)) }
     }
+}
+
+priv fn rules_part(p: PolicyView, controls: Vec<str>, rules: bool, width: f32, mut v: ui.View<Action>) {
+    let r = p.root
+    let e = p.effective
+    v.col("left",ui.Box { w: .Fixed(width) }) { mut v =>
+        if !e.guard.is_empty() {
+            part(mut v,"guard","Paths requiring approval","")
+            space_below(mut v)
+            for i in 0..e.guard.len() { datum(mut v,"guard$i",e.guard[i],origin(r.guard,p.project.guard,e.guard[i]),grey(160)) }
+        }
+        if rules {
+            part(mut v,"proof","Engineering rules","")
+            space_below(mut v)
+            if e.min_proof_percent > 0 { datum(mut v,"coverage","Minimum proof coverage","${e.min_proof_percent}%",grey(226)) }
+            if !r.referee_path.is_empty() { datum(mut v,"referee","Root referee","AnTT",grey(226)) }
+            for i in 0..e.profiles.len() { datum(mut v,"profile$i","Profile ${e.profiles[i]}",origin(r.profiles,p.project.profiles,e.profiles[i]),grey(160)) }
+            for i in 0..e.prove.len() { datum(mut v,"prove$i",e.prove[i],"Assay",grey(160)) }
+            for i in 0..controls.len() { v.row("control$i",ui.Box { w: .Fill, pad: ui.Insets.xy(10.0,6.0) }) { mut v => prose(mut v,"text",controls[i],grey(195)) } }
+        }
+    }
+}
+
+priv fn limits_part(r: Rules, width: f32, mut v: ui.View<Action>) {
+    v.col("right",ui.Box { w: .Fixed(width) }) { mut v =>
+        part(mut v,"limits","Root limits","")
+        space_below(mut v)
+        datum(mut v,"time","Time per task",if r.max_minutes == 0 { "No ceiling" } else { "${r.max_minutes} min" },grey(226))
+        datum(mut v,"budget","Budget per task",if r.max_budget == 0.0 { "No ceiling" } else { dollars(r.max_budget) },grey(226))
+        if r.max_spend_usd > 0.0 { datum(mut v,"spend","Cumulative budget",dollars(r.max_spend_usd),grey(226)) }
+        if r.max_agents > 0 { datum(mut v,"agents","Agent slots","${r.max_agents}",grey(226)) }
+        if r.log_retention_days > 0 { datum(mut v,"logs","Log retention","${r.log_retention_days} days",grey(226)) }
+        for (name,n) in [("Memory",r.max_memory_mib),("Disk",r.max_disk_mib),("Log",r.max_log_mib),("File",r.max_file_mib),("Address space",r.max_address_mib)] {
+            if n > 0 { datum(mut v,name,name,"$n MiB",grey(226)) }
+        }
+        if r.reproducible || !r.signing_key.is_empty() { datum(mut v,"builds","Reproducible builds","Required",grey(226)) }
+        if !r.signing_key.is_empty() { datum(mut v,"signed","Signed releases","Required",grey(226)) }
+    }
+}
+
+/// The room between the line of a part and what has no padding of its own.
+priv fn space_below(mut v: ui.View<Action>) { v.spacer("room",.Fill,.Fixed(5.0)) }
+
+/// The commit's job, if the desk still has it.
+priv fn judged_job(s: Desk, commit: str) -> str {
+    for r in s.rows { if !commit.is_empty() && r.job.commit == commit { return r.job.id.clone() } }
+    ""
+}
+
+priv fn long_ago(now: u64, at: u64) -> str {
+    if at == 0 { return "" }
+    let age = std.num.max(now,at)-at
+    if age < 60 { "just now" } else if age < 3600 { "${age/60} min ago" } else if age < 172800 { "${age/3600} h ago" } else { "${age/86400} days ago" }
 }
 
 priv fn audit_view(s: Desk, a: AuditReport, width: f32, mut v: ui.View<Action>) {
     if a.decisions.is_empty() { prose(mut v,"empty","No gate decisions recorded yet.",grey(185)); return }
-    datum(mut v,"passed","Passed","${a.passed}",moss())
-    datum(mut v,"failed","Failed","${a.failed}",accent())
-    datum(mut v,"review","Needs review","${a.review}",wax())
-    datum(mut v,"exceptions","Exceptions","${a.exceptions}",grey(225))
-    section(mut v,s.print,"recent","Latest 20 decisions",width)
-    for i in 0..std.num.min(a.decisions.len(),20) {
+    let total = a.passed+a.failed+a.review
+    figures(mut v,[
+        Fact { name: "Passed", value: "${a.passed}", note: "of ${plural(total,"decision")}" },
+        Fact { name: "Failed", value: "${a.failed}", note: percent(a.failed,total) },
+        Fact { name: "Needs review", value: "${a.review}", note: percent(a.review,total) },
+        Fact { name: "Exceptions", value: "${a.exceptions}", note: if a.exceptions == 0 { "No check was skipped" } else { "Skipped by root policy" } },
+    ],width)
+    let shown = std.num.min(a.decisions.len(),20)
+    part(mut v,"recent","Decisions",if a.decisions.len() > shown { "latest $shown of ${a.decisions.len()}" } else { "" })
+    let table = width >= 640.0
+    for i in 0..shown {
         let row = a.decisions[a.decisions.len()-1-i]
         let version = if (try std.json.decode<Rules>(row.policy)) is .Ok(p) { p.version.clone() } else { "unknown" }
-        datum(mut v,"decision$i",cut(row.commit,12),row.outcome,sign(row.outcome).1)
-        label(mut v,"version$i","Policy ${cut(version,24)}")
-        for j in 0..row.exceptions.len() { prose(mut v,"exception$i-$j",row.exceptions[j],wax()) }
+        let job = judged_job(s,row.commit)
+        let title = if job.is_empty() { "Commit ${short(row.commit)}" } else { chat_name(s,job) }
+        let (word,color) = match row.outcome { "pass" => ("Passed",wax()), "fail" => ("Failed",accent()), "ask" => ("Review",grey(249)), _ => (row.outcome.clone(),grey(160)) }
+        let when = long_ago(s.now,row.at)
+        v.row("decision$i",ui.Box { w: .Fill, gap: 16.0, style: row_style(mut v) }) { mut v =>
+            v.text_box("outcome",word,.Fixed(58.0),.Hug,ink(mut v,14.0,color))
+            v.col("what",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                v.text_box("title",clip(title,90),.Fill,.Hug,ink(mut v,14.0,grey(226)))
+                for j in 0..row.failed.len() { v.text_box("fail$j",clip(first_line(row.failed[j]),160),.Fill,.Hug,ink(mut v,12.0,grey(175))) }
+                for j in 0..row.exceptions.len() { v.text_box("exception$j",row.exceptions[j],.Fill,.Hug,ink(mut v,12.0,wax())) }
+                let about = if job.is_empty() { "policy ${cut(version,24)}" } else { "${short(row.commit)}, policy ${cut(version,24)}" }
+                label(mut v,"about",if table || when.is_empty() { about } else { "$when, $about" })
+            }
+            if table && !when.is_empty() { label(mut v,"when",when) }
+        }
+        if !job.is_empty() { v.on_click(.Open(job)) }
+        hairline(mut v,"below$i")
     }
 }
