@@ -84,7 +84,8 @@ def save(source, dest):
     shutil.copyfile(source, dest)
     dest.chmod(source.stat().st_mode & 0o700)
 
-def write_snapshot(root):
+def write_snapshot(root, scheduled=False):
+    gaps = {"active_jobs": [], "missing_repositories": []}
     if not STATE.is_dir():
         raise ValueError("no Altar state")
     state = root/"state/altar"
@@ -98,7 +99,10 @@ def write_snapshot(root):
         for job, release in jobs(STATE):
             if job["status"] in ("running", "merging", "judging") or (
                     release and not release.get("path") and not release.get("error")):
-                raise ValueError("busy or interrupted job " + job["id"])
+                if not scheduled:
+                    raise ValueError("busy or interrupted job " + job["id"])
+                gaps["active_jobs"].append(job["id"])
+                continue
             repo = job["repo"]
             repos.setdefault(repo, f"repo-{len(repos)}.bundle")
             for name in ("job.json", "gate.json", "release.json"):
@@ -117,11 +121,21 @@ def write_snapshot(root):
             for repo in read(config/"settings.json").get("projects", []):
                 repos.setdefault(repo, f"repo-{len(repos)}.bundle")
         for provenance in STATE.glob("releases/*/*/provenance.json"):
+            if provenance.parent.parent.name in gaps["active_jobs"]:
+                continue
             for p in provenance.parent.rglob("*"):
                 if p.is_symlink() or not p.is_dir():
                     save(p, state/p.relative_to(STATE))
-        for repo, name in repos.items():
-            subprocess.run(["git", "-C", repo, "bundle", "create", root/name, "--all"], check=True)
+    # Do not hold admission and verdict locks during potentially long Git copies.
+    for repo, name in list(repos.items()):
+        if not Path(repo).is_absolute() or not Path(repo).is_dir():
+            if not scheduled:
+                raise ValueError(f"missing or ambiguous repository {repo}")
+            gaps["missing_repositories"].append(repo)
+            del repos[repo]
+            continue
+        subprocess.run(["git", "-C", repo, "bundle", "create", root/name, "--all"], check=True)
+    (root/"gaps.json").write_text(json.dumps(gaps))
     (root/"repositories.json").write_text(json.dumps(repos))
     (root/"manifest.json").write_text(json.dumps(dict(version=1, files=inventory(root)), sort_keys=True))
 
@@ -166,13 +180,15 @@ def drill(src, altar):
                     for oid in (job["base"], job["commit"]):
                         if oid:
                             subprocess.run(["git", "-C", mirror, "cat-file", "-e", "--", oid+"^{commit}"], check=True)
-        if any(j["repo"] not in repos for j, _ in records):
+        gaps = read(root/"gaps.json") if (root/"gaps.json").exists() else {}
+        missing = gaps.get("missing_repositories", [])
+        if any(j["repo"] not in repos and j["repo"] not in missing for j, _ in records):
             raise ValueError("missing repository")
         env = dict(os.environ, XDG_STATE_HOME=str(root/"state"), XDG_CONFIG_HOME=str(root/"config"))
         report = json.loads(subprocess.check_output([altar, "dashboard"], env=env))
         if sum(row["attempts"] for row in report) != len(records):
             raise ValueError("dashboard job count mismatch")
-        print(json.dumps(dict(snapshot=str(src), jobs=len(records), repositories=len(repos), drill="passed")))
+        print(json.dumps(dict(snapshot=str(src), jobs=len(records), repositories=len(repos), gaps=gaps, drill="partial" if any(gaps.values()) else "passed")))
 
 def main():
     os.umask(0o077)
@@ -197,7 +213,7 @@ def main():
         parser.error("store backups outside Altar data")
     if a.cmd == "maintain":
         dest /= datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    publish(dest, write_snapshot)
+    publish(dest, lambda root: write_snapshot(root, scheduled=a.cmd == "maintain"))
     if a.cmd == "maintain":
         drill(dest, a.altar)
     else:

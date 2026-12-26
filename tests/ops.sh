@@ -52,3 +52,13 @@ unlink "$snap/link"
 echo changed >> "$snap/state/altar/jobs/demo/job.json"
 reject restore "$snap" "$tmp/bad"
 test ! -e "$tmp/bad"
+record judging
+ops maintain "$tmp/partial" > "$tmp/report"
+grep -q '"active_jobs": \["demo"\]' "$tmp/report"
+record merged
+mv "$repo" "$tmp/moved"
+reject backup "$tmp/missing"
+ops maintain "$tmp/incomplete" > "$tmp/report"
+grep -q '"drill": "partial"' "$tmp/report"
+grep -q '"jobs": 1' "$tmp/report"
+grep -Fq "$repo" "$tmp/report"
