@@ -773,3 +773,28 @@ The client restores stdout, stderr and the exit code. Transport failures return 
 
 `tests/host.sh` exercises the built CLI with disposable repositories, a stub
 agent and, when installed, an isolated Rex server.
+
+### A live job panel in Rex
+
+With the Altar CLI installed on the job's machine, open a Rex terminal block
+for a job in that account. These examples use the Rex session `work` on
+`studio`. Replace `JOB` with an ID from the host's `jobs` result.
+
+```sh
+rex -S studio window new -s work Altar -- altar panel JOB
+rex -S studio split -s work --split=right -- altar panel JOB
+```
+
+The Blood panel reads the job every two seconds and redraws on changes. It
+shows the branch, commit and reasons for failure or approval. Ctrl+C closes
+the panel without stopping the job. The panel reads the local Altar state of
+the account running the terminal, so give it the same XDG state directory
+as the host service.
+
+The panel uses Rex's built-in terminal block and reports status through
+[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status).
+Rex can show progress and approval indicators on the tab. A custom graphical
+block would additionally need Rex's plugin registration and rendering
+protocol. The public [server API](https://www.superlogical.com/rex/docs/reference/api)
+describes how to create blocks from registered flavors. The panel requires
+no plugin installation.

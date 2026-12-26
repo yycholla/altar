@@ -1,0 +1,58 @@
+namespace altar
+
+/// Display user and agent text without letting it issue terminal commands.
+priv fn panel_line(text: str, limit: u64 = 72) -> str {
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= limit { out.push("…"); break }
+        if c < 32 || (c >= 127 && c <= 159) { out.push(" ") }
+        else { std.text.push_scalar(mut out,c) }
+    }
+    out
+}
+
+/// Rex tracks the foreground program through OSC 7501. Only fixed values
+/// enter the control sequence. The title and details stay on the screen.
+priv fn panel_frame(j: Job, interrupted: bool) -> str {
+    let (state,colour,label) = if interrupted { ("error","31","Interrupted") }
+        else if j.working() { ("working","36",j.status.clone()) }
+        else if j.status == "stopped" { ("idle","90","Stopped") }
+        else if j.status == "merged" { ("done","32","Merged") }
+        else if j.status == "failed" || j.outcome == "fail" { ("error","31","Failed") }
+        else if j.status == "proposed" || j.outcome == "ask" { ("blocked:kind=permission","33","Needs approval") }
+        else if j.outcome == "pass" { ("done","32","Passed") }
+        else { ("idle","37",j.status.clone()) }
+    let esc = "\u{1b}"
+    let out = "$esc]7501;state=$state:app=altar$esc\\$esc[H$esc[2J"
+    out.push("$esc[1mALTAR$esc[0m   $esc[${colour}m${panel_line(label)}$esc[0m   ${panel_line(j.id)}\n\n")
+    out.push("${panel_line(if j.title.is_empty() { j.task } else { j.title })}\n\n")
+    out.push("Project   ${panel_line(j.repo,60)}\nAgent     ${panel_line(j.agent)}   ${j.turns} turns\n")
+    if !j.branch.is_empty() { out.push("Branch    ${panel_line(j.branch,60)}\n") }
+    if !j.commit.is_empty() { out.push("Commit    ${panel_line(j.commit,12)}\n") }
+    if !j.why.is_empty() { out.push("\n${panel_line(j.why)}\n") }
+    let notes = if j.outcome == "ask" { j.asks } else { j.fails }
+    for i in 0..std.num.min(notes.len(),5) { out.push("  · ${panel_line(notes[i],65)}\n") }
+    out.push("\n$esc[2mWatching this job · Ctrl+C closes the panel$esc[0m\n")
+    out
+}
+
+priv fn watch_job(id: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
+    let state = own_folder(root)
+    let last = ""
+    while true {
+        let j = load_job(state,id)?
+        let frame = panel_frame(j,j.working() && !j.live())
+        if frame != last {
+            std.sys.Stdio.write_out(frame)?
+            last = frame
+        }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+    0
+}
+
+test "panel cannot emit terminal controls from job data" {
+    assert panel_line("one\u{1b}]7501;state=error\u{7}\ntwo") == "one ]7501;state=error  two"
+    assert panel_line("αβγ",4) == "αβ…"
+}

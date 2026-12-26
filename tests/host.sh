@@ -101,6 +101,44 @@ if command -v rex >/dev/null; then
     rexpid=$!
     ready "$tmp/rex.sock"
     sid=$(rex -S "$addr" --autostart=false new probe --shell=none -- sleep 300)
+    python3 - "$addr" "$sid" "$bin" "$jobs" <<'PANEL'
+import json, os, pathlib, subprocess, sys, time
+addr, session, binary, jobs = sys.argv[1:]
+def rex(*args):
+    return subprocess.check_output(["rex", "-S", addr, "--autostart=false", *args], text=True)
+
+job = pathlib.Path(jobs) / "live/job.json"
+data = json.loads(job.read_text())
+def update(status, outcome):
+    data.update(status=status, outcome=outcome, pid=os.getpid(), owner="")
+    stage = job.with_suffix(".new")
+    stage.write_text(json.dumps(data))
+    stage.replace(job)
+
+update("running", "")
+window = json.loads(rex("window", "new", "-s", session, "Altar", "--json", "--shell=none",
+                        "--env", "XDG_STATE_HOME", "--", binary, "panel", "live"))
+block = window["block_ids"][0]
+def check(expected):
+    until = time.monotonic() + 8
+    while True:
+        result = json.loads(rex("block", "call", "-b", block, "program_status"))
+        if any(r["state"] == expected and r["app"] == "altar" for r in result.get("records", [])):
+            return
+        assert time.monotonic() < until, (expected, result, rex("capture", "-b", block))
+        time.sleep(.15)
+
+check("working")
+update("committed", "ask")
+check("blocked")
+update("committed", "fail")
+check("error")
+update("committed", "pass")
+check("done")
+screen = rex("capture", "-b", block)
+assert "Passed" in screen and "live" in screen, screen
+print(screen.strip())
+PANEL
     client=("$host" rex "$addr" "$sid" --socket-dir "$HOME/.altar-host")
     expect 0 "${client[@]}" job "$first"
     grep -q "$first" "$tmp/result"

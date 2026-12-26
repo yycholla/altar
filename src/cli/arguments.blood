@@ -2,6 +2,7 @@ namespace altar
 
 priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
        altar host DIR [--checks BASE] [--agents]
+       altar panel JOB
        altar propose TASK [--base REF] [--repo DIR] [--json] [AGENT...]
        altar reject JOB [--json]
        altar implement JOB --approve [--json] [AGENT...]
@@ -42,6 +43,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar add|forget DIR
 
   host    handle one host API request on stdin for DIR (see tools/altar-host)
+  panel   watch a job in a terminal and report its state to Rex
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
   propose draft manual acceptance criteria for a new text task and wait for approval
