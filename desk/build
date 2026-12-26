@@ -109,5 +109,5 @@ case "${1:-}" in
       if [[ $now != "$last" ]]; then last=$now; "$here/build" page || true; echo "waiting for changes in desk/"; fi
       sleep 0.5
     done ;;
-  *) window "$@" & page; wait $! ;;
+  *) window "$@" & window_pid=$!; page; wait "$window_pid" ;;
 esac

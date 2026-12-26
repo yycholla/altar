@@ -12,6 +12,7 @@ priv struct Changes { priv files: u64, priv added: u64, priv removed: u64, priv 
 /// What `altar` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
+    priv queue_note: str = "", priv queued: bool = false,
     priv title: str = "",
     priv review_round: u64 = 0, priv reviews: Vec<Review> = [],
     priv changes: Option<Changes> = .None, priv archived: bool = false, priv worktree: bool = false,

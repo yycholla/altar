@@ -626,3 +626,45 @@ test "generated chat names keep the original task" {
     s.rows = [Row { job: next, stage: .Working },s.rows[0].clone()]
     assert chat_name(s,"b") == "New feature" && s.rows[1].job.task.starts_with("Add a thing")
 }
+
+/// The owner can assemble a queue across chats. Only the explicit final action authorizes it.
+test "queue approval keeps selection order and rejects stale or cross-project rows" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("committed","pass")
+        s.page = true
+        s.tab = 2
+        s.rows[0].job.commit = "0123456789ab"
+        s.rows[0].job.asks = []
+        let second = s.rows[0].clone()
+        second.job.id = "b"
+        s.rows.push(second)
+        let book = ui.Scene.open<Action>(512,wide,3000.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let page = main_id().child("gatea").child("page")
+        let add = page.child("pick").child("add")
+        let submit = page.child("queue").child("submit")
+        s.can_publish = false
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(add) is .None
+        s.can_publish = true
+        s.queue = ["b"]
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(add) is .Some(_)
+        book.input_with(mut s,.Activate { id: add },draw,page_update)
+        assert s.queue == ["b","a"] && s.order.verb.is_empty()
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(submit) is .Some(_)
+        book.input_with(mut s,.Activate { id: submit },draw,page_update)
+        assert order_args(s.order) == Option.Some(["queue","b","a"])
+        s.waiting = false
+        s.rows[1].job.repo = "/other"
+        assert submit_queue(s) is .None
+        s.rows[1].job.repo = "/p/thing"
+        s.rows[1].stage = .Ask
+        assert submit_queue(s) is .None
+        assert order_args(Order { verb: "queue", job: "a", ids: ["a","--approve"] }) is .None
+    }
+}

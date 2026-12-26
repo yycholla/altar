@@ -584,7 +584,7 @@ priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
         action(mut v,s.print,"merge",if r.stage == .Ask { "Approve and merge" } else { "Merge now" },true,.Merge)
     } else if r.job.status == "committed" {
         action(mut v,s.print,"judge","Rejudge",false,.Rejudge)
-        if r.stage.waiting() { action(mut v,s.print,"merge","Merge into ${r.job.into}",true,.Confirm(true)) }
+        if r.stage.waiting() && !r.job.queued && !s.rows.any({ other => other.job.after == r.job.id }) { action(mut v,s.print,"merge","Merge into ${r.job.into}",true,.Confirm(true)) }
     }
     else if r.stage == .Lost { action(mut v,s.print,"recover","Recover",false,.Recover) }
     else if r.stage == .Working { action(mut v,s.print,"stop","Stop agent",false,.Stop) }

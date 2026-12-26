@@ -1,0 +1,212 @@
+namespace altar
+
+/// A pull request starts at the first turn after the last merge. Existing chats need no migration.
+@derive(std.Json)
+priv struct PullRequest {
+    priv id: str, priv head: str, priv into: str, priv revisions: Vec<Job>, priv patch: str,
+    priv queue: str = "",
+}
+
+priv fn pr_root(state: str, job: Job) -> str needs { std.sys.Fs } fails { Broken } {
+    let at = job.clone()
+    let seen: Vec<str> = []
+    while !at.after.is_empty() {
+        if seen.contains(at.id) { fail Broken { why: "cyclic job history" } }
+        seen.push(at.id.clone())
+        let parent = load_job(state,at.after)?
+        if parent.status == "merged" { break }
+        at = parent
+    }
+    at.id
+}
+
+priv fn pull_request(state: str, id: str) -> PullRequest needs { std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
+    let at = load_job(state,id)?
+    let root = pr_root(state,at)?
+    let revisions: Vec<Job> = [at.clone()]
+    while at.id != root {
+        at = load_job(state,at.after)?
+        revisions.push(at.clone())
+    }
+    revisions.reverse()
+    at = load_job(state,id)?
+    let jobs: Vec<Job> = []
+    for entry in std.sys.Fs.list("$state/jobs")? {
+        let child = try load_job(state,entry.name)
+        if child is .Ok(j) { jobs.push(j.clone()) }
+    }
+    while at.status != "merged" {
+        let next: Option<Job> = .None
+        for j in jobs {
+            if j.after != at.id { continue }
+            if next is .Some(_) { fail Broken { why: "multiple follow-ups to ${at.id}, specify a revision from the desired branch" } }
+            next = .Some(j.clone())
+        }
+        let .Some(n) = next else { break }
+        at = n.clone()
+        revisions.push(at.clone())
+    }
+    let head = at.id.clone()
+    let shown = candidate(state,head)?
+    let patch = if shown.commit.is_empty() { "" } else { diff(state,shown.id,false)? }
+    PullRequest { id: root, head, into: at.into.clone(), revisions, patch, queue: queue_note(state,at) }
+}
+
+/// A ticket grants permission only for this exact revision and review round.
+priv fn require_head(state: str, expected: Job) needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+    let j = load_job(state,expected.id)?
+    if j.status != "committed" || j.outcome != "pass" || !j.asks.is_empty() || !j.fails.is_empty() ||
+        j.judged_subject.is_empty() || j.review_round != expected.review_round || j.commit != expected.commit ||
+        j.base != expected.base || j.spec != expected.spec || j.judged_subject != expected.judged_subject ||
+        j.repo != expected.repo || j.into != expected.into || newest_turn(state,j.id)?.id != j.id {
+        fail Broken { why: "review the latest passing revision of ${expected.id} before queueing" }
+    }
+}
+
+@derive(std.Json)
+priv struct Position {
+    priv note: str, priv pid: u64, priv owner: str, priv active: bool,
+}
+
+priv fn queue_note(state: str, j: Job) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text("$state/jobs/${j.id}/queue.json") ?? return ""
+    let p = std.json.decode<Position>(raw) catch { std.json.Bad { .. } => return "" }
+    if p.active && owner(p.pid) != p.owner { return "Queue interrupted. Review and queue again." }
+    p.note
+}
+
+priv fn position(state: str, j: Job, note: str, active: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let pid = std.sys.Process.pid().to_u64()
+    let p = Position { note: note.clone(), pid, owner: owner(pid), active }
+    std.sys.Fs.write_atomic("$state/jobs/${j.id}/queue.json",std.json.encode(p))?
+}
+
+/// Use the same executable and gate as a normal judgment. A speculative job has no branch
+/// or job.json until all its parents land, so it cannot become a chat tip or be merged early.
+priv fn queue_check(state: str, id: str, tools: Tools) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
+    if id.is_empty() || id.starts_with(".") || id.contains("/") { fail Broken { why: "invalid queue candidate" } }
+    let j = std.json.decode<Job>(std.sys.Fs.read_text("$state/jobs/$id/pending.json")?) catch { std.json.Bad { .. } | std.Malformed { .. } => fail Broken { why: "invalid queue record" }, _ => ? }
+    let bound = tools.clone()
+    bound.spec = j.spec.clone()
+    let v = run_gate(j.repo,j.commit,j.base,bound,report_path(state,id))?
+    save(state,v)?
+    std.sys.Fs.write_atomic("$state/jobs/$id/result.json",std.json.encode(v))?
+}
+
+/// Compare path, mode and both full blob IDs, including binary files. Even a clean three-way
+/// merge into another edit of the same file must go back to its reviewer.
+priv fn delta(j: Job) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    git(j.repo,["diff","--no-ext-diff","--raw","--no-abbrev","--no-renames","-z",j.base.clone(),j.commit.clone(),"--"])?
+}
+
+priv fn publish_replay(state: str, source: Job, staged: Job) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
+    let j = staged.clone()
+    let v = std.json.decode<Verdict>(std.sys.Fs.read_text("$state/jobs/${j.id}/result.json")?) catch { std.json.Bad { .. } | std.Malformed { .. } => fail Broken { why: "invalid queue verdict" }, _ => ? }
+    j.review_round = 1
+    j.ended = now()
+    j.apply_verdict(v)
+    std.sys.Fs.with_lock("$state/verdict.lock",.Exclusive) {
+        require_head(state,source)?
+        if commit_id(j.repo,"refs/heads/${j.into}")? != j.base { fail Broken { why: "target moved during queue" } }
+        let _ = git(j.repo,["update-ref","refs/heads/${j.branch}",j.commit.clone(),""])?
+        j.save(state)?
+    }?
+    j
+}
+
+/// Discard only unpublished scratch directories created by replay, never source jobs.
+priv fn discard_trials(state: str, trials: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    for id in trials {
+        let dir = "$state/jobs/$id"
+        if !(std.sys.Fs.exists("$dir/job.json") ?? true) { drop_dir(dir) }
+    }
+}
+
+priv fn drain(state: str, jobs: Vec<Job>, mut done: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
+    let target = "refs/heads/${jobs[0].into}"
+    let retries: u64 = 0
+    while done < jobs.len() {
+        let base = commit_id(jobs[0].repo,target)?
+        let staged: Vec<Job> = []
+        let commands: Vec<std.sys.Command> = []
+        let trials: Vec<str> = []
+        defer discard_trials(state,trials)
+        let stop = ""
+        for i in done..std.num.min(done+3,jobs.len()) {
+            let source = jobs[i].clone()
+            require_head(state,source)?
+            if source.base == base {
+                staged.push(source.clone())
+                base = source.commit.clone()
+                continue
+            }
+            let next: Option<Job> = try { .Some(replay(state,source,source.id,base,"")?) } catch {
+                Conflicts { paths, .. } => { stop = "Conflicts in ${std.text.join(paths,", ")}"; .None },
+                Broken { why } => { stop = why; .None },
+                _ => ?,
+            }
+            let .Some(j) = next else { break }
+            trials.push(j.id.clone())
+            std.sys.Fs.write_atomic("$state/jobs/${j.id}/pending.json",std.json.encode(j))?
+            let cmd = std.sys.command("/proc/${std.sys.Process.pid()}/exe")
+            cmd.args = ["queue-check",j.id.clone()]
+            commands.push(cmd)
+            staged.push(j.clone())
+            base = j.commit.clone()
+            position(state,source,"Testing ${j.commit} on ${j.base}",true)?
+        }
+        let results = std.sys.run_batch(commands,3)?
+        let k: u64 = 0
+        let moved = for item in staged {
+            let source = jobs[done].clone()
+            if commit_id(source.repo,target)? != item.base { break true }
+            let j = item.clone()
+            if source.id != j.id {
+                if results[k].status != .Code(0) { fail Broken { why: "gate could not finish: ${results[k].stderr.trim()}" } }
+                k += 1
+                j = publish_replay(state,source,item)?
+                if j.outcome != "pass" || delta(source)? != delta(j)? {
+                    let why = if j.outcome == "pass" { "review the changed diff" } else { "gate: ${j.outcome}" }
+                    position(state,j,why,false)?
+                    fail Broken { why: "$why on revision ${j.id}" }
+                }
+            }
+            let landed = merge(state,j.id,false,"",.Some(j.clone()))?
+            done += 1
+            retries = 0
+            position(state,source,"Merged as ${landed.commit}",false)?
+            if source.id != j.id { position(state,j,"Merged through the queue",false)? }
+        } else { false }
+        if moved {
+            retries += 1
+            if retries > 3 { fail Broken { why: "target keeps moving" } }
+        } else if !stop.is_empty() { fail Broken { why: stop } }
+    }
+}
+
+priv fn queue(state: str, ids: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let jobs: Vec<Job> = []
+    let roots: Vec<str> = []
+    for id in ids {
+        let j = load_job(state,id)?
+        let root = pr_root(state,j)?
+        if j.id != id || j.into.is_empty() || roots.contains(root) || !jobs.is_empty() && (j.repo != jobs[0].repo || j.into != jobs[0].into) {
+            fail Broken { why: "queue distinct pull requests for one repository and target" }
+        }
+        require_head(state,j)?
+        jobs.push(j.clone())
+        roots.push(root)
+    }
+    std.sys.Fs.with_lock("$state/queue.lock",.Exclusive) {
+        for i in 0..jobs.len() { position(state,jobs[i],"Queued ${i+1} of ${jobs.len()}",true)? }
+        let done: u64 = 0
+        let why = try { drain(state,jobs,mut done)?; "" } catch {
+            Broken { why } | GitError { why } => why,
+            std.sys.IoError { path, kind } => "$path: $kind",
+        }
+        if !why.is_empty() {
+            for i in done..jobs.len() { position(state,jobs[i],"Stopped after $done merges: $why",false)? }
+            fail Broken { why: "queue stopped after $done merges: $why" }
+        }
+    }?
+}

@@ -38,6 +38,12 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
     for entry in std.sys.Fs.list("$state/jobs") ?? [] {
         let stored = std.sys.Fs.read_text("$state/jobs/${entry.name}/job.json") ?? ""
         let job = std.json.decode<Job>(stored) catch { std.json.Bad { .. } => continue }
+        let raw = std.sys.Fs.read_text("$state/jobs/${entry.name}/queue.json") ?? ""
+        let position = try std.json.decode<Position>(raw)
+        if position is .Ok(p) {
+            job.queued = p.active && owner(p.pid) == p.owner
+            job.queue_note = if p.active && !job.queued { "Queue interrupted. Review and queue again." } else { p.note.clone() }
+        }
         out.jobs.push(Seen { alive: working_here(job), job })
     }
     out.prefs = std.json.decode<Prefs>(std.sys.Fs.read_text("$config/settings.json") ?? "") catch { std.json.Bad { .. } => Prefs {} }
@@ -148,20 +154,24 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
         c.stdout = .Null
         c.stderr = .Null
     }
-    if o.verb == "run" || o.verb == "rebase" || o.verb == "sync" || o.verb == "rejudge" {
+    if o.verb == "queue" || o.verb == "run" || o.verb == "rebase" || o.verb == "sync" || o.verb == "rejudge" {
         let log = "$state/launch.log"
         std.sys.write_text(log,"") catch { std.sys.IoError { path, kind } => return "$path: $kind" }
         // A session of its own lets the job go on when this program ends.
         c = std.sys.command("/usr/bin/setsid")
         c.args = ["-f",program.clone()]
         for a in args { c.args.push(a.clone()) }
+        if o.verb == "queue" && !operator.is_empty() {
+            c.args = ["-f","/usr/bin/env","ALTAR_OPERATOR=$operator",program.clone()]
+            for a in args { c.args.push(a.clone()) }
+        }
         c.stdout = .Null
         c.stderr = .File { path: log }
     }
     let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
     if (o.verb == "upstream" || o.verb == "dashboard" || o.verb == "policy" || o.verb == "compliance" || o.verb == "metrics") && out.status == .Code(0) { return out.stdout.clone() }
     if out.status == .Code(0) { return "" }
-    if o.verb == "run" || o.verb == "rebase" || o.verb == "sync" || o.verb == "rejudge" { return "altar did not start" }
+    if o.verb == "queue" || o.verb == "run" || o.verb == "rebase" || o.verb == "sync" || o.verb == "rejudge" { return "altar did not start" }
     let why = std.text.strip_prefix(out.stderr.trim(),"altar: ") ?? out.stderr.trim()
     if why.is_empty() { "altar failed" } else { why.clone() }
 }
