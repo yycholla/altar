@@ -8,7 +8,7 @@ pub const RULES: u64 = 8
 pub struct Subject { pub referee_sha256: str = "", pub spec: str = "", pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str, pub assay_sha256: str = "" }
 
 @derive(std.Json)
-pub struct Verdict { pub regressions: Vec<str> = [], pub observations: Vec<Observation> = [], pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
+pub struct Verdict { pub criteria: Vec<Rule> = [], pub regressions: Vec<str> = [], pub observations: Vec<Observation> = [], pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
 
 /// The gate could not run, which says nothing about the commit.
 @derive(Show)
@@ -139,10 +139,15 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     let f = judge(e)
     let criteria = acceptance(s.spec)?
     let failures = f.fails.len()
-    let questions = f.asks.len()
+    let evidence: Vec<Rule> = []
     judge_scope(criteria, e.changed, mut f)
     if !s.spec.is_empty() {
-        f.rules.push(Rule { name: "Task scope", about: criteria.brief(), state: if f.fails.len() > failures { "fail" } else if f.asks.len() > questions { "ask" } else { "pass" } })
+        if !criteria.allow.is_empty() || !criteria.deny.is_empty() {
+            evidence.push(Rule { name: "Task scope", about: criteria.brief(), state: if f.fails.len() > failures { "fail" } else { "pass" }, out: std.text.join(e.changed,"\n") })
+        }
+        for item in criteria.review { evidence.push(Rule { name: "acceptance: $item", about: item.clone(), state: "ask", said: "Requires human approval" }) }
+        if criteria.independent_review { evidence.push(Rule { name: "Independent review", about: "Review the separate agent report before approving", state: "ask" }) }
+        for row in evidence { f.rules.push(row.clone()) }
     }
     if e.next_project is .Some(text) && (try read_project(text)) is .Ok(next) {
         let root = std.json.decode<Policy>(s.policy) catch { std.json.Bad { .. } => fail Broken { why: "invalid policy snapshot" } }
@@ -168,12 +173,17 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     }
     let required = acceptance_checks(criteria)
     if !required.checks.is_empty() {
+        let start = f.rules.len()
         if e.check.ok() {
             let results = project_runs(tools, "$dir/head", required)?
             judge_checks(required, results, mut f)
         } else {
-            for c in required.checks { f.fails.push("${c.name} not run because blood check failed") }
+            for c in required.checks {
+                f.fails.push("${c.name} not run because blood check failed")
+                f.rules.push(Rule { name: c.name.clone(), about: "Acceptance", run: c.run.clone(), state: "skip", said: "Blood check failed" })
+            }
         }
+        for row in f.rules[start..f.rules.len()] { evidence.push(row.clone()) }
     }
     // `judge` sees one commit and one base, so this rule is closed here.
     r.rules = [r.rules[0].clone()]
@@ -198,7 +208,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     }
     r.ended = now()
     r.save(notes)?
-    Verdict { regressions: regression_tests(candidate), observations: observations(r), base_claims: before, claims: candidate, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
+    Verdict { criteria: evidence, regressions: regression_tests(candidate), observations: observations(r), base_claims: before, claims: candidate, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
 }
 
 priv fn record_path(state: str, s: Subject) -> str { "$state/${s.commit}-${s.base}.json" }

@@ -45,3 +45,13 @@ expect_code 2 run $'answer\n---foundry---\n{"review":[]}'
 grep -q 'spec needs' "$tmp/result"
 expect_code 2 run $'answer\n---altar---\n{}\n---foundry---\n{"review":["x"]}'
 grep -q 'give one specification' "$tmp/result"
+echo '{"review":["read the answer"],"checks":[{"name":"expected answer","run":"cat answer"}],"allow":["answer"]}' > "$spec"
+expect_code 3 gate HEAD --spec "$spec" --json
+python3 - "$tmp/result" <<'PY'
+import json,sys
+rows = {r['name']:r for r in json.load(open(sys.argv[1]))['criteria']}
+assert rows['Task scope']['out']=='answer'
+assert rows['acceptance: read the answer']['state']=='ask'
+row=rows['acceptance: expected answer']
+assert row['state']=='pass' and 'expected' in row['out']
+PY

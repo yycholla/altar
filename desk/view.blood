@@ -737,6 +737,7 @@ priv fn small_new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
         setting_field(s,MODEL,width,mut v)
         setting_row(s,"work",width,[(EFFORT,1.0),(SPEED,1.0)],mut v)
         setting_row(s,"limits",width,[(DOLLARS,1.0),(MINUTES,1.0)],mut v)
+        criteria_editor(s,width,mut v)
         // The names of the last projects, in as many rows as they need.
         let names = recent(s.rows)
         let font = ui.Font.sized(12.0,ui.FACE_USER)
@@ -762,7 +763,7 @@ priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     if small(mut v) { small_new_view(s,main,mut v); return }
     let width = measure(main)
     // Everything but the picture takes about 395 points.
-    let z = std.num.clamp(std.num.min(width/HALL_W.to_f32(),(v.height()-395.0)/SHRINE_H.to_f32()),0.0,1.4)
+    let z = std.num.clamp(std.num.min(width/HALL_W.to_f32(),(v.height()-if s.criteria.is_empty() { 440.0 } else { 570.0 })/SHRINE_H.to_f32()),0.0,1.4)
     v.col("welcome",ui.Box { h: .Fill, align: .Center, justify: .End, gap: 20.0, pad: ui.Insets.xy(24.0,14.0) }) { mut v =>
         if !s.print.shrine.is_none() && z > 0.4 {
             let size = ui.Size { w: HALL_W.to_f32()*z, h: SHRINE_H.to_f32()*z }
@@ -778,6 +779,7 @@ priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     composer(s,main,"Describe the change, and how you will know that it works",mut v)
     v.row("under",ui.Box { justify: .Center, pad: ui.Insets { left: 24.0, right: 24.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("options",ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+            criteria_editor(s,width,mut v)
             setting_row(s,"fields",width,[(PROJECT,3.0),(BRANCH,2.0),(DOLLARS,1.2),(MINUTES,0.9)],mut v)
             setting_row(s,"work",width,[(AGENT,1.4),(MODEL,2.6),(EFFORT,1.0),(SPEED,1.0)],mut v)
             v.row("recent",ui.Box { gap: 4.0, align: .Center }) { mut v =>

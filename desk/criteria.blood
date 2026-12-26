@@ -1,0 +1,34 @@
+namespace desk
+
+priv struct Criterion { priv name: ui.TextField = ui.TextField {}, priv run: ui.TextField = ui.TextField {} }
+@derive(std.Json)
+priv struct RequiredCheck { priv name: str, priv run: str }
+@derive(std.Json)
+priv struct Requirements { priv checks: Vec<RequiredCheck> = [], priv review: Vec<str> = [] }
+
+priv fn requirements(rows: Vec<Criterion>) -> str {
+    let spec = Requirements {}
+    for row in rows {
+        let name = row.name.value.trim().clone()
+        let run = row.run.value.trim().clone()
+        if !run.is_empty() { spec.checks.push(RequiredCheck { name, run }) }
+        else if !name.is_empty() { spec.review.push(name) }
+    }
+    if spec.checks.is_empty() && spec.review.is_empty() { return "" }
+    std.json.encode(spec)
+}
+
+priv fn criteria_editor(s: Desk, width: f32, mut v: ui.View<Action>) {
+    v.row("criteria",ui.Box { w: .Fixed(width), gap: 8.0 }) { mut v =>
+        action(mut v,s.print,"add","+ Acceptance criterion",false,.AddCriterion)
+        if !s.criteria.is_empty() { action(mut v,s.print,"remove","Remove last",false,.DropCriterion) }
+    }
+    if s.criteria.is_empty() { return }
+    v.scroll("criteriaList",ui.Box { w: .Fixed(width), h: .Fixed(112.0), gap: 6.0 }) { mut v =>
+        for i in 0..s.criteria.len() {
+            let row = s.criteria[i]
+            v.text_field("name$i","Required behavior",row.name,ui.FieldSpec { h: .Fixed(38.0), style: field_style(mut v,14.0,row.name.value.is_empty()) }) { move c => .CriterionName(i,move c) }
+            v.text_field("run$i","Check command or leave blank for review",row.run,ui.FieldSpec { h: .Fixed(38.0), style: field_style(mut v,14.0,row.run.value.is_empty()) }) { move c => .CriterionRun(i,move c) }
+        }
+    }
+}

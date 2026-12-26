@@ -233,3 +233,19 @@ test "project instructions, inheritance and policy provenance" {
     let text = policy_summary(r#"{"base":"abc","root":{"checks":[],"guard":["lock"],"profiles":[]},"project":{"checks":[],"guard":[],"profiles":[]},"effective":{"checks":[],"guard":["lock"],"profiles":[]}}"#)
     assert text.contains("Root guard · lock")
 }
+
+test "new tasks send structured checks and review criteria separately from chat" {
+    let s = bench("merged","pass")
+    s.open = ""
+    s.draft = lay("fix",60)
+    s.criteria = [Criterion {}, Criterion {}]
+    s.criteria[0].name.set("works")
+    s.criteria[0].run.set("make test")
+    s.criteria[1].name.set("looks good")
+    let .Some(o) = submit(mut s) else { assert false; return }
+    assert o.text == "fix" && o.spec.contains("make test") && o.spec.contains("looks good")
+    let .Some(args) = order_args(o) else { assert false; return }
+    assert args[1].contains("---altar---")
+    settle(mut s,o,"")
+    assert s.criteria.is_empty()
+}

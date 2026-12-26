@@ -45,6 +45,7 @@ priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
 /// Something that `altar` has to do. `job` is the open chat, or nothing for a new one.
 @derive(std.Json, Eq)
 priv struct Order {
+    priv spec: str = "",
     priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
     priv repo: str = "", priv base: str = "", priv budget: str = "", priv minutes: str = "", priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
     /// The setting that becomes `text`.
@@ -88,7 +89,8 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
         "run" => {
             if o.text.is_empty() { return .None }
-            let args: Vec<str> = ["run"," ${o.text}","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]
+            let task = if o.spec.is_empty() { o.text.clone() } else { "${o.text}\n---altar---\n${o.spec}" }
+            let args: Vec<str> = ["run"," $task","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]
             let more: Vec<(str,str)> = if o.job.is_empty() { [("--repo",o.repo.clone()),("--base",o.base.clone()),("--agent",o.agent.clone()),("--model",o.model.clone()),("--effort",o.effort.clone()),("--speed",o.speed.clone())] } else { [("--after",o.job.clone())] }
             for (name,value) in more { if !value.is_empty() { args.push(name.clone()); args.push(value.clone()) } }
             .Some(args)
