@@ -26,15 +26,21 @@ done < <(awk -F'"' '/hash: / {sub("blake3:", "", $2); hash=$2} /path: / {print h
   echo '}'
 } > "$root/workspace.blood"
 rsync -a --delete --exclude=ui_hook.blood --include='*.blood' --exclude='*' ./ "$root/app/"
-# The parser is 13 MB of C, so it is made here, and only again when the grammar changes.
-mkdir -p "$root/app/syntax/src"
-cp -u syntax/*.* "$root/app/syntax/"
-cp -u syntax/src/scanner.c "$root/app/syntax/src/"
-if ! cmp -s syntax/grammar.js "$root/app/syntax/made-from.js"; then
-  (cd "$root/app/syntax" && tree-sitter generate --js-runtime native)
-  cp syntax/grammar.js "$root/app/syntax/made-from.js"
-fi
-sed 's/\\/\\\\/g;s/"/\\"/g;s/^/"/;s/$/\\n"/' syntax/highlights.scm > "$root/app/syntax/patterns.inc"
+# The parsers are 30 MB of C, so they are made here, and only again when a grammar changes.
+rsync -rc syntax/ "$root/app/syntax/"
+grammar() {
+  local from=grammar.js; [[ -f syntax/$1/$from ]] || from=src/grammar.json
+  cd "$root/app/syntax/$1"
+  cmp -s "$here/syntax/$1/$from" made-from && return
+  tree-sitter generate --js-runtime native "$from" 2> generate.txt || { cat generate.txt >&2; exit 1; }
+  cp "$here/syntax/$1/$from" made-from
+}
+made=()
+for name in blood typescript tsx json; do (grammar $name) & made+=($!); done
+for job in "${made[@]}"; do wait "$job"; done
+for file in syntax/queries/*.scm; do
+  sed 's/\\/\\\\/g;s/"/\\"/g;s/??/?\\?/g;s/^/"/;s/$/\\n"/' "$file" > "$root/app/${file%.scm}.inc"
+done
 cp ui_hook.blood "$root/pkg/ui/app_hook.blood"
 sed -i '/toolchain:/d;/^    grants: \[/,/^    \]/d;s/, source: .Blood//g;s/, allow_callbacks: \[[^]]*\]//' "$root/app/package.blood"
 # A browser has no text system to ask, so the page measures with the numbers of our own fonts.
