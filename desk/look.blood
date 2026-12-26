@@ -25,6 +25,8 @@ priv struct Look {
     /// Whose changes were read, if they were: a commit's, or those of the working agent `live`.
     /// `patch` is there only when `mark` is new, and `trouble` says why they can't be read.
     priv commit: str = "", priv live: str = "", priv mark: str = "", priv patch: str = "", priv trouble: str = "",
+    /// The colors of the files in `patch` and of the tests in `report`.
+    priv shades: Vec<Shade> = [], priv test_shades: Vec<Shade> = [],
     /// What the last `altar run` complained about, and what went wrong while looking.
     priv said: str = "", priv note: str = "",
     /// What the list `menu` offers for `repo`.
@@ -140,6 +142,7 @@ priv fn take(mut s: Desk, look: Look) {
         if look.gated != s.gated {
             s.gated = look.gated.clone()
             s.report = std.json.decode<GateReport>(look.report) catch { std.json.Bad { .. } => GateReport {} }
+            for t in mut s.report.tests { for c in look.test_shades { if c.key == t.name { t.old_tones = c.old.clone(); t.new_tones = c.new.clone() } } }
             s.asked = false
         }
     }
@@ -160,7 +163,11 @@ priv fn take(mut s: Desk, look: Look) {
     else { return }
     // Between two looks at a working agent a file may be half written, so a failure keeps what was there.
     s.trouble = look.trouble.clone()
-    if look.trouble.is_empty() && look.mark != mark_of(s.patch) { s.files = read_files(look.patch); s.patch = look.patch.clone() }
+    if look.trouble.is_empty() && look.mark != mark_of(s.patch) {
+        s.files = read_files(look.patch)
+        for f in mut s.files { for c in look.shades { if c.key == f.path { f.old_tones = c.old.clone(); f.new_tones = c.new.clone() } } }
+        s.patch = look.patch.clone()
+    }
 }
 
 /// Makes the parts match the open chat, which is empty when it has just been opened.

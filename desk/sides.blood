@@ -9,6 +9,8 @@ priv const NONE: u64 = 18446744073709551615
 priv struct FileDiff {
     priv path: str, priv old: Vec<str> = [], priv new: Vec<str> = [], priv rows: Vec<Pair> = [],
     priv added: u64 = 0, priv removed: u64 = 0,
+    /// The tones of the lines, as `shade` writes them, or nothing.
+    priv old_tones: Vec<str> = [], priv new_tones: Vec<str> = [],
     /// What Git says about a file without lines to compare.
     priv note: str = "",
 }
@@ -40,8 +42,8 @@ priv fn align(old: str, new: str) -> Vec<Pair> {
     rows
 }
 
-/// Reads what `altar diff --whole` prints: a patch whose context is the whole file.
-priv fn read_files(text: str) -> Vec<FileDiff> {
+/// Takes apart what `altar diff --whole` prints: a patch whose context is the whole file.
+priv fn split_files(text: str) -> Vec<FileDiff> {
     let out: Vec<FileDiff> = []
     let inside = false
     for l in text.split("\n") {
@@ -66,6 +68,12 @@ priv fn read_files(text: str) -> Vec<FileDiff> {
         if l.starts_with("+") || l.starts_with(" ") { out[at].new.push(l[1..l.len()].clone()) }
         if l.starts_with("-") || l.starts_with(" ") { out[at].old.push(l[1..l.len()].clone()) }
     }
+    out
+}
+
+/// The files of such a patch with their lines aligned.
+priv fn read_files(text: str) -> Vec<FileDiff> {
+    let out = split_files(text)
     for f in mut out {
         f.rows = align(whole(f.old),whole(f.new))
         for r in f.rows.clone() { if r.changed { if r.left != NONE { f.removed += 1 }; if r.right != NONE { f.added += 1 } } }
@@ -90,8 +98,8 @@ priv fn stretches(rows: Vec<Pair>) -> Vec<Stretch> {
     out
 }
 
-/// A piece of a line, and whether it differs from the other side.
-priv struct Piece { priv text: str, priv changed: bool }
+/// A piece of a line, whether it differs from the other side, and its tone.
+priv struct Piece { priv text: str, priv changed: bool, priv tone: u8 = 0 }
 
 /// Words, and every other sign by itself.
 priv fn words(line: str) -> Vec<str> {
@@ -123,7 +131,18 @@ priv fn pieces(line: str, other: str) -> Vec<Piece> {
     out
 }
 
-/// Breaks a marked line into rows of at most `width` signs, between words where it can.
+/// How much of `text` fits in `room` signs: its bytes, and its signs.
+priv fn fitting(text: str, room: u64) -> (u64,u64) {
+    let (at,signs) = (0u64,0u64)
+    while at < text.len() && signs < room {
+        at += 1
+        while at < text.len() && !text.is_char_boundary(at) { at += 1 }
+        signs += 1
+    }
+    (at,signs)
+}
+
+/// Breaks a line into rows of at most `width` signs, between words where it can.
 priv fn wrap(parts: Vec<Piece>, width: u64) -> Vec<Vec<Piece>> {
     let out: Vec<Vec<Piece>> = [[]]
     let used: u64 = 0
@@ -131,16 +150,14 @@ priv fn wrap(parts: Vec<Piece>, width: u64) -> Vec<Vec<Piece>> {
         for w in words(p.text) {
             let rest = w.clone()
             loop {
-                if used > 0 && used+rest.len() > width { out.push([]); used = 0 }
-                // A word wider than a row is cut, except in the middle of a letter.
-                let cut = rest.len()
-                if cut > width { cut = width; while cut > 0 && !rest.is_char_boundary(cut) { cut -= 1 } }
-                if cut == 0 { cut = rest.len() }
+                let (cut,signs) = fitting(rest,std.num.max(width,1))
+                // A word wider than a row is cut.
+                if used > 0 && (used+signs > width || cut < rest.len()) { out.push([]); used = 0 }
                 let row = out.len()-1
                 let n = out[row].len()
-                if n > 0 && out[row][n-1].changed == p.changed { out[row][n-1].text.push(rest[0..cut]) }
-                else { out[row].push(Piece { text: rest[0..cut].clone(), changed: p.changed }) }
-                used += cut
+                if n > 0 && out[row][n-1].changed == p.changed && out[row][n-1].tone == p.tone { out[row][n-1].text.push(rest[0..cut]) }
+                else { out[row].push(Piece { text: rest[0..cut].clone(), changed: p.changed, tone: p.tone }) }
+                used += signs
                 if cut == rest.len() { break }
                 rest = rest[cut..rest.len()].clone()
             }
