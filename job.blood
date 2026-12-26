@@ -4,6 +4,7 @@ namespace altar
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub deliveries: Vec<Delivery> = [],
     pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
     pub first_outcome: str = "", pub first_judged_at: u64 = 0,
     pub last_outcome: str = "", pub changed_verdicts: u64 = 0,
@@ -294,17 +295,19 @@ pub fn judge_again(state: str, id: str, tools: Tools) -> Verdict needs { std.sys
         GitError { why } | Broken { why } => { stop_report(state, id, why)?; fail Broken { why } },
         std.sys.IoError { path, kind } => { stop_report(state, id, "$path: $kind")?; fail std.sys.IoError { path, kind } },
     }
-    // It may have been merged in the meantime.
-    let k = load_job(state, id)?
-    k.claims = v.claims.clone()
-    k.base_claims = v.base_claims.clone()
-    k.observe(v)
-    k.judged_subject = std.json.encode(v.subject)
-    k.record_outcome(v.outcome, now())
-    k.fails = v.fails.clone()
-    k.asks = v.asks.clone()
-    k.passed = v.passed.clone()
-    k.save(state)?
+    // Reload under the delivery writer's lock so late evidence survives a rerun.
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let k = load_job(state, id)?
+        k.claims = v.claims.clone()
+        k.base_claims = v.base_claims.clone()
+        k.observe(v)
+        k.judged_subject = std.json.encode(v.subject)
+        k.record_outcome(v.outcome, now())
+        k.fails = v.fails.clone()
+        k.asks = v.asks.clone()
+        k.passed = v.passed.clone()
+        k.save(state)?
+    }?
     save(state, v)?
     v
 }

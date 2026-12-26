@@ -208,6 +208,13 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 for i in 0..r.job.asks.len() { prose(mut v, "ask$i", "? ${r.job.asks[i]}", grey(249)) }
                 if !known && !r.job.commit.is_empty() { prose(mut v, "old", "This job was judged before the gate kept its details. Run the gate again to see each rule and test.", grey(150)) }
             }
+            if !r.job.deliveries.is_empty() {
+                section(mut v,s.print,"delivery","Delivery history",width)
+                for i in 0..r.job.deliveries.len() {
+                    let d = r.job.deliveries[i]
+                    prose(mut v,"delivery$i","${d.outcome} · ${d.operator} · ${d.reason}",grey(220))
+                }
+            }
             if !busy && !r.job.unstable.is_empty() {
                 section(mut v,s.print,"unstable","Inconsistent results on rerun",width)
                 prose(mut v,"flips",listed(r.job.unstable),accent())

@@ -6,6 +6,7 @@ pub struct Metrics {
     pub unstable: Vec<str> = [],
     pub repo: str, pub attempts: u64 = 0, pub repairs: u64 = 0, pub follow_ups: u64 = 0,
     pub initial_judgments: u64 = 0, pub first_passes: u64 = 0,
+    pub delivered: u64 = 0, pub delivery_failed: u64 = 0, pub reverted: u64 = 0, pub unreported: u64 = 0,
     pub merged: u64 = 0, pub approvals: u64 = 0,
     pub reported_usd: f64 = 0.0, pub unpriced: u64 = 0, pub tokens: u64 = 0,
     pub reported_usd_per_merge: Option<f64> = .None,
@@ -32,6 +33,15 @@ priv fn Metrics.include(mut m: Metrics, j: Job) {
     }
     if j.status != "merged" { return }
     m.merged += 1
+    if j.deliveries.is_empty() { m.unreported += 1 }
+    else {
+        match j.deliveries[j.deliveries.len()-1].outcome {
+            "delivered" => { m.delivered += 1 },
+            "failed" => { m.delivery_failed += 1 },
+            "reverted" => { m.reverted += 1 },
+            _ => { m.unreported += 1 },
+        }
+    }
     if !j.approval_reason.is_empty() { m.approvals += 1 }
     if j.first_judged_at > 0 && j.merged_at >= j.first_judged_at {
         m.timed_merges += 1

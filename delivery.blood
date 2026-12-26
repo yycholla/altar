@@ -1,0 +1,19 @@
+namespace altar
+
+/// An operator's observation, independent of the gate and Git history.
+@derive(std.Json)
+pub struct Delivery { pub outcome: str, pub reason: str, pub operator: str, pub at: u64 }
+
+pub fn delivery(state: str, id: str, event: Delivery) needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+    if event.reason.trim().is_empty() { fail Broken { why: "supply --reason with delivery evidence" } }
+    match event.outcome {
+        "delivered" | "failed" | "reverted" => {},
+        _ => fail Broken { why: "expected delivered, failed or reverted" },
+    }
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let j = load_job(state, id)?
+        if j.status != "merged" || j.commit.is_empty() { fail Broken { why: "delivery requires a merged job" } }
+        j.deliveries.push(event.clone())
+        j.save(state)?
+    }?
+}

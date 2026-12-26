@@ -3,9 +3,13 @@ namespace desk
 @derive(std.Json)
 priv struct Claim { priv function: str, priv status: str, priv detail: str }
 
+@derive(std.Json)
+priv struct Delivery { priv outcome: str, priv reason: str, priv operator: str, priv at: u64 }
+
 /// What `altar` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
+    priv deliveries: Vec<Delivery> = [],
     priv review_report: str = "",
     priv unstable: Vec<str> = [],
     priv first_outcome: str = "", priv repair: bool = false, priv approval_reason: str = "",

@@ -34,6 +34,7 @@ expect_code() {
     test "$code" = "$expected"
 }
 echo '{"guard":["lib.blood"]}' > "$policy"
+expect_code 2 delivery demo delivered --reason premature
 expect_code 2 merge demo --approve
 expect_code 3 rejudge demo
 expect_code 2 merge demo
@@ -57,3 +58,15 @@ expect_code 0 merge demo --approve --reason "Reviewed the library change"
 test "$(git rev-parse main)" = "$candidate"
 grep -q '"approval_reason":"Reviewed the library change"' "$job"
 expect_code 2 merge demo --approve
+expect_code 2 delivery demo delivered
+expect_code 2 delivery demo unknown --reason invalid
+expect_code 0 delivery demo delivered --reason "Smoke passed"
+expect_code 0 delivery demo reverted --reason "Rolled back in staging"
+"$bin" metrics > "$tmp/metrics"
+python3 - "$job" "$tmp/metrics" <<'PY'
+import json, sys
+job, metrics = [json.load(open(p)) for p in sys.argv[1:]]
+assert [e['outcome'] for e in job['deliveries']] == ['delivered', 'reverted']
+assert metrics['reverted'] == 1 and metrics['delivered'] == metrics['unreported'] == 0
+assert metrics['merged'] == 1 and metrics['approvals'] == 1
+PY

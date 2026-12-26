@@ -327,3 +327,7 @@ After building the CLI, run `tests/merge.sh` for a disposable Git integration te
 ## Coming from Foundry
 
 Altar accepts the old `---foundry---` task marker and reads `foundry.json` when `altar.json` is absent. It keeps using the old config and state folders until their Altar counterparts exist. Stop agents, the window and web service before moving those folders. Existing `foundry/JOB` branches remain valid. Update services to launch `altar-web`.
+
+## Delivery outcomes
+
+Use `altar delivery JOB delivered --reason "Staging smoke passed"` after a merge. The other outcomes are `failed` and `reverted`. This records an operator report with its time and evidence. It never deploys or changes a Git ref. The desk gate retains the full history. Project metrics count the latest report per merged job, with missing reports listed as `unreported`.
