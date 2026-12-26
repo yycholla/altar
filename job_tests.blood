@@ -446,3 +446,12 @@ test "repairs require strict progress and a known unspent allowance" {
     assert (try altar.remaining(agent, 0.25, 20)) is .Err(_)
     assert (try altar.acceptance(r#"{"repairs":6,"review":["x"]}"#)) is .Err(_)
 }
+
+test "job summary counts text and binary files against the base" {
+    provide { std.sys.Host } {
+        let r = job("printf 'two\\nthree\\n' > a.txt; printf '\\000' > binary; $DONE", MINUTE)?
+        let .Some(c) = r.job.changes else { assert false; return }
+        assert c.files == 2 && c.binary == 1 && c.added == 2 && c.removed == 1
+        assert r.job.describe().contains("2 files changed, +2 -1, 1 binary")
+    }
+}

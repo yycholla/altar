@@ -5,6 +5,8 @@ namespace altar
 @derive(std.Json)
 pub struct Job {
     pub review_round: u64 = 0, pub reviews: Vec<Review> = [],
+    pub archived: bool = false, pub worktree: bool = false,
+    pub changes: Option<Changes> = .None,
     pub merge_verdict: Option<Verdict> = .None,
     pub deliveries: Vec<Delivery> = [],
     pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
@@ -105,6 +107,27 @@ priv fn snapshot(repo: str, base: str, work: str, env: Vec<str>) -> str needs { 
     for p in leftovers(repo, base, work)? { add.push(":(exclude,literal)$p") }
     let _ = git_env(work, all, add)?
     git_env(work, all, ["write-tree"])?.trim().clone()
+}
+
+@derive(Copy, std.Json)
+pub struct Changes {
+    pub files: u64 = 0, pub added: u64 = 0, pub removed: u64 = 0, pub binary: u64 = 0,
+}
+
+/// Match the desk's base-to-candidate patch. With -z even tabs and newlines
+/// in filenames cannot introduce another record.
+priv fn change_counts(repo: str, base: str, commit: str) -> Changes needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    let stats = git(repo, ["diff","--no-ext-diff","--no-textconv","--no-renames","--numstat","-z",base.clone(),commit.clone(),"--"])?
+    let c = Changes {}
+    for record in paths(stats) {
+        let fields = record.split("\t")
+        if fields.len() < 3 { continue }
+        c.files += 1
+        if fields[0] == "-" { c.binary += 1; continue }
+        c.added += std.num.parse_u64(fields[0]) ?? 0
+        c.removed += std.num.parse_u64(fields[1]) ?? 0
+    }
+    c
 }
 
 /// What a job has changed since its base: its commit, or the agent's files as they are now.
@@ -219,6 +242,8 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     let dir = make_dir()?
     defer drop_dir(dir)
     j.dir = dir.clone()
+    j.worktree = true
+    std.sys.write_text("$dir/.altar-job", j.id)?
     let root = policy(tools)?
     if root.max_spend_usd > 0.0 && !a.harness.counts_money() { fail Broken { why: "spending ceiling requires a priced harness" } }
     j.reserved_usd = a.budget_usd
@@ -226,6 +251,8 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     let done = try work_on(mut j, if brief.is_empty() { prompt.clone() } else { "$prompt\n\n$brief" }, tools, a, dir, home)
     if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
     if j.status != "committed" { j.ended = now() }
+    j.dir = ""
+    j.worktree = false
     j.save(state)?
     j
 }
@@ -240,6 +267,9 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         j.owner = owner(j.pid)
         j.reviews = current.reviews.clone()
         j.review_round = current.review_round + 1
+        j.archived = current.archived
+        j.dir = current.dir.clone()
+        j.worktree = current.worktree
         j.status = "judging"
         if j.last_outcome.is_empty() { j.last_outcome = current.outcome.clone() }
         j.clear_verdict()
@@ -384,6 +414,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
         advance(j, target)?
         if commit_id(j.repo, target)? != j.commit { fail Broken { why: "target changed during merge; recover job $id" } }
         j.status = "merged"
+        apply_history_settings(mut j)
         j.save(state)?
         j
     }?
@@ -454,6 +485,7 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
             return
         }
     }
+    j.changes = try change_counts(j.repo, j.base, id)
     let branch = "altar/${j.id}"
     // The empty old value makes Git refuse a branch that already exists.
     let _ = git(j.repo, ["update-ref", "refs/heads/$branch", id.clone(), ""])?

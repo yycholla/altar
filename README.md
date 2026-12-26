@@ -259,6 +259,20 @@ desk/build window   # makes ./altar-desk, which has to stay beside ./altar
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. Tree-sitter colors the code in them, and the tests on the gate's page. It knows Blood, Python, JavaScript, TypeScript, Rust, C, Bash and JSON, by the end of a file's name or by the program its first line names. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
 
+Use **All projects** to filter the inbox and archive by repository. The spending total covers all attempts in that project, including archived ones. New commits show file counts and lines added and removed since the job's base. The Changes tab includes live totals and counts binary files separately.
+
+Choose **Archive** on a finished chat to move it out of the inbox. Open **Archive** in the sidebar and choose **Restore** to bring it back. This keeps the conversation, branch, verdict, delivery history and metrics. A follow-up appears in the inbox with the earlier messages. The CLI takes the latest job ID in the conversation.
+
+```sh
+./altar archive JOB
+./altar restore JOB
+./altar set auto_archive on             # archive successful merges
+./altar set clear_worktrees on --repo . # clean up abandoned agent files
+./altar clear-worktree JOB              # clean up one finished job
+```
+
+Both settings start off. Change them under **Finished chats** in global or project settings. A normal run always removes its temporary checkout. After an interruption, recover the job first. With cleanup enabled, recovery, merging and archiving remove leftover temporary files, including uncommitted edits. Cleanup requires an Altar ownership marker and leaves the project's Git worktrees alone. Restoring a chat cannot recover deleted temporary files.
+
 Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 
 The window reads the job folder and runs `altar` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`, and Tree-sitter with its command line program, which on Arch are `tree-sitter` and `tree-sitter-cli`. `desk/build` makes the parsers of Blood, TypeScript and JSON from the grammars in `desk/syntax`, which takes a minute or two the first time. The other parsers are the packages `tree-sitter-python`, `-javascript`, `-rust`, `-c` and `-bash`. A language whose package is missing stays plain, but the tests need them all. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look comes from Bloodpath and Graft. Every picture is computed when the window opens: `mesh.blood` turns low-poly solids into dots, and `art.blood` holds the altar, the gate and the rest. `web/icon.svg` repeats the shapes of `mark_cuts`.

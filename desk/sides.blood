@@ -65,6 +65,8 @@ priv fn split_files(text: str) -> Vec<FileDiff> {
             }
             continue
         }
+        if l.starts_with("+") { out[at].added += 1 }
+        if l.starts_with("-") { out[at].removed += 1 }
         if l.starts_with("+") || l.starts_with(" ") { out[at].new.push(l[1..l.len()].clone()) }
         if l.starts_with("-") || l.starts_with(" ") { out[at].old.push(l[1..l.len()].clone()) }
     }
@@ -76,7 +78,6 @@ priv fn read_files(text: str) -> Vec<FileDiff> {
     let out = split_files(text)
     for f in mut out {
         f.rows = align(whole(f.old),whole(f.new))
-        for r in f.rows.clone() { if r.changed { if r.left != NONE { f.removed += 1 }; if r.right != NONE { f.added += 1 } } }
     }
     out
 }

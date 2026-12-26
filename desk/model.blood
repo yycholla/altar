@@ -6,10 +6,14 @@ priv struct Claim { priv function: str, priv status: str, priv detail: str }
 @derive(std.Json)
 priv struct Delivery { priv outcome: str, priv reason: str, priv operator: str, priv at: u64 }
 
+@derive(Copy, std.Json)
+priv struct Changes { priv files: u64, priv added: u64, priv removed: u64, priv binary: u64 = 0 }
+
 /// What `altar` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
     priv review_round: u64 = 0, priv reviews: Vec<Review> = [],
+    priv changes: Option<Changes> = .None, priv archived: bool = false, priv worktree: bool = false,
     priv deliveries: Vec<Delivery> = [],
     priv review_report: str = "",
     priv unstable: Vec<str> = [],
@@ -43,7 +47,7 @@ priv struct Pick { priv name: str, priv model: str = "", priv effort: str = "", 
 priv struct Override { priv repo: str, priv key: str, priv value: str }
 
 @derive(std.Json)
-priv struct Prefs { priv instructions: str = "", priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
+priv struct Prefs { priv auto_archive: bool = false, priv clear_worktrees: bool = false, priv instructions: str = "", priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
 
 // What the gate wrote down while it judged a job. `altar` says in `report.blood` what it means.
 @derive(std.Json)

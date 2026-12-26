@@ -11,6 +11,7 @@ pub struct Override { pub repo: str, pub key: str, pub value: str }
 
 @derive(std.Json)
 pub struct Prefs {
+    pub auto_archive: bool = false, pub clear_worktrees: bool = false,
     pub overrides: Vec<Override> = [],
     pub branch: str = "", pub instructions: str = "",
     pub agent: str = "claude",
@@ -42,6 +43,15 @@ pub fn minutes_of(text: str) -> u64 fails { Broken } {
 /// such as `codex.model`. `known` says what the programs can do, as far as anyone has asked.
 pub fn Prefs.put(mut p: Prefs, key: str, value: str, known: Vec<AgentInfo>) fails { Broken } {
     match key {
+        "auto_archive" | "clear_worktrees" => {
+            let on = match value {
+                "true" | "on" => true
+                "false" | "off" | "default" => false
+                _ => fail Broken { why: "$key expects on or off" }
+            }
+            if key == "auto_archive" { p.auto_archive = on } else { p.clear_worktrees = on }
+            return
+        }
         "branch" => { p.branch = if value == "default" { "" } else { value.clone() }; return }
         "instructions" => { p.instructions = value.clone(); return }
         "agent" => { if harness_named(value) is .None { fail Broken { why: "there is no agent \"$value\"" } }; p.agent = value.clone(); return }

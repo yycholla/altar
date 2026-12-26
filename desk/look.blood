@@ -87,6 +87,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "deploy" => if valid_version(o.text) && valid_version(o.key) { .Some(["deploy",o.job.clone(),o.text.clone(),"--environment",o.key.clone()]) } else { .None }
         "release" => if valid_version(o.text) { .Some(["release",o.job.clone(),o.text.clone()]) } else { .None }
         "delivery" => if !o.text.trim().is_empty() && (o.key == "delivered" || o.key == "failed" || o.key == "reverted") { .Some(["delivery",o.job.clone(),o.key.clone(),"--reason",o.text.clone()]) } else { .None }
+        "archive" | "restore" | "clear-worktree" => .Some([o.verb.clone(),o.job.clone()])
         "recover" => .Some(["recover",o.job.clone()])
         "rejudge" => .Some(["rejudge",o.job.clone()])
         "stop" => .Some(["stop",o.job.clone()])
@@ -148,6 +149,7 @@ priv fn take(mut s: Desk, look: Look) {
     if !look.menu.is_empty() && asked(s) == (look.menu.clone(),look.repo.clone()) { s.offers = look.offers.clone() }
     if !look.known.is_empty() && look.known != s.known_mark { s.known = look.agents.clone(); s.known_mark = look.known.clone() }
     heed(mut s,look.prefs)
+    s.can_publish = look.can_publish
     let .Some(row) = current(s) else { return }
     if row.stage != stage { s.grown += 1 }
     if look.gate == s.open {
