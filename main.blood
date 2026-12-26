@@ -204,9 +204,10 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         tools.spec = std.sys.Fs.read_text(a.spec)?
         if tools.spec.is_empty() { fail Broken { why: "empty task specification" } }
     }
-    if a.verb == "run" && a.subject.contains("\n---altar---\n") {
-        let parts = a.subject.split("\n---altar---\n")
-        if !a.after.is_empty() || !a.spec.is_empty() || parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+    let marker = if a.subject.contains("\n---foundry---\n") { "\n---foundry---\n" } else { "\n---altar---\n" }
+    if a.verb == "run" && a.subject.contains(marker) {
+        let parts = a.subject.split(marker)
+        if !a.after.is_empty() || !a.spec.is_empty() || parts.len() != 2 || parts[0].contains("\n---altar---\n") || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
             fail Broken { why: "give one specification with a new task" }
         }
         request.subject = parts[0].trim().clone()

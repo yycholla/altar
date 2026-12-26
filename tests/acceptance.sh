@@ -41,3 +41,7 @@ expect_code 3 gate HEAD --spec "$spec"
 grep -q 'approve  acceptance: read the answer' "$tmp/result"
 expect_code 2 run $'answer\n---altar---\n{"review":[]}'
 grep -q 'spec needs' "$tmp/result"
+expect_code 2 run $'answer\n---foundry---\n{"review":[]}'
+grep -q 'spec needs' "$tmp/result"
+expect_code 2 run $'answer\n---altar---\n{}\n---foundry---\n{"review":["x"]}'
+grep -q 'give one specification' "$tmp/result"
