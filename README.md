@@ -140,7 +140,7 @@ A project can add checks to the gate with an `altar.json` at its top. It can't t
     { "name": "fuzz seed 1", "run": "blood build assay.main -o assay; python3 tools/fuzz.py 1" },
     { "name": "window tests", "run": "desk/build test", "reads": ["~/.local/wgpu-native"] },
     { "name": "speed", "run": "tools/bench", "minutes": 20, "block": false },
-    { "name": "live database", "skip": "it needs Docker" }
+    { "name": "live database", "services": ["postgres"], "run": "psql -v ON_ERROR_STOP=1 -f schema.sql && tools/integration" }
   ],
   "guard": ["tools"]
 }
@@ -150,6 +150,7 @@ A project can add checks to the gate with an `altar.json` at its top. It can't t
 - `minutes` is its time limit, 10 unless you say otherwise and at most 60.
 - `block` is true unless you say otherwise. With `false`, a failure needs your approval instead of stopping the merge.
 - `reads` names files and folders of this machine that it may read. Those that start with `~/` appear in the check's home folder.
+- `services` currently accepts `["postgres"]`. The check gets a fresh PostgreSQL cluster on its private loopback interface. Startup failures count as check failures.
 - `skip` takes the place of `run` for a check that the gate can't do. Every verdict then needs your approval and says why.
 - `guard` names files and folders that decide how the project is checked. A change to one needs your approval.
 
@@ -158,6 +159,20 @@ The gate reads this file from the base, so a commit can't choose how it is judge
 The file may also be called `foundry.json`, which was its name when altar was called foundry. That one counts only where there is no `altar.json`.
 
 To try the file, commit it and judge that commit against itself: `altar gate HEAD --base HEAD`.
+
+### Testing with PostgreSQL
+
+Declare `"services": ["postgres"]` on each check that needs a database. Altar uses the PostgreSQL tools under `/usr` if available. Otherwise it runs `thorn build postgres@17.12` on the host outside the checkout. [Thorn](https://github.com/anomalyco/thorn#install) caches the output without adding PostgreSQL to your profile. The first build needs network access and can compile dependencies from source. Set `THORN_OFFLINE=1` to require cached inputs. The checks themselves stay offline.
+
+To try the same tools temporarily, run `thorn run postgres@17.12 -- psql --version` or open `thorn shell postgres@17.12`. Leaving the shell restores your previous environment. Altar starts the database only for checks that request it.
+
+Altar chooses the package and version. Setup runs once per batch with a one-hour limit for a cold build. If it fails, only checks requesting PostgreSQL report the error, following each check's `block` setting.
+
+To use a specific installation or work without Thorn, set `ALTAR_POSTGRES` before starting Altar. This must be the absolute installation directory containing `bin/initdb`, `bin/postgres`, `bin/pg_ctl` and `bin/psql`. An explicit path takes precedence over discovery. The sandbox mounts it read-only.
+
+The check starts after PostgreSQL accepts connections. Use `psql` with its inherited `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`, or connect to `$DATABASE_URL` (`postgres://postgres@127.0.0.1:5432/postgres`). Authentication trusts connections inside this check. Each check has its own port space and temporary data directory, so parallel checks can create the same databases and roles. The time limit includes startup and shutdown. The sandbox discards the cluster when the check ends.
+
+To exercise provisioning and isolation in Altar’s own tests, run `ALTAR_TEST_POSTGRES=1 BLOOD_NO_VERDICT_CACHE=1 blood test -k postgres --timeout 3700`.
 
 ## How it works
 
@@ -185,4 +200,4 @@ altar was called foundry before. It goes on using `~/.config/foundry` and `~/.lo
 
 ## Working on it
 
-`report.blood` is what the gate tells a person. `judge.blood` holds the rules and `checks.blood` reads `altar.json`. Neither does I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `altar.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.
+`report.blood` is what the gate tells a person. `judge.blood` holds the rules and `checks.blood` reads `altar.json`. Neither does I/O. `provision.blood` prepares services for the project checks. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `altar.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.

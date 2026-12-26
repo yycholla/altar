@@ -186,3 +186,11 @@ test "a title may have quotes in it" {
     let found = altar.tests_in([("a.blood", "namespace t\ntest \"says \\\"hi\\\"\" { assert true }\n")])
     assert found.contains("t.says \"hi\"")
 }
+
+test "services only run on executable checks" {
+    let p = altar.read_project(r#"{"checks":[{"name":"db","run":"psql","services":["postgres"]}]}"#)?
+    assert p.checks[0].services == ["postgres"]
+    assert !broken(r#"{"checks":[{"name":"db","run":"x","services":["pg"]}]}"#).is_empty()
+    assert !broken(r#"{"checks":[{"name":"db","run":"x","services":["postgres","postgres"]}]}"#).is_empty()
+    assert !broken(r#"{"checks":[{"name":"db","skip":"x","services":["postgres"]}]}"#).is_empty()
+}

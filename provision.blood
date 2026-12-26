@@ -1,0 +1,70 @@
+namespace altar
+
+/// Runs on the host before the batch. No project command, package name or config
+/// is used here. Only the selected installation is exposed to a database check.
+priv const FIND_POSTGRES: str = r#"
+complete() {
+    for tool in initdb postgres pg_ctl psql; do
+        [ -x "$1/bin/$tool" ] || return 1
+    done
+}
+if [ -n "$1" ]; then
+    case "$1" in
+        /*) complete "$1" && { printf '%s\n' "$1"; exit 0; } ;;
+    esac
+    echo 'ALTAR_POSTGRES must be an absolute PostgreSQL installation directory with initdb, postgres, pg_ctl and psql in bin.' >&2
+    exit 1
+fi
+for root in /usr /usr/lib/postgresql/*; do
+    if complete "$root"; then printf '%s\n' "$root"; exit 0; fi
+done
+if ! command -v thorn >/dev/null; then
+    echo 'Install Thorn for automatic PostgreSQL setup, or set ALTAR_POSTGRES to an installation directory.' >&2
+    exit 1
+fi
+package=postgres@17.12
+root=$(thorn build "$package")
+case "$root" in
+    /*) complete "$root" && { printf '%s\n' "$root"; exit 0; } ;;
+esac
+echo "Thorn returned an incomplete $package output at $root." >&2
+exit 1
+"#
+
+priv fn postgres_command(prefix: str) -> std.sys.Command {
+    let c = std.sys.command("/usr/bin/sh")
+    c.cwd = "/"
+    c.args = ["-ec", FIND_POSTGRES, "altar", prefix.clone()]
+    // A cold Thorn store may need to compile the toolchain from source.
+    c.timeout_ns = 3_600_000_000_000
+    c
+}
+
+/// Resolve the installation once, even when several checks run in parallel.
+/// Setup failures follow the individual check's blocking policy.
+pub fn project_runs(tools: Tools, source: str, project: Project) -> Vec<Run> needs { std.sys.Process } fails { std.sys.IoError } {
+    let checks = project.checks.filter { c => c.skip.is_empty() }
+    let ready = tools.clone()
+    let error = ""
+    for c in checks {
+        if !c.services.contains("postgres") { continue }
+        let o = std.sys.Process.run_status(postgres_command(tools.postgres))?
+        if o.status == (std.sys.Exit.Code { code: 0 }) {
+            ready.postgres = o.stdout.trim().clone()
+        } else {
+            error = if o.stderr.trim().is_empty() { "PostgreSQL setup stopped or exceeded one hour" } else { "PostgreSQL setup failed: ${o.stderr.trim()}" }
+        }
+        break
+    }
+    let commands = checks.filter { c => error.is_empty() || c.services.is_empty() }.map { c => check_box(ready, source, c) }
+    let runs = run_all(commands)?
+    if error.is_empty() { return runs }
+    let i: u64 = 0
+    let results: Vec<Run> = []
+    for c in checks {
+        if !c.services.is_empty() { results.push(Run { code: .Some(1), out: "", err: error.clone() }); continue }
+        results.push(runs[i].clone())
+        i += 1
+    }
+    results
+}
