@@ -233,7 +233,7 @@ pub fn adopt(repo: str, verdict: Verdict, index: u64) -> str needs { std.sys.Pro
 
 test "coverage excludes assumptions and requires nonempty evidence" {
     let f = Findings { fails: [], asks: [] }
-    let claims = [Claim { function: "p.f", status: "proved", detail: "" }, Claim { function: "p.f", status: "assumes", detail: "" }, Claim { function: "p.f", status: "UNKNOWN", detail: "" }]
+    let claims: Vec<Claim> = [Claim { function: "p.f", status: "proved", detail: "" }, Claim { function: "p.f", status: "assumes", detail: "" }, Claim { function: "p.f", status: "UNKNOWN", detail: "" }]
     check_coverage(claims,50,mut f)
     assert f.fails.is_empty()
     check_coverage(claims,51,mut f)
