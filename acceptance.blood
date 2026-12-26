@@ -4,6 +4,7 @@ namespace foundry
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Acceptance {
+    pub repairs: u64 = 0,
     pub independent_review: bool = false,
     pub allow: Vec<str> = [], pub deny: Vec<str> = [],
     pub checks: Vec<Check> = [], pub review: Vec<str> = [],
@@ -14,6 +15,7 @@ pub fn acceptance(text: str) -> Acceptance fails { Broken } {
     let a = std.json.decode<Acceptance>(text) catch {
         std.json.Bad { at, .. } => fail Broken { why: "invalid acceptance specification at byte $at" }
     }
+    if a.repairs > 5 { fail Broken { why: "repairs must be between 0 and 5" } }
     if !a.independent_review && a.checks.is_empty() && a.review.is_empty() { fail Broken { why: "spec needs at least one check or review criterion" } }
     let names: Set<str> = Set.new()
     for c in a.checks {

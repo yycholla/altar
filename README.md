@@ -98,6 +98,8 @@ The agent gets the descriptions and scope. Foundry saves the specification befor
 
 Set `"independent_review": true` in the specification for a fresh session of the same agent and model. It sees the candidate, diff, task and criteria in a separate sandbox. Foundry discards its edits and shows its report in the CLI and desk gate. An incomplete review stops publication of the branch. Review always requires human approval and cannot override failures. Both sessions share the time and dollar limits. Use a harness that reports spending (Claude or pi).
 
+Set `"repairs": 2` to allow up to two automatic follow-ups on a new task (default zero, maximum five). Each gets a new job and branch and inherits the original criteria. A second repair requires fewer failures, no new failures or approval items and no lost passes. Gate errors, missing spend, exhausted time or dollars and a moving base stop the loop. Manual follow-ups start a new allowance without automatic retries. JSON returns the last job. Follow `after` for prior attempts. Only a person can merge.
+
 Use `foundry gate COMMIT --spec FILE` and `foundry status COMMIT --spec FILE` for standalone judgments. The last verdict for a commit and base supersedes older ones. A different specification cannot authorize a merge. Rejudging and follow-ups before merge reuse the saved criteria. A new task after merge starts without them.
 
 ## Project defaults

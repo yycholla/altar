@@ -264,6 +264,15 @@ test "a follow-up goes on from the last files, and is judged from the first base
         assert foundry.git(repo, ["rev-parse", "${two.commit}^"])?.trim() == one.commit
         let text = foundry.git(repo, ["show", "${two.commit}:a.txt"])?
         assert text.lines().len() == 2 && text.lines()[1].contains("First task") && text.lines()[1].contains("All done.") && text.lines()[1].contains("Second message")
+        let refused: Option<foundry.Job> = try foundry.follow_job(one.id, "Repair", tools, agent, state, true)
+        assert refused is .None
+        one.outcome = "fail"
+        one.fails = ["broken check"]
+        one.save(state)?
+        let repair = foundry.follow_job(one.id, "Repair", tools, agent, state, true)?
+        assert repair.repair && repair.after == one.id && repair.start == one.commit && repair.spec == one.spec
+        assert foundry.git(repo, ["show", "${repair.commit}:a.txt"])?.contains("broken check")
+        one.fails = []
         // After a merge, the branch is the new base.
         one.outcome = "pass"
         let subject = foundry.subject(repo, one.commit, one.base, tools, t.path())?
@@ -410,4 +419,30 @@ priv fn again(state: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
     let .Some(tools) = foundry.Tools.find() else { return "no tools" }
     let v = foundry.judge_again(state, "one", tools) catch { foundry.Broken { why } => return why, std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind } }
     v.outcome
+}
+
+test "repairs require strict progress and a known unspent allowance" {
+    let subject = foundry.Subject { commit: "c", base: "b", blood: "v", rules: 1, policy: "{}" }
+    let old = foundry.Verdict { subject, outcome: "fail", fails: ["a", "b"], asks: [], passed: ["build"] }
+    assert foundry.repairable(.None, old)
+    assert !foundry.repairable(.Some(old.clone()), old)
+    let v = old.clone()
+    v.fails = ["b"]
+    assert foundry.repairable(.Some(old.clone()), v)
+    v.fails = ["new"]
+    assert !foundry.repairable(.Some(old.clone()), v)
+    v.fails = ["b"]
+    v.passed = []
+    assert !foundry.repairable(.Some(old.clone()), v)
+    v.outcome = "ask"
+    assert !foundry.repairable(.None, v)
+    let agent = foundry.Agent { program: "", token: "", host: "", model: "", budget_usd: 1.0, limit_ns: 60 }
+    let next = foundry.remaining(agent, 0.25, 20)?
+    assert next.limit_ns == 40 && next.budget_usd == 0.75
+    assert (try foundry.remaining(agent, 1.0, 20)) is .Err(_)
+    assert (try foundry.remaining(agent, 0.0, 20)) is .Err(_)
+    assert (try foundry.remaining(agent, 0.25, 60)) is .Err(_)
+    agent.harness = .Codex
+    assert (try foundry.remaining(agent, 0.25, 20)) is .Err(_)
+    assert (try foundry.acceptance(r#"{"repairs":6,"review":["x"]}"#)) is .Err(_)
 }

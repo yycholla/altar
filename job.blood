@@ -4,6 +4,7 @@ namespace foundry
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub repair: bool = false,
     pub review_report: str = "",
     pub spec: str = "",
     pub id: str, pub repo: str, pub base: str, pub task: str,
@@ -163,8 +164,11 @@ priv fn need_blood(repo: str, commit: str) needs { std.sys.Process } fails { Git
 }
 
 /// Lets a new agent go on from the files of the finished job `id`, with `message` as its task.
-pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str, repair: bool = false) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let old = load_job(state, id)?
+    if repair && (old.status != "committed" || old.outcome != "fail" || old.fails.is_empty() || commit_id(old.repo, "refs/heads/${old.into}")? != old.base) {
+        fail Broken { why: "repair requires a failed commit on an unchanged base" }
+    }
     if old.working() { fail Broken { why: "the agent of job $id is still at work" } }
     if old.into.is_empty() { fail Broken { why: "job $id is too old to go on from" } }
     // After a merge the next change starts from the branch as it is now.
@@ -173,18 +177,19 @@ pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str) -> 
     need_blood(old.repo, base)?
     let _ = combine(policy(tools)?, read_project(gate_file(old.repo, base)? ?? "{}")?)?
     let j = Job {
-        spec: if old.status == "merged" { "" } else { old.spec.clone() }, id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
+        repair, spec: if old.status == "merged" { "" } else { old.spec.clone() }, id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
-    begin(move j, "${background(old)}The message:\n\n$message", tools, a, state)?
+    begin(move j, "${background(old, repair)}The message:\n\n$message", tools, a, state)?
 }
 
 /// What the next agent has to know about a finished job.
-priv fn background(old: Job) -> str {
+priv fn background(old: Job, repair: bool) -> str {
     let out = "You continue the work of an agent that has finished. "
     out.push(if old.status == "committed" || old.status == "merged" { "Its changes are already in /work.\n\n" } else { "It left no changes: ${old.status}.\n\n" })
     out.push("Its task was:\n\n${old.task.trim()}\n\nIts report:\n\n${if old.why.is_empty() { "none" } else { old.why.trim() }}\n\n")
     if !old.fails.is_empty() { out.push("The gate refused its commit:\n\n- ${std.text.join(old.fails, "\n- ")}\n\n") }
+    if repair { return out }
     out.push("A person has read that and sends you a message. It is your task now.\n\n")
     out
 }
@@ -435,4 +440,15 @@ pub fn remaining(a: Agent, spent: f64, elapsed: u64) -> Agent fails { Broken } {
     next.limit_ns -= elapsed
     next.budget_usd -= spent
     next
+}
+
+/// Continue only while failures strictly shrink, with no new concerns or lost passes.
+pub fn repairable(previous: Option<Verdict>, current: Verdict) -> bool {
+    if current.outcome != "fail" || current.fails.is_empty() { return false }
+    let .Some(old) = previous else { return true }
+    if current.fails.len() >= old.fails.len() { return false }
+    for failure in current.fails { if !old.fails.contains(failure) { return false } }
+    for ask in current.asks { if !old.asks.contains(ask) { return false } }
+    for pass in old.passed { if !current.passed.contains(pass) { return false } }
+    true
 }

@@ -164,19 +164,33 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std
     agent.max_file_bytes = root.max_file_mib * 1_048_576
     agent.max_address_bytes = root.max_address_mib * 1_048_576
     agent.instructions = "${root.instructions}\n${p.instructions}"
+    let repairs = acceptance(tools.spec)?.repairs
+    if repairs > 0 && !agent.harness.counts_money() { fail Broken { why: "repairs require a harness that reports spending" } }
+    let started = std.sys.Clock.now()
     let j = if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
         else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !p.branch.is_empty() { p.branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state)? }
-    if !a.json { std.sys.Stdio.write_out(j.describe())? }
-    let verdict: Option<Verdict> = .None
-    let code: u8 = 5
-    if j.status == "committed" {
+    let spent = 0.0
+    let previous: Option<Verdict> = .None
+    loop {
+        if !a.json { std.sys.Stdio.write_out(j.describe())? }
+        if j.status != "committed" {
+            if a.json { std.sys.Stdio.write_out("${std.json.encode(Report { job: j, verdict: .None })}\n")? }
+            return 5
+        }
         let v = judge_job(mut j, tools, state)?
         if !a.json { std.sys.Stdio.write_out(describe(v))? }
-        code = exit_code(v)
-        verdict = .Some(v)
+        spent += j.cost_usd
+        let next = try remaining(agent, spent, std.sys.Clock.now() - started)
+        if repairs == 0 || !repairable(previous, v) || !(j.cost_usd > 0.0) || next is .Err(_) {
+            let code = exit_code(v)
+            if a.json { std.sys.Stdio.write_out("${std.json.encode(Report { job: j, verdict: .Some(v) })}\n")? }
+            return code
+        }
+        let message = "Repair only the reported gate failures. Preserve passing behavior and tests. Original task:\n${a.subject}"
+        j = follow_job(j.id, message, tools, next?, state, true)?
+        previous = .Some(v)
+        repairs -= 1
     }
-    if a.json { std.sys.Stdio.write_out("${std.json.encode(Report { job: j, verdict })}\n")? }
-    code
 }
 
 priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {

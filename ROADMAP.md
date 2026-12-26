@@ -13,7 +13,7 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 - Agent admission, per-process resource limits, incremental log reads, token masking, recovery and web operator permissions are implemented. Aggregate quotas, log expiry and cross-attempt spending controls remain open.
 
-- Optional independent review uses a fresh sandbox and requires human approval in the CLI and desk.
+- Optional independent review uses a fresh sandbox and requires human approval in the CLI and desk. Automatic repairs share a time and spending allowance and stop on repeated failures or regression.
 
 ## Delivery order
 
