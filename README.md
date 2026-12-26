@@ -79,9 +79,9 @@ Root policy can also set `max_file_mib` (size of each regular file) and `max_add
 
 Additional root limits default to zero, which disables them.
 
-- `max_memory_mib` and `max_disk_mib` divide the allowance evenly across `max_agents` slots. Configure at least one MiB per slot. Memory uses a systemd user scope with swap disabled, so a working user manager and memory controller are required. Disk usage samples apparent bytes in the active scratch directory and job folder during execution and at exit. Writes can overshoot between samples. Temporary memory filesystems count toward memory. These controls cover agents, excluding gate builds and stored history.
+- `max_memory_mib` and `max_disk_mib` divide the allowance evenly across `max_agents` slots. Configure at least one MiB per slot. Memory uses a systemd user scope with swap disabled, so a working user manager and memory controller are required. A bounded agent shares one sized Linux tmpfs across its checkout, home, compiler cache and temporary files. This limits allocated blocks even during bursts. The runner checks apparent size before export to catch sparse files. The host checkout updates on export, so live diffs can lag until the agent finishes in this mode. Host logs and export staging are separate from the tmpfs. Log limits remain sampled. Budget enough memory for the tmpfs and agent together. Agents cannot create further user namespaces. These controls cover agents, excluding gate builds and stored history.
 - `max_spend_usd` limits admission across all projects in the state directory. The admission lock reserves each requested budget, including follow-ups. Completed jobs count reported positive cost, or their reservation when cost is unknown. Old jobs without either contribute zero. Unpriced harnesses cannot start under this limit. Provider reporting and enforcement determine actual charges.
-- `log_retention_days` enables manual expiry with `altar prune`. It removes only standard output and error logs for agents and reviewers on finished jobs old enough to expire. It preserves job records, verdicts and active work. Job summaries may still contain sensitive text.
+- `log_retention_days` enables manual expiry with `altar prune`. It removes only standard output and error logs for agents and reviewers on finished jobs old enough to expire. It preserves job records, verdicts and active work. Job summaries may still contain sensitive text. For daily expiry, install the service and timer from `tools/systemd/` in the operator's user unit directory and enable `altar-prune.timer`. The template expects `~/.local/bin/altar` and the same config and state paths as the desk. A zero retention period disables removal even when scheduled.
 
 ## Task acceptance
 
@@ -147,6 +147,26 @@ Run `./altar policy --repo .` to see the selected base commit, root rules, proje
 
 Time and budget ceilings reject larger requests before work starts. The budget ceiling limits the requested amount. Actual spending still depends on the agent's budget support, and Codex has no dollar limit. Keep secrets out of settings and policy. Altar sends instructions to the agent and saves the root policy with the verdict.
 
+### Policy history and exceptions
+
+Use `version` in the operator policy to label a revision. Altar binds the complete applicable policy and repository path to each verdict. An exception applies only to a named root check, one absolute repository path and one exact base commit. Use the full commit ID and an expiry in Unix seconds. For example, the following historical exception has expired.
+
+```json
+{
+  "version": "2026.1",
+  "checks": [{"name":"service","run":"./test-service"}],
+  "exceptions": [{
+    "repo":"/srv/git/shop",
+    "base":"0123456789abcdef0123456789abcdef01234567",
+    "check":"service",
+    "expires":1735689600,
+    "reason":"Test service maintenance"
+  }]
+}
+```
+
+An active exception skips the named command and requests human approval. It cannot suppress a failed built-in rule. Expiry invalidates the verdict and restores the check. Use `altar policy` to inspect the effective checks. Each saved verdict adds a local decision under `decisions/` with its timestamp, commit, base, policy snapshot, failures and exceptions. `altar compliance --repo DIR` reports all recorded judgments. Desk settings show the latest 20. Counts include repeated judgments. History starts with the first saved verdict and does not track edits between judgments. Protect these records like the policy itself.
+
 ## Engineering profiles
 
 Select one or more profiles in the base commit's `altar.json`, for example `{"profiles":["cli","server"]}`. An empty list preserves the existing project checks. A root policy can require profiles everywhere and supply additional checks for projects that opt in.
@@ -207,9 +227,13 @@ The gate copies Assay once, fingerprints the copy with SHA-256 and runs it offli
 - A confirmed failure or an impossible precondition (`REFUSED`) blocks the change.
 - Unsupported code (`UNKNOWN`), open claims (`UNPROVED`), new assumptions and missing proofs need review. Altar compares claims by function and report text, so a rewritten expression can trigger review even when the replacement is proved.
 - Missing tools, incomplete reports and inconsistent exit codes stop judgment. The adapter reads Assay's text format. Set root `referee_path` to an AnTT checkout containing `target/release/antt` and `lib` to require independent agreement. Altar snapshots both, records their digest, and supplies the snapshot to Assay through `ASSAY_REFEREE`. Missing summaries and one-sided proofs stop judgment.
-- The gate tab shows the candidate claims. The JSON verdict includes `base_claims`, `claims` and `subject.assay_sha256`. The `regressions` array contains proposed Blood tests for concrete unsigned counterexamples in report order. Review argument order, visibility and types before adopting a case. The gate never edits the candidate.
+- The gate tab shows the candidate claims. The JSON verdict includes `base_claims`, `claims` and `subject.assay_sha256`. The `regressions` array contains proposed Blood tests for concrete integer and Boolean counterexamples in report order. Review argument order, visibility and types before adopting a case. The gate never edits the candidate.
 
-Run `tests/assay.sh /absolute/path/to/assay` after building Altar. It exercises a real overflow in a callee, preservation of base policy and invalidation after a verifier change. This optional integration test requires Assay. The core test suite runs without it.
+Set `min_proof_percent` in root or project rules to require a fraction of Assay claims to be proved. The higher threshold applies. Assumptions are excluded, unsupported and unproved claims count against coverage, and an empty report cannot meet a positive threshold. Configure explicit targets for projects where a change can have no affected functions.
+
+Use `altar adopt COMMIT 0 --base REF` to create the first generated regression in the current checkout after reviewing its inputs. The commit must be an ancestor of HEAD with a current saved verdict. The command refuses to overwrite existing files. Run the test against the fix before committing it. Pass the original `--spec` if applicable.
+
+Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` after building Altar. It exercises a real overflow in a callee, preservation of base policy and invalidation after a verifier change. Omit ANTT_ROOT to exercise Assay alone. Use a build with call support and the ASSAY_REFEREE interface. The referee snapshot follows library file links within the AnTT checkout. The core test suite runs without it.
 
 ## Refreshing a verdict
 
@@ -407,7 +431,9 @@ Use `tools/install-release PREFIX --bundle DIRECTORY` for a trusted local bundle
 
 Set `signing_key` in the root policy to an absolute path to a dedicated SSH signing key before judging the job. The key must work noninteractively with OpenSSH. Keep it outside repositories and sandbox read grants. Altar signs `SHA256SUMS` in the `altar-release` namespace. The manifest covers programs, assets, provenance and `inventory.json`. The inventory lists locked Blood packages with available source, revision and hash fields, plus each ELF program's direct shared library names, byte count and digest. It does not resolve transitive system libraries.
 
-Maintain an operator-owned OpenSSH allowed signers file with principal `altar` and the trusted public key. Pass `--signers /absolute/path/to/allowed_signers` to both install and rollback to require signatures. A signed bundle without configured trust is refused. Keep the previous signer trusted while rollback might need it.
+Signed releases require two isolated builds to agree on output names, executable flags and file bytes. Set root `reproducible` to true to require the same for unsigned releases. The signed manifest includes a CycloneDX 1.6 SBOM in `sbom.cdx.json`. Validation timestamps and signatures are outside the reproducibility comparison.
+
+Maintain an operator-owned OpenSSH allowed signers file with principal `altar` and the trusted public key. Pass `--signers /absolute/path/to/allowed_signers` to both install and rollback to require signatures. A signed bundle without configured trust is refused. For planned rotation, add the next key under the same principal before switching signing keys. Keep the previous signer trusted while rollback might need it. For revocation place an OpenSSH key revocation list or revoked public keys at the signers path plus `.revoked`. Revoked releases cannot be promoted or used for rollback.
 
 Configure deployment separately in `policy.json.deploy.json` next to the active root policy. Use an operator-owned copy of `tools/install-release` and trusted health and service commands outside the project. Replace the example paths with local paths.
 
@@ -438,3 +464,8 @@ Use `altar deploy JOB VERSION --environment stage` or enter an existing release 
 The built-in adapter switches the local `current` symlink. An optional command then applies the change to a service. Hooks run in the environment prefix with a minimal PATH, `ALTAR_ENVIRONMENT`, `ALTAR_CURRENT` and `ALTAR_EVENT` (`activate`, `health` or `rollback`). Each command has 25 seconds to exit successfully. The required health command should check readiness and retry within that window. On failure the installer restores the previous signed version, calls the rollback adapter and checks health again. A failed first deployment removes the active link and invokes rollback with no current release. Failed recovery needs operator attention. Hooks must handle external state such as migrations themselves.
 
 `SIGNED=1 MULTI=1 tests/release.sh` exercises disposable signing, tamper rejection, staged promotion and rollback with multiple programs and assets.
+
+
+The installer writes a durable `.pending` record before switching versions. Retry the interrupted job, version and environment to reconcile it. An incomplete activation or rollback restores the prior signed version and reruns health checks. A finished activation awaiting archival is rechecked. Unrelated deployments and direct installs stop while recovery is pending. Each completed transition leaves a JSON record under the environment's `deployments/` directory. Keep hooks idempotent because recovery may repeat them.
+
+The mandatory offline factory check runs `tests/factory.sh`, including signed multi-program promotion, interrupted rollback, governance, repair, conventions and the isolated referee fixture. In a gate without a user bus the governance test exercises disk, isolation, spending and retention. Run it on a systemd user session to test memory scopes too.
