@@ -445,7 +445,9 @@ priv fn work_on(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
 priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, std.Malformed, Broken } {
     let started = std.sys.Clock.now()
     prepare(j.repo, j.start, dir)?
-    let r = run_agent(tools, a, "$RULES_FOR_AGENT${a.instructions}\n\nThe task:\n\n$prompt\n", dir, home)?
+    // Without them the gate says what is missing.
+    let (ready, _) = with_packages(j.repo, j.start, j.base, tools)?
+    let r = run_agent(ready, a, "$RULES_FOR_AGENT${a.instructions}\n\nThe task:\n\n$prompt\n", dir, home)?
     j.cost_usd = r.cost_usd
     j.turns = r.turns
     j.tokens = r.tokens
@@ -474,7 +476,7 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
         reviewer.stop_home = home.clone()
         reviewer.prior_dir = dir.clone()
         j.incomplete_cost = true
-        let result = run_agent(tools, reviewer, question, review, "$home/review")?
+        let result = run_agent(ready, reviewer, question, review, "$home/review")?
         if result.cost_usd > 0.0 { j.cost_usd += result.cost_usd; j.incomplete_cost = false }
         j.tokens += result.tokens
         j.turns += result.turns

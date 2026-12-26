@@ -13,7 +13,7 @@ blood build altar.main -o altar
 
 There is a window for all of this too, see [below](#the-window), and the same thing [in a browser](#in-a-browser).
 
-It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. Run `blood pkg fetch` in the project first, because the gate has no network.
+It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. The packages in the project's `package.lock` are fetched before a sandbox starts, see [below](#how-it-works).
 
 | Exit | Meaning |
 |---|---|
@@ -401,6 +401,8 @@ To exercise provisioning and isolation in Altar’s own tests, run `ALTAR_TEST_P
 ## How it works
 
 The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache and the unpacked files, and it starts with an empty store.
+
+The sandboxes can't fetch packages, and Blood removes old ones from its shared cache when that grows too big. So before a gate, a rerun of one test, an agent or a release, altar runs `blood pkg fetch` outside a sandbox, on a copy of only the commit's manifests and `package.lock`. It fetches into its own cache, `~/.cache/altar/pkgs`, which you can delete at any time. If a commit names a package source that its base does not have, altar fetches nothing for it, because an agent could put what it has read into such an address. The sandbox then reads Blood's shared cache, so run `blood pkg fetch` on that commit yourself if you trust the source.
 
 For a job it also writes a report for people, `jobs/JOB/gate.json`. The verdict never depends on it. `altar judge JOB` runs the gate again on a finished job's commit and replaces the verdict and the report. It gives the details to jobs that are older than the report.
 

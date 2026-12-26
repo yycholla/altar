@@ -1,0 +1,120 @@
+namespace altar.packages_tests
+
+priv const SCRIPT: str = r#"
+export HOME="$1/home" GIT_CONFIG_GLOBAL=/dev/null BLOOD_PKG_CACHE="$1/first"
+save() { git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm x; }
+mkdir -p "$1/home" "$1/dep" "$1/repo"
+git init -q -b main "$1/dep"
+echo 'Package { name: "dep" }' > "$1/dep/package.blood"
+printf 'namespace dep\n\npub fn one() -> u64 { 1 }\n' > "$1/dep/lib.blood"
+save "$1/dep"
+git init -q -b main "$1/repo"
+cd "$1/repo"
+printf '.blood\n' > .gitignore
+printf 'Package {\n    name: "tiny"\n    deps: [Dep { name: "dep", source: .Git { url: "file://%s/dep", rev: "%s" } }]\n}\n' "$1" "$(git -C "$1/dep" rev-parse HEAD)" > package.blood
+printf 'namespace tiny\n\npub fn two() -> u64 { dep.one() + 1 }\n' > lib.blood
+printf 'namespace tiny.lib_tests\n\ntest "two" { assert tiny.two() == 2 }\n' > lib_tests.blood
+"$2/bin/blood" pkg lock >&2
+save .
+git checkout -q -b work
+printf '\n// more\n' >> lib.blood
+save .
+"#
+
+/// A project in `dir/repo` that needs a package from the Git repository `dir/dep`, and tools whose
+/// caches are both empty.
+priv fn project(dir: str) -> altar.Tools needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, altar.Broken } {
+    let .Some(tools) = altar.Tools.find() else { fail altar.Broken { why: "no tools" } }
+    let c = std.sys.command("/usr/bin/sh")
+    c.args = ["-ec", SCRIPT, "sh", dir.clone(), tools.blood.clone()]
+    let o = std.sys.Process.run_status(c)?
+    if o.status != .Code(0) { fail altar.Broken { why: "no project: ${o.stderr}" } }
+    tools.policy_path = ""
+    tools.packages = "$dir/shared"
+    tools.own_packages = "$dir/own"
+    tools
+}
+
+/// Blood prunes its shared cache by age, so a package that a commit locks can vanish between two gates.
+test "the gate fetches a locked package that no cache has" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-packages")?
+        defer t.close_quiet()
+        let tools = project(t.path())?
+        let repo = "${t.path()}/repo"
+        let without = altar.Tools { own_packages: "", ..tools.clone() }
+        assert altar.run_gate(repo, "work", "main", without)?.fails[0].contains("run blood pkg fetch")
+        let v = altar.run_gate(repo, "work", "main", tools)?
+        assert v.fails == [] && v.outcome == "pass"
+    }
+}
+
+/// Altar's own cache can be deleted or damaged too, and the next gate has to repair it.
+test "a package that vanished from altar's cache comes back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-packages")?
+        defer t.close_quiet()
+        let tools = project(t.path())?
+        let repo = "${t.path()}/repo"
+        let (_, first) = altar.with_packages(repo, "work", "main", tools)?
+        assert first.is_empty()
+        for e in std.sys.Fs.list(tools.own_packages)? {
+            if e.name.len() == 64 { altar.drop_dir("${tools.own_packages}/${e.name}") }
+        }
+        assert altar.run_gate(repo, "work", "main", tools)?.outcome == "pass"
+        assert !std.sys.Fs.exists(tools.packages)?
+    }
+}
+
+/// When a package's repository is gone, the verdict has to say so, because rerunning cannot help.
+test "a package that cannot be fetched is named in the verdict" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-packages")?
+        defer t.close_quiet()
+        let tools = project(t.path())?
+        altar.drop_dir("${t.path()}/dep")
+        let v = altar.run_gate("${t.path()}/repo", "work", "main", tools)?
+        assert v.outcome == "fail" && v.fails[0].contains("altar could not fetch the packages: ")
+    }
+}
+
+/// An agent could put what it has read into an address, so a server that only its commit names is never asked.
+test "a commit cannot send the gate to a server of its own" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-packages")?
+        defer t.close_quiet()
+        let tools = project(t.path())?
+        let repo = "${t.path()}/repo"
+        let move_it = std.sys.command("/usr/bin/sh")
+        move_it.args = ["-ec", r#"cd "$1"; mv dep other; sed -i "s#$1/dep#$1/other#" repo/package.blood repo/package.lock; git -C repo -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qam x"#, "sh", t.path().clone()]
+        assert std.sys.Process.run_status(move_it)?.status == .Code(0)
+        let (ready, trouble) = altar.with_packages(repo, "work", "main", tools)?
+        assert ready.packages == tools.packages && trouble.contains("package source")
+        // The same commit is fetched once a person has made it the base.
+        let (merged, none) = altar.with_packages(repo, "work", "work", tools)?
+        assert none.is_empty() && merged.packages == tools.own_packages
+    }
+}
+
+/// Unusual spellings must count as unknown, or one of them could hide an address.
+test "only addresses that the base names are known" {
+    let base: Vec<(str, str)> = [("package.lock", "url: \"https://a.example/x.git\" hash: \"blake3:00\"")]
+    let known = [
+        "url: \"https://a.example/x.git\" // https://b.example \"",
+        "url: \"https://github.com/anomalyco/blood.git\" path: \"pkg/http\" hash: \"blake3:12ab\"",
+    ]
+    for text in known {
+        let files: Vec<(str, str)> = [("package.lock", text.clone())]
+        assert altar.known_sources(files, base)
+    }
+    let unknown = [
+        "url: \"https://b.example/x.git\"", "url: \"git@b.example:x\"", "url: \"blake3://b.example/x\"",
+        "url: \"https\\u{3a}//b.example\"", "url: r#\"https://b.example\"#", "// \"\nurl: \"https://b.example\"", "url: \"https://a.example/x.git",
+    ]
+    for text in unknown {
+        let files: Vec<(str, str)> = [("package.lock", text.clone())]
+        assert !altar.known_sources(files, base)
+    }
+    let odd: Vec<(str, str)> = [("a", "\\#")]
+    assert altar.known_sources(odd, odd)
+}

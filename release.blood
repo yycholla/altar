@@ -158,19 +158,21 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
     let project = read_project(gate_file(j.repo, j.commit)? ?? "{}")?
     let config = policy(tools)?
     info.reproduced = config.reproducible || !config.signing_key.is_empty()
+    // A person has merged this commit, so its own package sources count.
+    let (ready, trouble) = with_packages(j.repo, j.commit, j.commit, tools)?
     for output in ["$stage/output","$stage/repeat"] {
         if output == "$stage/repeat" && !info.reproduced { break }
         std.sys.Fs.make_dir_all(output)?
-        let cmd = release_box(tools, "$stage/source", output)
+        let cmd = release_box(ready, "$stage/source", output)
         if project.release is .Some(plan) {
             info.programs = plan.programs.clone()
             info.assets = plan.assets.clone()
             let names = plan.programs.clone()
             for name in plan.assets { names.push(name.clone()) }
-            cmd = check_box(tools, "$stage/source", plan.build(project)?, output, names)
+            cmd = check_box(ready, "$stage/source", plan.build(project)?, output, names)
         }
         let built = std.sys.Process.run_status(cmd)?
-        if built.status != .Code(0) { fail Broken { why: "release build failed: ${built.stderr.trim()} ${built.stdout.trim()}" } }
+        if built.status != .Code(0) { fail Broken { why: "release build failed: ${built.stderr.trim()} ${built.stdout.trim()} $trouble" } }
     }
     let bundle = "$stage/bundle"
     std.sys.Fs.make_dir_all(bundle)?

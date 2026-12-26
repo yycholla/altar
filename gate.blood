@@ -136,7 +136,9 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     }
     r.rules[0].state = "pass"
     r.save(notes)?
-    let e = gather(repo, tools, s, dir)?
+    let (ready, trouble) = with_packages(repo, s.commit, s.base, tools)?
+    let e = gather(repo, ready, s, dir)?
+    if !trouble.is_empty() && e.check.said().contains("package.lock") { e.check.err = "${start_of(e.check.said(), 280)}\n$trouble" }
     let f = judge(e)
     let criteria = acceptance(s.spec)?
     let failures = f.fails.len()
@@ -154,17 +156,17 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
         let root = std.json.decode<Policy>(s.policy) catch { std.json.Bad { .. } => fail Broken { why: "invalid policy snapshot" } }
         if (try combine(root, next)) is .Err(bad) { f.fails.push(bad.why.clone()) }
     }
-    let changes = impact(tools, dir, e)?
+    let changes = impact(ready, dir, e)?
     for msg in changes.asks { f.asks.push(msg.clone()) }
     for msg in changes.fails { f.fails.push(msg.clone()) }
     if !changes.asks.is_empty() || !changes.fails.is_empty() {
         f.rules.push(Rule { name: "Contracts and boundaries", about: "Compare changed contracts and call edges.", state: if changes.fails.is_empty() { "ask" } else { "fail" } })
     }
-    if f.fails.is_empty() { compare_performance(tools, dir, e.project, mut f)? }
+    if f.fails.is_empty() { compare_performance(ready, dir, e.project, mut f)? }
     let before: Vec<Claim> = []
     let candidate: Vec<Claim> = []
     if f.fails.is_empty() && (!e.project.prove.is_empty() || !changes.before.is_empty() || !changes.after.is_empty()) {
-        let verifier = tools.clone()
+        let verifier = ready.clone()
         if !s.referee_sha256.is_empty() { verifier.referee = "$dir/referee" }
         before = verify_targets(verifier, "$dir/base", "$dir/assay", e.project.prove, changes.before)?
         candidate = verify_targets(verifier, "$dir/head", "$dir/assay", e.project.prove, changes.after)?
@@ -179,7 +181,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     if !required.checks.is_empty() {
         let start = f.rules.len()
         if e.check.ok() {
-            let results = project_runs(tools, "$dir/head", required)?
+            let results = project_runs(ready, "$dir/head", required)?
             judge_checks(required, results, mut f)
         } else {
             for c in required.checks {
@@ -205,7 +207,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     let judged = f.rules.len()
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
-        let runs = project_runs(tools, "$dir/head", e.project)?
+        let runs = project_runs(ready, "$dir/head", e.project)?
         judge_checks(e.project, runs, mut f)
         r.rules.truncate(own)
         for x in f.rules[judged..f.rules.len()] { r.rules.push(x.clone()) }

@@ -11,8 +11,9 @@ priv fn run_one(j: Job, name: str, tools: Tools) -> TestRun needs { std.sys.Fs, 
     let dir = make_dir()?
     defer drop_dir(dir)
     export_commit(j.repo, j.commit, "$dir/head")?
-    let result = std.sys.Process.run_status(boxed(tools, "$dir/head", ["--json", "test", "--all-reaching", "--exact", "-k", name.clone()]))?
-    let v = std.json.Value.parse(result.stdout) catch { std.json.Bad { .. } => fail Broken { why: "No test report. ${result.stderr.trim()}" } }
+    let (ready, trouble) = with_packages(j.repo, j.commit, j.base, tools)?
+    let result = std.sys.Process.run_status(boxed(ready, "$dir/head", ["--json", "test", "--all-reaching", "--exact", "-k", name.clone()]))?
+    let v = std.json.Value.parse(result.stdout) catch { std.json.Bad { .. } => fail Broken { why: "No test report. ${result.stderr.trim()} $trouble" } }
     let bad = Broken { why: "Blood did not report exactly the requested test." }
     let .Some(choices) = v.get_view("choices") else { fail bad }
     let .Some(c) = choices.at_view(0) else { fail bad }
