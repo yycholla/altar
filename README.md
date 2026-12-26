@@ -594,3 +594,15 @@ A timer can use a dedicated retention policy by setting `XDG_CONFIG_HOME` in the
 ```
 
 Prepared commits must descend from their dependencies. A prompt starts on the combined dependency commits. A failed check, conflict or review request blocks dependent tasks. Independent tasks can finish. The final candidate runs the full gate and all planned acceptance checks against the original target. A pass or review request produces a new `altar/integration-*` branch only if the target still matches. Inspect the JSON for job IDs, candidate SHA, checks and review requests. The tool never updates the target or your checkout. Exit 0 means ready for human review, 3 means explicit approval required and other nonzero results mean blocked or invalid.
+
+## Continuous verification
+
+Run `tools/altar-verify ~/.config/altar-verify.json` with an operator-owned configuration. Only list trusted local branches whose checks and host read grants are safe to run unattended. The sweep never fetches or advances a branch. It judges each tip against itself as a project health check. A change still needs its own pre-merge verdict.
+
+```json
+{"projects":[{"repo":"/absolute/project","branch":"main","inputs":["/absolute/shared.lock"]}]}
+```
+
+Each project runs on first use, on a new committed revision (including nested package locks), after an optional external input changes or when `altar status` detects missing or stale evidence including policy, verifier and Blood version. External files are triggers only and are never mounted into checks by this tool. Use `--force` to repeat unchanged checks. A cached failure stays failed. Exit codes are 0 for pass, 3 for review, 4 for failing checks and 5 for a project error. The JSON array reports every project, including ones skipped. State lives in `$XDG_STATE_HOME/altar-verification`.
+
+For a 30-minute schedule, install the executable alongside `altar` under `~/.local/bin`, install the matching user service and timer from `tools/systemd` and enable `altar-verify.timer`. Review sweep results in the service journal.

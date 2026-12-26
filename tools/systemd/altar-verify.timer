@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for changed Altar verification inputs
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=30min
+
+[Install]
+WantedBy=timers.target
