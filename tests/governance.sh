@@ -45,7 +45,9 @@ run() {
     bwrap --bind / / --dev /dev --proc /proc --ro-bind "$tmp/stub" /usr/bin/claude -- "$bin" run "$1" --agent claude --budget 1 --json > "$tmp/result" 2>&1 || result=$?
     cat "$tmp/result"
 }
-echo '{"max_agents":2,"max_memory_mib":512,"max_disk_mib":8,"max_spend_usd":1.25}' > "$policy"
+memory=512
+if [[ ! -S ${XDG_RUNTIME_DIR:-/nonexistent}/bus ]]; then memory=0; fi
+printf '{"max_agents":2,"max_memory_mib":%s,"max_disk_mib":8,"max_spend_usd":1.25}\n' "$memory" > "$policy"
 run small
 grep -q '"status":"unchanged"' "$tmp/result"
 run large
