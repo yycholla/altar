@@ -806,7 +806,9 @@ tools/altar-host local --name thing info
 ```
 
 In the desktop desk, open **This machine** above the sidebar and choose
-**Add a Rex host…**. Enter the Rex server, session and project socket name
+**Add a Rex host…**. Use **Choose ↓** beside **Rex server** to pick the current
+server or one of Rex’s saved hosts. Then choose an existing session on that
+server. You can also type either value. Enter the project socket name
 (`thing` in this example), then choose **Save and connect**. The desktop
 saves connections in the Altar config directory under `hosts.json`. Select
 **This machine** to return to local work. The browser desk has no host picker.

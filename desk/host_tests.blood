@@ -332,3 +332,85 @@ print('{"version":1,"repo":"/installed","head":"abc","checks":"","agents":false}
         assert s.hosts.listed == 1000 && s.hosts.trouble.is_empty()
     }
 }
+
+test "the host form offers current and saved Rex servers and lists sessions on the chosen one" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("committed","pass")
+        open_host_form(mut s,.None)
+        let book = ui.Scene.open<Action>(512,960.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let form = remote_id().child("form").child("page")
+        let choice = context_panel().child("list")
+        for i in 0..2 {
+            book.invalidate()
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+            let entry = form.child("field$i").child("entry")
+            book.input_with(mut s,.Activate { id: entry.child("pick") },draw,page_update)
+            follow(mut s,mut book)
+            assert s.menu == SERVERS+i && s.spot.w > 0.0
+            if i == 0 {
+                assert s.hosts.rex.pending.len() == 2
+                rex_answer(mut s.hosts.rex,"whoami",r#"{"endpoint":"unix:///tmp/rex.sock","pid":42}"#)
+                rex_answer(mut s.hosts.rex,"hosts",r#"{"hosts":[{"host":{"label":"studio","endpoints":["localhost:9999"]},"from":"home"}],"warnings":[]}"#)
+                assert choices(s).len() == 2 && choices(s)[0].note == "Current"
+            } else {
+                assert rex_args(s.hosts.rex.pending[s.hosts.rex.pending.len()-1]) == ["rex","--autostart=false","--timeout=4s","--server=studio","ls","--json"]
+                rex_answer(mut s.hosts.rex,"ls",r#"{"sessions":[{"label":"work","session_id":"session:abcd"}]}"#)
+            }
+            book.invalidate()
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+            book.input_with(mut s,.Activate { id: choice.child(if i == 0 { "choice1" } else { "choice0" }) },draw,page_update)
+            assert s.menu == NONE && s.hosts.fields[i].value == (if i == 0 { "studio" } else { "work" })
+        }
+        assert s.hosts.edit.is_none() && s.hosts.calls.is_empty()
+        host_do(mut s,.Save)
+        assert s.hosts.edit is .Some(e) && e.now == .Some(Host { server: "studio", session: "work" })
+    }
+}
+
+test "Rex discovery rejects invalid and stale choices and leaves manual edits available" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("committed","pass")
+        open_host_form(mut s,.Some(studio()))
+        open_rex_list(mut s,SERVERS)
+        rex_answer(mut s.hosts.rex,"hosts","bad json")
+        assert s.hosts.rex.failed && choices(s).is_empty()
+        rex_answer(mut s.hosts.rex,"whoami",r#"{"endpoint":"unix:///tmp/rex.sock"}"#)
+        rex_answer(mut s.hosts.rex,"hosts",r#"{"hosts":[{"host":{"label":"--help"}},{"host":{"label":"unix:///tmp/rex.sock"}}]}"#)
+        assert choices(s).len() == 1
+        choose_rex(mut s,SERVERS,"removed")
+        assert s.hosts.fields[0].value == "studio"
+        choose_rex(mut s,SERVERS,"unix:///tmp/rex.sock")
+        assert s.hosts.fields[1].value.is_empty() && s.hosts.fields[2].value == "thing"
+        open_rex_list(mut s,SESSIONS)
+        rex_answer(mut s.hosts.rex,"ls","")
+        toggle(mut s,NONE)
+        s.hosts.fields[1].set("manual")
+        host_do(mut s,.Save)
+        assert s.hosts.edit is .Some(e) && e.now == .Some(Host { server: "unix:///tmp/rex.sock", session: "manual", socket: "thing" })
+    }
+}
+
+test "late Rex answers are collected without changing the reopened dropdown" {
+    provide { std.sys.Host, Grammar } {
+        let tmp = std.r#test.TempDir.with_prefix("desk-rex")?
+        defer tmp.close_quiet()
+        let s = bench("committed","pass")
+        s.hosts.folder = tmp.path().clone()
+        open_host_form(mut s,.Some(studio()))
+        open_rex_list(mut s,SESSIONS)
+        toggle(mut s,NONE)
+        open_rex_list(mut s,SESSIONS)
+        for q in mut s.hosts.rex.pending {
+            q.sent = true
+            let dir = "${s.hosts.folder}/${q.id}"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/out","{\"sessions\":[{\"label\":\"work${q.id}\"}]}")?
+            std.sys.write_text("$dir/code","0")?
+        }
+        work_rex(mut s)
+        assert choices(s) == [Choice { value: "work2", title: "work2" }]
+        assert s.hosts.rex.pending.is_empty() && std.sys.Fs.list(tmp.path())?.is_empty()
+    }
+}

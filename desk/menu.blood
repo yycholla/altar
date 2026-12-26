@@ -19,6 +19,8 @@ priv const NAMING: u64 = 8
 priv const FILTER: u64 = 9
 priv const CHAT_MENU: u64 = 10
 priv const HOSTS: u64 = 11
+priv const SERVERS: u64 = 12
+priv const SESSIONS: u64 = 13
 
 /// The settings of a new task, with nothing chosen yet.
 priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in [project.clone(),"","2","30","","claude","",""]] }
@@ -27,6 +29,7 @@ priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in 
 
 /// The value of setting `i`, where the person is now.
 priv fn chosen(s: Desk, i: u64) -> str {
+    if rex_menu(i) { return s.hosts.fields[i-SERVERS].value.clone() }
     if i == FILTER { return s.filter_repo.clone() }
     if i == HOSTS { return if s.hosts.on is .Some(h) { std.json.encode(h) } else { "" } }
     if !s.setup { return setting(s,i) }
@@ -98,6 +101,7 @@ priv fn all_choices(s: Desk) -> Vec<Choice> {
         }
         return list
     }
+    if rex_menu(s.menu) { return s.hosts.rex.items.clone() }
     if s.menu == HOSTS { return host_choices(s) }
     let plain: Vec<(str,str)> = match s.menu {
         0 | 1 => return s.offers.clone()
@@ -166,6 +170,7 @@ priv fn setting_text(s: Desk, i: u64) -> str {
 /// Where the field of setting `i` may stand: under a new task, on a phone, or in the settings.
 priv fn field_ids(i: u64) -> Vec<ui.Id> {
     if i == FILTER { return [ui.key("all").child("desk").child("side").child("filters").child("project")] }
+    if rex_menu(i) { return [main_id().child("remote").child("form").child("page").child("field${i-SERVERS}").child("entry")] }
     if i == HOSTS { return [ui.key("all").child("desk").child("side").child("host")] }
     let wide = main_id().child("under").child("options")
     let tall = main_id().child("welcome")
@@ -246,7 +251,7 @@ priv fn menu_view(s: Desk, mut v: ui.View<Action>) {
     let want = tall*std.num.max(1,list.len()).to_f32()
     let up = below < std.num.min(want+tall+20.0,260.0) && above > below
     let high = std.num.clamp(want,tall,std.num.max(tall,std.num.min(360.0,(if up { above } else { below })-tall-30.0)))
-    let width = std.num.min(std.num.max(s.spot.w,if s.menu == HOSTS { 420.0 } else if s.menu == FILTER || s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
+    let width = std.num.min(std.num.max(s.spot.w,if s.menu == HOSTS || rex_menu(s.menu) { 420.0 } else if s.menu == FILTER || s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
     let left = std.num.max(8.0,std.num.min(s.spot.x,v.width()-width-8.0))
     // A typed number or folder counts on outside click. A search does not.
     let accept = s.menu == DOLLARS || s.menu == MINUTES || s.menu != FILTER && s.other.value.trim().starts_with("/")
@@ -279,7 +284,13 @@ priv fn menu_rows(s: Desk, list: Vec<Choice>, tall: f32, high: f32, mut v: ui.Vi
     let i = s.menu
     let now = chosen(s,i)
     v.scroll("list",ui.Box { w: .Fill, h: .Fixed(high) }) { mut v =>
-        if list.is_empty() {
+        if list.is_empty() && rex_menu(i) {
+            let hint = if s.hosts.rex.pending.any({ q => q.id >= s.hosts.rex.first }) { "Asking Rex…" }
+                else if s.hosts.rex.failed { "Rex unavailable. Type a name instead." }
+                else if i == SERVERS { "No servers found. Type a server address." }
+                else { "No sessions found on this server." }
+            label(mut v,"empty",hint)
+        } else if list.is_empty() {
             let what = match i { 0 | 9 => "project", 1 => "branch", _ => "model" }
             let known = !all_choices(s).is_empty()
             v.row("none",ui.Box { h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(9.0,0.0) }) { mut v => v.text("text",if known { "No $what here has that name" } else { "No $what to choose from yet" },ink(mut v,13.0,grey(130))) }
