@@ -65,3 +65,69 @@ assert last['job']['rebased'] == sys.argv[3]
 PY
 "$bin" merge "$(field "$tmp/three" id)"
 test "$(git show main:answer)" = both
+
+# The target tracks a differently named branch, and the job predates its new checks.
+altar run 'Write answer' --agent claude --budget 2 --json > "$tmp/four"
+job=$(field "$tmp/four" id)
+before=$(git rev-parse main)
+refused() {
+    local code=0
+    "$bin" "$@" > "$tmp/out" 2> "$tmp/err" || code=$?
+    test "$code" = 2
+    test "$(git rev-parse main)" = "$before"
+}
+refused upstream "$job"
+grep -q 'no remote tracking branch' "$tmp/err"
+git clone -q . "$tmp/up"
+upstream_git() { git -C "$tmp/up" -c user.name=Altar -c user.email=test@example.invalid -c commit.gpgsign=false "$@"; }
+upstream_git branch -m trunk
+git remote add team "$tmp/up"
+git fetch -q team
+git branch -q -u team/trunk main
+preview() { "$bin" upstream "$job" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])'; }
+test -z "$(preview)"
+echo '{"checks":[{"name":"new upstream rule","run":"test -f upstream"}]}' > "$tmp/up/altar.json"
+upstream_git add altar.json
+upstream_git commit -qm policy
+stale=$(preview)
+echo yes > "$tmp/up/upstream"
+upstream_git add upstream
+upstream_git commit -qm file
+refused rebase "$job" --sync "$stale" --no-agent
+grep -q 'moved' "$tmp/err"
+token=$(preview)
+test "$(git rev-parse main)" = "$before"
+echo unsaved > answer
+refused rebase "$job" --sync "$token" --no-agent
+grep -q 'Save your changes' "$tmp/err"
+test "$(cat answer)" = unsaved
+git restore answer
+"$bin" rebase "$job" --sync "$token" --no-agent --json > "$tmp/fast"
+test "$(git rev-parse main)" = "$(upstream_git rev-parse trunk)"
+test "$(field "$tmp/fast" base)" = "$(git rev-parse main)"
+grep -q 'new upstream rule' "$XDG_STATE_HOME/altar/jobs/$(field "$tmp/fast" id)/gate.json"
+test "$(cat answer)" = both
+test "$(git show "$(field "$tmp/fast" commit):answer")" = change
+
+# Divergence preserves both histories without touching a different checkout.
+echo local > local
+git add local
+git commit -qm local
+before=$(git rev-parse main)
+upstream_git commit -q --allow-empty -m remote
+git checkout -qb elsewhere
+echo mine > answer
+"$bin" rebase "$job" --sync "$(preview)" --no-agent --json > "$tmp/merge"
+test "$(git rev-parse main^1)" = "$before"
+test "$(git rev-parse main^2)" = "$(upstream_git rev-parse trunk)"
+test "$(field "$tmp/merge" base)" = "$(git rev-parse main)"
+test "$(cat answer)" = mine
+test -z "$(preview)"
+
+# Conflicts between target and upstream are never sent to the job's agent.
+before=$(git rev-parse main)
+echo other > "$tmp/up/local"
+upstream_git add local
+upstream_git commit -qm conflict
+refused upstream "$job"
+grep -q 'target conflicts in Git first: local' "$tmp/err"

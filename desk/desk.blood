@@ -9,7 +9,7 @@ priv enum Action {
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     Report(str,str), Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
-    Stop, Recover, Rebase, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
+    Stop, Recover, Upstream, Sync, Rebase, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -75,7 +75,11 @@ priv struct Part { priv id: str, priv read: u64 = 0, priv events: Vec<Event> = [
 /// A message that was typed in a chat but not sent.
 priv struct Kept { priv id: str, priv text: str }
 
+@derive(std.Json)
+priv struct TargetPlan { priv summary: str = "", priv token: str = "" }
+
 priv struct Desk {
+    priv upstream: TargetPlan = TargetPlan {}
     priv archive: bool = false
     priv filter_repo: str = ""
     /// The state and settings folders of `altar`, and the program itself.
@@ -222,6 +226,7 @@ priv fn open_job(mut s: Desk, id: str) {
     s.kept = s.kept.filter { k => k.id != old }
     if !typed.trim().is_empty() { s.kept.push(Kept { id: old, text: typed }) }
     s.open = id.clone()
+    s.upstream = TargetPlan {}
     let text = ""
     for k in s.kept { if k.id == id { text = k.text.clone() } }
     s.draft = lay(text,s.cols)
@@ -298,7 +303,12 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     if o.verb == "release" && note.is_empty() && s.open == o.job { s.version.set(""); s.publishing = true }
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
     if o.verb == "judge" && note.is_empty() && s.open == o.job { s.asked = true }
-    if o.verb == "rebase" && note.is_empty() && s.open == o.job { s.note = ""; s.starting = true; return }
+    if o.verb == "upstream" {
+        if s.open != o.job { return }
+        s.upstream = std.json.decode<TargetPlan>(note) ?? TargetPlan { summary: note.clone() }
+        return
+    }
+    if (o.verb == "rebase" || o.verb == "sync") && note.is_empty() && s.open == o.job { s.note = ""; s.starting = true; return }
     if o.verb != "run" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
     // The person may have opened another chat or typed on in the meantime.
     s.kept = s.kept.filter { k => k.id != o.job || k.text.trim() != o.text }
@@ -494,6 +504,20 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             return .Some(Order { verb: "delivery", job: s.open.clone(), key: outcome, text: s.evidence.value.clone() })
         }
         .Recover => return .Some(Order { verb: "recover", job: s.open.clone() })
+        .Upstream => {
+            if !s.can_publish || s.starting || s.waiting || s.gating { return .None }
+            s.upstream = TargetPlan {}
+            s.note = ""
+            return .Some(Order { verb: "upstream", job: s.open.clone() })
+        }
+        .Sync => {
+            if !s.can_publish || s.starting || s.waiting || s.gating { return .None }
+            let token = s.upstream.token.clone()
+            s.upstream = TargetPlan {}
+            s.note = ""
+            if token.is_empty() { return .None }
+            return .Some(Order { verb: "sync", job: s.open.clone(), text: token })
+        }
         .Rebase => {
             if s.starting || s.waiting || s.gating { return .None }
             return .Some(Order { verb: "rebase", job: s.open.clone() })

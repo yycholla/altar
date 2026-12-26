@@ -432,7 +432,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
 priv fn advance(j: Job, target: str) needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let here: Option<str> = try git(j.repo, ["symbolic-ref", "-q", "HEAD"])
     if here is .Some(name) && name.trim() == target {
-        let _ = git(j.repo, ["merge", "--ff-only", "-q", j.commit.clone()])?
+        let _ = git(j.repo, ["merge", "--ff-only", "--no-overwrite-ignore", "-q", j.commit.clone()])?
     } else {
         if git(j.repo, ["worktree", "list", "--porcelain"])?.contains("branch $target\n") {
             fail Broken { why: "${j.into} is checked out in another folder; merge ${j.branch} there" }
@@ -578,8 +578,7 @@ pub fn rebase_job(state: str, id: str, resolved: str) -> Job needs { std.sys.Clo
     let key = base_name(home)
     let branch = "altar/$key"
     let message = "${title(old.task)}\n\nRebased from ${old.commit}\nAltar-Job: $key"
-    let who: Vec<str> = ["GIT_AUTHOR_NAME=altar","GIT_AUTHOR_EMAIL=altar@localhost","GIT_COMMITTER_NAME=altar","GIT_COMMITTER_EMAIL=altar@localhost"]
-    let commit = git_env(repo,who,["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
+    let commit = git_env(repo,altar_author(),["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
     let changes = change_counts(repo,base,commit)?
     let j = Job {
         id: key, repo, base: base.clone(), start: base, after: last.id, rebased: old.id.clone(), into: old.into.clone(),

@@ -241,6 +241,12 @@ Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` af
 
 ## Rebasing a job
 
+The gate reads the project checks from the job’s base. **Run the gate again** keeps that base. If a fix to the checks has landed upstream, choose **Check upstream** on the Gate tab. Altar fetches the target’s configured upstream and shows how many commits each side has. The local target stays put until you choose **Sync and rebase**. Both actions require an owner on the web desk.
+
+Altar fast-forwards a behind branch. If both sides have new commits, it makes a merge commit preserving both histories. If the target and upstream conflict, Altar lists the paths and stops before moving the branch. Save changes on a checked-out target first. A target open in another worktree must be updated there.
+
+The CLI command `altar upstream JOB` prints the preview and the corresponding `altar rebase JOB --sync TOKEN` command. Add `--no-agent` to stop at job conflicts without spending anything. Altar fetches again and refuses a stale preview. The target update stays local even if replay or the gate fails. Nothing is pushed, and merging the job still requires a separate decision.
+
 Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. A rebase without conflicts runs no agent and costs nothing, but it refuses jobs that require an independent agent review, which need a new agent run.
 
 If Git reports conflicts, a new agent resolves them. It gets the current target with the change merged in and the conflict markers left in place, along with the requests, the report and both sides' changes to those files. It uses the agent, model and effort of the job, and your usual budget and time limit. `--agent`, `--model`, `--effort`, `--speed`, `--budget` and `--minutes` choose otherwise. The result is one commit directly on the target and goes through the whole gate, and through the independent review if the job requires one. Altar commits nothing while conflict markers remain.

@@ -1,0 +1,60 @@
+namespace altar
+
+/// A preview is valid only for these two tips. Fetching never moves a local branch.
+@derive(std.Json)
+priv struct Upstream {
+    priv summary: str, priv token: str = "",
+}
+
+priv fn upstream(state: str, id: str, sync: str) -> Upstream needs { std.sys.Fs, std.sys.Process } fails { GitError, Broken, std.sys.IoError } {
+    let j = candidate(state,id)?
+    if j.status != "committed" || j.into.is_empty() { fail Broken { why: "Choose an unmerged commit." } }
+    let _ = newest_turn(state,id)?
+    let repo = j.repo.clone()
+    let target = "refs/heads/${j.into}"
+    let local = commit_id(repo,target)?
+    let info = git(repo,["for-each-ref","--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",target.clone()])?.trim().split("\0")
+    if info.len() != 3 || !info[0].starts_with("refs/remotes/") || info[1].is_empty() || !info[2].starts_with("refs/heads/") {
+        fail Broken { why: "${j.into} has no remote tracking branch. Set its upstream in Git first." }
+    }
+    let name = std.text.strip_prefix(info[0],"refs/remotes/") ?? info[0].clone()
+    let _ = git_env(repo,["GIT_TERMINAL_PROMPT=0"],["fetch","--refmap=","--no-prune","--no-tags","--no-recurse-submodules","--no-write-fetch-head","--",info[1].clone(),"+${info[2]}:${info[0]}"])?
+    let remote = commit_id(repo,info[0])?
+    let token = "$local:$remote"
+    if !sync.is_empty() && sync != token { fail Broken { why: "The target or upstream moved. Check upstream again." } }
+    let counts = git(repo,["rev-list","--left-right","--count","$local...$remote"])?.trim().split("\t")
+    let summary = "${j.into} is ${counts[0]} ahead and ${counts[1]} behind $name."
+    if counts[1] == "0" { return Upstream { summary: "$summary Use Rebase and rerun gate to keep the local target." } }
+    let next = remote.clone()
+    if counts[0] == "0" {
+        summary.push(" Fast-forward ${j.into} to ${remote[0..10]}.")
+    } else {
+        let c = std.sys.command("/usr/bin/git")
+        c.args = ["-C",repo.clone(),"merge-tree","--write-tree","--name-only","-z",local.clone(),remote.clone()]
+        let result = std.sys.Process.run_status(c)?
+        if result.status == .Code(1) {
+            let conflict = read_conflicts(j,local,result.stdout)
+            fail Broken { why: "$summary Resolve target conflicts in Git first: ${std.text.join(conflict.paths,", ")}. No branch moved." }
+        }
+        if result.status != .Code(0) { fail GitError { why: "Cannot merge $name into ${j.into}: ${result.stderr.trim()}" } }
+        summary.push(" Merge ${remote[0..10]} into ${j.into}, keeping both histories.")
+        if !sync.is_empty() {
+            let tree = result.stdout.split("\0")[0].clone()
+            next = git_env(repo,altar_author(),["commit-tree",tree,"-p",local.clone(),"-p",remote.clone(),"-m","Merge $name into ${j.into} before replaying Altar job $id"])?.trim().clone()
+        }
+    }
+    if !sync.is_empty() {
+        need_blood(repo,next)?
+        std.sys.Fs.with_lock("$state/verdict.lock",.Exclusive) {
+            if load_job(state,j.id)?.status != "committed" || commit_id(repo,target)? != local || commit_id(repo,info[0])? != remote {
+                fail Broken { why: "Job or branch changed. Check upstream again." }
+            }
+            let here: Option<str> = try git(repo,["symbolic-ref","-q","HEAD"])
+            if here is .Some(refname) && refname.trim() == target && !git(repo,["status","--porcelain","--untracked-files=normal"])?.is_empty() {
+                fail Broken { why: "Save your changes on ${j.into} before syncing." }
+            }
+            advance(Job { base: local.clone(), commit: next.clone(), branch: name.clone(), ..j.clone() },target)?
+        }?
+    }
+    Upstream { summary, token }
+}

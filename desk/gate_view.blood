@@ -224,6 +224,14 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", "Run the gate again", !known, .Judge) } }
             if !busy && !s.starting && (r.job.status == "committed" || r.stage == .Unchanged && !r.job.after.is_empty() || !r.job.rebased.is_empty() && (r.stage == .Failed || r.stage == .Stopped)) {
                 v.row("replay", ui.Box {}) { mut v => action(mut v, s.print, "rebase", "Rebase and rerun gate", false, .Rebase) }
+                if s.can_publish {
+                    v.row("upstream", ui.Box {}) { mut v => action(mut v,s.print,"check","Check upstream",false,.Upstream) }
+                    if !s.upstream.summary.is_empty() { prose(mut v,"plan",s.upstream.summary,grey(190)) }
+                    if !s.upstream.token.is_empty() {
+                        v.row("sync", ui.Box {}) { mut v => action(mut v,s.print,"apply","Sync and rebase",true,.Sync) }
+                        prose(mut v,"effect","This updates ${r.job.into} locally before replaying the job and running the gate. The update stays even if replay fails.",grey(150))
+                    }
+                }
                 v.text_box("cost", "If the change conflicts with ${r.job.into}, an agent resolves it in this chat, within your budget.", .Fill, .Hug, ink(mut v, 12.0, grey(130)))
             }
             if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
