@@ -29,7 +29,7 @@ STUB
 chmod +x "$tmp/stub"
 echo '{"repairs":2,"independent_review":true,"checks":[{"name":"answer","run":"grep -qx expected answer"}]}' > "$tmp/spec"
 code=0
-bwrap --bind / / --ro-bind "$tmp/stub" /usr/bin/claude -- "$bin" run 'Write answer' --agent claude --spec "$tmp/spec" --budget 2 --json > "$tmp/result" || code=$?
+bwrap --bind / / --dev /dev --proc /proc --ro-bind "$tmp/stub" /usr/bin/claude -- "$bin" run 'Write answer' --agent claude --spec "$tmp/spec" --budget 2 --json > "$tmp/result" || code=$?
 cat "$tmp/result"
 test "$code" = 3
 python3 - "$tmp/result" "$XDG_STATE_HOME/foundry/jobs" <<'PY'
