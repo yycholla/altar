@@ -1,0 +1,70 @@
+namespace altar
+
+/// The rebase shortcut needs an existing job and an exact request so ordinary prompts still reach the agent.
+test "only an exact follow-up requests a host rebase" {
+    let .Some(a) = parse(["run"," Rebase and rerun gate","--after","old","--json"]) else { assert false; return }
+    assert a.verb == "rebase" && a.subject == "old" && a.json
+    let .Some(b) = parse(["run","rebase and rerun gate then edit","--after","old"]) else { assert false; return }
+    assert b.verb == "run"
+    let .Some(c) = parse(["run","rebase and rerun gate"]) else { assert false; return }
+    assert c.verb == "run"
+    assert parse(["rejudge","old","--resolved","HEAD"]) is .None
+    let .Some(d) = parse(["run","Rebase and rerun gate","--after","old","--budget","3"]) else { assert false; return }
+    assert d.verb == "rebase" && d.after.is_empty() && d.budget == "3" && !d.no_agent
+    assert parse(["rebase","old","--no-agent"]) is .Some(_) && parse(["run","x","--no-agent"]) is .None
+}
+
+/// A sync preview can only authorize replay, never a supplied resolution or a new agent task.
+test "sync belongs to rebase and requires a preview" {
+    let .Some(a) = parse(["rebase","old","--sync","local:remote","--no-agent"]) else { assert false; return }
+    assert a.sync == "local:remote" && a.no_agent
+    assert parse(["rebase","old","--sync",""]) is .None
+    assert parse(["rebase","old","--sync","tips","--resolved","HEAD"]) is .None
+    assert parse(["run","x","--sync","tips"]) is .None
+}
+
+test "PNG stdin is explicit and limited to sending messages" {
+    assert parse(["run","task","--image-stdin"]) is .Some(a) && a.image_stdin
+    assert parse(["tell","job","message","--image-stdin"]) is .Some(t) && t.image_stdin
+    assert parse(["stop","job","--image-stdin"]) is .None
+    let bytes = std.enc.base64_decode_vec("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEElEQVR4nGP8z8DwnxFIAAAQBgMAp3mSnAAAAABJRU5ErkJggg==",.Standard)?
+    assert valid_png(bytes) && !valid_png(bytes[0..bytes.len()-1])
+    bytes[42] = 0
+    assert !valid_png(bytes)
+}
+
+test "an image keeps a rebase request in the agent conversation" {
+    let .Some(a) = parse(["run","rebase and rerun gate","--after","old","--image-stdin"]) else { assert false; return }
+    assert a.verb == "run" && a.after == "old" && a.image_stdin
+    assert parse(["rebase","old","--image-stdin"]) is .None
+    assert parse(["run","task","--image-stdin","--no-agent"]) is .None
+}
+
+test "proposal and pull request commands keep their own arguments" {
+    assert parse(["propose","fix navigation","--base","dev"]) is .Some(p) && p.base == "dev"
+    assert parse(["implement","plan","--approve"]) is .Some(a) && a.after == "plan"
+    assert parse(["reject","plan"]) is .Some(r) && !r.approve
+    assert parse(["approve-pr","work","--round","2"]) is .Some(pr) && pr.round == "2"
+    assert parse(["request-changes","work","fix tabs","--round","2"]) is .Some(c) && c.text == "fix tabs"
+    assert parse(["delete-comment","work","0","--round","2"]) is .Some(d) && d.text == "0"
+}
+
+test "commands require their declared positional arguments" {
+    assert parse(["unknown", "job"]) is .None
+    assert parse(["metrics", "--json"]) is .Some(_)
+    assert parse(["metrics", "job"]) is .None
+    assert parse(["gate"]) is .None
+    assert parse(["gate", "HEAD"]) is .Some(_)
+    assert parse(["gate", "HEAD", "extra"]) is .None
+    assert parse(["delivery", "job"]) is .None
+    assert parse(["delivery", "job", "  "]) is .None
+    assert parse(["delivery", "job", "failed", "--reason", "timeout"]) is .Some(a) && a.text == "failed"
+    assert parse(["delivery", "job", "failed", "extra"]) is .None
+}
+
+test "queue preserves job order across options and requires a first job" {
+    assert parse(["queue"]) is .None
+    assert parse(["queue", "one"]) is .Some(single) && single.more.is_empty()
+    let .Some(jobs) = parse(["queue", "one", "two", "--json", "three"]) else { assert false; return }
+    assert jobs.subject == "one" && jobs.more == ["two", "three"] && jobs.json
+}

@@ -497,7 +497,21 @@ A verdict names the commit, the base commit, the Blood version, root policy and 
 
 ## Working on it
 
-`report.blood` describes the gate results. `judge.blood` holds the rules and `checks.blood` reads `altar.json`. Neither does I/O. `provision.blood` prepares check services. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `altar.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.
+`main.blood` starts the CLI. The files under `src/` share the `altar` namespace. Unit tests live beside the code they exercise.
+
+| Folder | Responsibilities |
+| --- | --- |
+| `src/cli/` | Command arguments, dispatch, image input and output formatting |
+| `src/agents/` | Provider discovery, login, preferences, harness protocols and execution |
+| `src/jobs/` | Proposals, naming, job lifecycle and archiving |
+| `src/policy/` | Project checks, acceptance criteria, conventions and governance |
+| `src/gate/` | Evidence collection, judgment, proofs, reports and retests |
+| `src/sandbox/` | Isolation, package caches, build stores and check services |
+| `src/integration/` | Git operations, reviews, merge queue, rebases and remotes |
+| `src/delivery/` | Releases, publication, deployment and delivery records |
+| `src/metrics/` | Job statistics, project health and candidate selection |
+
+`desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `altar.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.
 
 After building the CLI, run `tests/merge.sh` for approval, recovery and concurrent rejudging. `tests/conventions.sh` checks all four engineering rules. `tests/referee.sh` exercises verifier isolation and disagreement with stand-ins. `tests/governance.sh` uses a fake agent and a real systemd user scope. Each script uses disposable state.
 

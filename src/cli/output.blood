@@ -1,0 +1,55 @@
+namespace altar
+
+/// What a person reads: the outcome first, then each reason.
+pub fn describe(v: Verdict) -> str {
+    let s = v.subject
+    let head = match v.outcome { "pass" => "PASS", "ask" => "NEEDS YOU", _ => "FAIL" }
+    let out = "$head  ${s.commit[0..12]} on ${s.base[0..12]}, ${s.blood}\n"
+    for r in v.passed { out.push("  passed   $r\n") }
+    for c in v.claims {
+        if c.status == "assumes" || c.status == "proved" { out.push("  ${c.status}  ${c.function}  ${c.detail}\n") }
+    }
+    for r in v.fails { out.push("  fail     $r\n") }
+    for r in v.asks { out.push("  approve  $r\n") }
+    out
+}
+
+/// What a person reads about a job: how it ended, what it cost and what the agent said.
+pub fn Job.describe(j: Job) -> str {
+    let cents = (j.cost_usd * 100.0 + 0.5).to_u64()
+    let pad = if cents % 100 < 10 { "0" } else { "" }
+    let cost = if j.agent == Harness.Codex.name() { "${j.tokens} tokens" } else { "about $$${cents / 100}.$pad${cents % 100}" }
+    let out = "${j.status}  job ${j.id}, ${j.agent}, ${j.turns} turns, $cost\n"
+    if !j.title.is_empty() { out.push("title ${j.title}\n") }
+    if !j.branch.is_empty() { out.push("branch ${j.branch}\n") }
+    if j.changes is .Some(c) {
+        let files = if c.files == 1 { "1 file" } else { "${c.files} files" }
+        let binary = if c.binary == 0 { "" } else { ", ${c.binary} binary" }
+        out.push("$files changed, +${c.added} -${c.removed}$binary\n")
+    }
+    for l in j.why.lines() { out.push("  $l\n") }
+    out
+}
+
+@derive(std.Json)
+priv struct Report { priv job: Job, priv verdict: Option<Verdict> }
+
+priv fn exit_code(v: Verdict) -> u8 { match v.outcome { "pass" => 0, "ask" => 3, _ => 1 } }
+
+/// What the programs can do, for a person.
+priv fn describe_agents(known: Vec<AgentInfo>) -> str {
+    let out = ""
+    for i in known {
+        out.push("${i.name}  ${i.title}${if i.trouble.is_empty() { "" } else { ": ${i.trouble}" }}\n")
+        if !i.note.is_empty() { out.push("  ${i.note}\n") }
+        for m in i.models {
+            let name = if m.id.is_empty() { "default" } else { m.id }
+            let efforts = if m.efforts.is_empty() { "" } else { ", effort ${std.text.join(m.efforts, "|")}" }
+            out.push("  $name  ${m.title}$efforts${if m.fast { ", fast" } else { "" }}\n")
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct PolicyReport { priv base: str, priv root: Policy, priv project: Project, priv effective: Project }

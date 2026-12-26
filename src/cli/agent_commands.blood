@@ -1,0 +1,79 @@
+namespace altar
+
+/// What `word` asks for, or `otherwise` if nobody said it.
+priv fn choice(word: str, otherwise: str) -> str {
+    if word.is_empty() { otherwise.clone() } else if word == "default" { "" } else { word.clone() }
+}
+
+/// Who does the work: what the arguments say, then what the job before it used, then the settings.
+priv fn pick_for(a: CliArguments, p: Prefs, state: str) -> Pick needs { std.sys.Fs } fails { Broken } {
+    let k = p.pick(if a.agent.is_empty() { p.agent } else { a.agent })
+    if !a.after.is_empty() {
+        let old = load_job(state, a.after)?
+        if a.agent.is_empty() || a.agent == old.agent { k = Pick { name: old.agent.clone(), model: old.model.clone(), effort: old.effort.clone(), fast: old.fast } }
+    }
+    let fast = if a.speed.is_empty() { k.fast } else { fast_of(a.speed)? }
+    Pick { name: k.name.clone(), model: choice(a.model, k.model), effort: choice(a.effort, k.effort), fast }
+}
+
+priv fn work(a: CliArguments, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+    let repo = if a.after.is_empty() { git(a.repo, ["rev-parse", "--show-toplevel"])?.trim().clone() } else { load_job(state, a.after)?.repo }
+    let branch = load_prefs()?.for_repo(repo)?.branch
+    let agent = engage(a, repo, tools, state)?
+    agent.image = a.image.clone()
+    let repairs = acceptance(tools.spec)?.repairs
+    if repairs > 0 && !agent.harness.counts_money() { fail Broken { why: "repairs require a harness that reports spending" } }
+    let started = std.sys.Clock.now()
+    let j = if a.verb == "implement" {
+            let approved = approved_task(a.after,tools,state)?
+            let prompt = approved.task.clone()
+            begin(move approved,prompt,tools,agent,state)?
+        }
+        else if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
+        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !branch.is_empty() { branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state, a.verb == "propose")? }
+    let spent = 0.0
+    let previous: Option<Verdict> = .None
+    loop {
+        if !a.json { std.sys.Stdio.write_out(j.describe())? }
+        if j.status != "committed" {
+            let pending = j.status == "proposed"
+            if a.json { std.sys.Stdio.write_out("${std.json.encode(Report { job: j, verdict: .None })}\n")? }
+            else if pending { std.sys.Stdio.write_out("Approve these criteria and start implementation? Run altar implement ${j.id} --approve to proceed or altar reject ${j.id} to decline.\n")? }
+            return if pending { 3 } else { 5 }
+        }
+        let v = judge_job(mut j, tools, state)?
+        if !a.json { std.sys.Stdio.write_out(describe(v))? }
+        spent += j.cost_usd
+        let next = try remaining(agent, spent, std.sys.Clock.now() - started)
+        if repairs == 0 || j.incomplete_cost || !repairable(previous, v) || !(j.cost_usd > 0.0) || next is .Err(_) {
+            let code = exit_code(v)
+            if a.json { std.sys.Stdio.write_out("${std.json.encode(Report { job: j, verdict: .Some(v) })}\n")? }
+            return code
+        }
+        let message = "Repair only the reported gate failures. Preserve passing behavior and tests. Original task:\n${a.subject}"
+        j = follow_job(j.id, message, tools, next?, state, true)?
+        previous = .Some(v)
+        repairs -= 1
+    }
+}
+
+/// The agent for a job in `repo`, within the budget and limits that apply there.
+priv fn engage(a: CliArguments, repo: str, tools: Tools, state: str) -> Agent needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+    let p = load_prefs()?.for_repo(repo)?
+    let root = policy(tools)?
+    let budget = budget_of(if a.budget.is_empty() { p.budget } else { a.budget })?
+    let minutes = minutes_of(if a.minutes.is_empty() { p.minutes } else { a.minutes })?
+    root.limit(minutes, budget)?
+    let agent = hire(pick_for(a, p, state)?, budget, minutes, tools, state)?
+    agent.small_model = p.pick(agent.harness.name()).small_model
+    agent.max_log_bytes = root.max_log_mib * 1_048_576
+    agent.max_file_bytes = root.max_file_mib * 1_048_576
+    agent.max_address_bytes = root.max_address_mib * 1_048_576
+    if root.max_agents > 0 {
+        agent.memory_bytes = root.max_memory_mib * 1_048_576 / root.max_agents
+        agent.disk_bytes = root.max_disk_mib * 1_048_576 / root.max_agents
+        agent.runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    }
+    agent.instructions = "${root.instructions}\n${p.instructions}"
+    agent
+}

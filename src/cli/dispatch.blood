@@ -1,0 +1,245 @@
+namespace altar
+
+priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+    if a.verb == "recipe" { std.sys.Stdio.write_out(POSTGRES_RECIPE)?; return 0 }
+    let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
+    let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
+    let state = own_folder(root)
+    let request = a.clone()
+    if a.image_stdin {
+        let bytes = std.sys.Stdio.read_all_bytes(4_194_304)?
+        if !valid_png(bytes) {
+            fail Broken { why: "expected a PNG image on stdin" }
+        }
+        request.image = std.enc.base64_str(bytes,.Standard)
+    }
+    if !a.spec.is_empty() {
+        if !a.after.is_empty() || !(a.verb == "run" || a.verb == "gate" || a.verb == "status" || a.verb == "adopt") { fail Broken { why: "--spec requires a new run, gate, status or adopt" } }
+        tools.spec = std.sys.Fs.read_text(a.spec)?
+        if tools.spec.is_empty() { fail Broken { why: "empty task specification" } }
+    }
+    let marker = if a.subject.contains("\n---foundry---\n") { "\n---foundry---\n" } else { "\n---altar---\n" }
+    if a.verb == "run" && a.subject.contains(marker) {
+        let parts = a.subject.split(marker)
+        if !a.after.is_empty() || !a.spec.is_empty() || parts.len() != 2 || parts[0].contains("\n---altar---\n") || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+            fail Broken { why: "give one specification with a new task" }
+        }
+        request.subject = parts[0].trim().clone()
+        tools.spec = parts[1].clone()
+    }
+    if !tools.spec.is_empty() { tools.spec = std.json.encode(acceptance(tools.spec)?) }
+    match a.verb {
+        "pr" => {
+            let pr = pull_request(state,a.subject)?
+            if a.json { std.sys.Stdio.write_out("${std.json.encode(pr)}\n")?; return 0 }
+            std.sys.Stdio.write_out("PR ${pr.id} into ${pr.into} · head ${pr.head}\n")?
+            for j in pr.revisions {
+                std.sys.Stdio.write_out("${j.id}  ${j.status}  ${j.outcome}  ${title(j.task)}\n")?
+                for i in 0..j.reviews.len() {
+                    let r = j.reviews[i].clone()
+                    if r.kind == "deleted" { continue }
+                    let label = match r.kind {
+                        "approval" => "Approved",
+                        "changes" => "Changes requested",
+                        _ => if r.criterion.is_empty() { "Comment #$i ${r.file}:${r.line}" } else { "Approved ${r.criterion}" },
+                    }
+                    std.sys.Stdio.write_out("  Round ${r.round} · ${r.operator} · $label ${r.note}\n")?
+                }
+            }
+            std.sys.Stdio.write_out("${pr.queue}\n${pr.patch}")?
+            return 0
+        },
+        "queue-check" => { queue_check(state,a.subject,tools)?; return 0 },
+        "queue" => {
+            let ids: Vec<str> = [a.subject.clone()]
+            for id in a.more { ids.push(id.clone()) }
+            queue(state,ids)?
+            std.sys.Stdio.write_out("Merged ${ids.len()} pull requests in order.\n")?
+            return 0
+        },
+        "reject" => {
+            let j = decide_proposal(state,a.subject,false)?
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(j)}\n" } else { j.describe() })?
+            return 0
+        },
+        "run" | "propose" | "implement" => return work(request, tools, state)?,
+        "tell" => { enqueue(state, a.subject, Message { text: a.text.clone(), image: request.image })?; return 0 },
+        "stop" => { stop(state, a.subject)?; return 0 },
+        "diff" => { std.sys.Stdio.write_out(diff(state, a.subject, a.whole)?)?; return 0 },
+        "archive" | "restore" | "clear-worktree" => {
+            organize(state, a.subject, a.verb)?
+            return 0
+        },
+        "recover" => {
+            let j = recover(state, a.subject)?
+            std.sys.Stdio.write_out("${j.id} is now ${j.status}\n")?
+            return 0
+        },
+        "retest" => {
+            let t = retest(state, a.subject, a.text, tools)?
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(t)}\n" } else { "${t.state}  ${t.name} (gate unchanged)\n${t.said}\n${t.out}\n" })?
+            return match t.state { "pass" => 0, "fail" => 1, _ => 2 }
+        },
+        "remote" => {
+            let plan = remote_plan(state,a.subject,a.publish)?
+            let hint = if plan.token.is_empty() { "" } else { "altar remote ${a.subject} --publish ${plan.token}\n" }
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(plan)}\n" } else { "${plan.summary}\n$hint" })?
+            return 0
+        },
+        "upstream" => {
+            let plan = upstream(state,a.subject,"")?
+            let hint = if plan.token.is_empty() { "" } else { "altar rebase ${a.subject} --sync ${plan.token}\n" }
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(plan)}\n" } else { "${plan.summary}\n$hint" })?
+            return 0
+        },
+        "rebase" => {
+            if !a.sync.is_empty() { let _ = upstream(state,a.subject,a.sync)? }
+            let conflicts: Option<Conflicts> = .None
+            let clean: Option<Job> = try { .Some(rebase_job(state,a.subject,a.resolved)?) } catch {
+                Conflicts { source, base, commit, tree, paths, notes } => { conflicts = .Some(Conflicts { source, base, commit, tree, paths, notes }); .None },
+                _ => ?,
+            }
+            let j = if clean is .Some(done) { done.clone() } else {
+                let .Some(c) = conflicts else { fail Broken { why: "the rebase gave no result" } }
+                let source = load_job(state,c.source)?
+                if a.no_agent { fail Broken { why: c.why(a.subject,source.into) } }
+                let who = a.clone()
+                who.after = c.source.clone()
+                let agent = engage(who,source.repo,tools,state)?
+                if !a.json { std.sys.Stdio.write_out("Conflicts in ${std.text.join(c.paths,", ")}. ${agent.harness.title()} resolves them.\n")? }
+                resolve_job(state,a.subject,c,tools,agent)?
+            }
+            if j.status != "committed" {
+                std.sys.Stdio.write_out(if a.json { "${std.json.encode(Report { job: j, verdict: .None })}\n" } else { j.describe() })?
+                return 5
+            }
+            if !a.json { std.sys.Stdio.write_out(if j.given.is_empty() { "Rebased as ${j.id} on ${j.base}\n" } else { j.describe() })? }
+            let v = judge_job(mut j,tools,state)?
+            let code = exit_code(v)
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(Report { job: j, verdict: .Some(v) })}\n" } else { describe(v) })?
+            return code
+        },
+        "rejudge" => {
+            let j = load_job(state, a.subject)?
+            if j.status != "committed" { fail Broken { why: "only a committed job can be judged again" } }
+            let v = judge_job(mut j, tools, state)?
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(v)}\n" } else { describe(v) })?
+            return exit_code(v)
+        },
+        "reviews" => {
+            let j = load_job(state,a.subject)?
+            let info = ReviewInfo { round: j.review_round, commit: j.commit.clone(), asks: j.asks.clone(), reviews: j.reviews.clone() }
+            std.sys.Stdio.write_out("${std.json.encode(info)}\n")?
+            return 0
+        },
+        "comment" | "approve" | "delete-comment" | "approve-pr" | "request-changes" => {
+            let j = load_job(state,a.subject)?
+            let operator = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+            let round = std.num.parse_u64(a.round) ?? fail Broken { why: "expected --round from altar reviews" }
+            let r = Review { round, commit: j.commit.clone(), operator, at: now() }
+            if a.verb == "delete-comment" {
+                r.kind = "deleted"
+                r.line = std.num.parse_u64(a.text) ?? fail Broken { why: "expected zero-based comment index" }
+            } else if a.verb == "approve-pr" { r.kind = "approval" }
+            else if a.verb == "request-changes" { r.kind = "changes"; r.note = a.text.trim().clone() }
+            else if a.verb == "comment" {
+                r.note = a.text.trim().clone()
+                r.file = a.file.clone()
+                r.line = std.num.parse_u64(a.line) ?? fail Broken { why: "expected --line" }
+            } else { r.criterion = a.text.clone(); r.note = a.reason.clone() }
+            review(state,a.subject,r)?
+            return 0
+        },
+        "merge" => {
+            let j = merge(state, a.subject, a.approve, a.reason)?
+            std.sys.Stdio.write_out("${j.into} is now ${j.commit[0..12]}\n")?
+            return 0
+        },
+        "agents" => {
+            let known = ask_agents(state)?
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(known)}\n" } else { describe_agents(known) })?
+            return 0
+        },
+        "policy" => {
+            let root = policy(tools)?
+            let repo = project_root(a.repo)?
+            let p = load_prefs()?.for_repo(repo)?
+            let base = if !a.base.is_empty() { a.base.clone() } else if !p.branch.is_empty() { p.branch.clone() } else { current_branch(repo)? }
+            let id = commit_id(repo, base)?
+            let project = read_project(gate_file(repo, id)? ?? "{}")?
+            let active = scoped(root,repo,id,now())
+            let effective = effective_policy(active, project)?
+            std.sys.Stdio.write_out("${std.json.encode(PolicyReport { base: id, root, project, effective })}\n")?
+            return 0
+        },
+        "release" => {
+            let path = publish(state, a.subject, a.text, tools)?
+            std.sys.Stdio.write_out("$path\n")?
+            return 0
+        },
+        "deploy" => {
+            let operator = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+            deploy(tools,state,a.subject,Target { version: a.text.clone(), environment: a.environment.clone() },operator)?
+            std.sys.Stdio.write_out("Deployed ${a.text} to ${a.environment}\n")?
+            return 0
+        },
+        "delivery" => {
+            let operator = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+            let event = Delivery { outcome: a.text.clone(), reason: a.reason.clone(), operator, at: now() }
+            delivery(state, a.subject, event)?
+            std.sys.Stdio.write_out("${std.json.encode(event)}\n")?
+            return 0
+        },
+        "prune" => {
+            let removed = prune_logs(state, policy(tools)?.log_retention_days)?
+            std.sys.Stdio.write_out("Removed $removed expired log files.\n")?
+            return 0
+        },
+        "compliance" => {
+            let summary = compliance(state,project_root(a.repo)?)?
+            std.sys.Stdio.write_out("${std.json.encode(summary)}\n")?
+            return 0
+        },
+        "dashboard" => {
+            let projects = dashboard(state)?
+            std.sys.Stdio.write_out("${std.json.encode(projects)}\n")?
+            return 0
+        },
+        "metrics" => {
+            let summary = metrics(state, project_root(a.repo)?)?
+            std.sys.Stdio.write_out("${std.json.encode(summary)}\n")?
+            return 0
+        },
+        "settings" => {
+            let p = load_prefs()?
+            if a.scoped { p = p.for_repo(project_root(a.repo)?)? }
+            std.sys.Stdio.write_out("${std.json.encode(p)}\n")?
+            return 0
+        },
+        "set" => {
+            if a.scoped { change_prefs(.Local { repo: project_root(a.repo)?, key: a.subject.clone(), value: a.text.clone() })? }
+            else { change_prefs(.Put { key: a.subject.clone(), value: a.text.clone(), known: known_agents(state) })? }
+            return 0
+        },
+        "add" => { change_prefs(.Add { dir: project_root(a.subject)? })?; return 0 },
+        "forget" => { change_prefs(.Forget { dir: a.subject.clone() })?; return 0 },
+        _ => {},
+    }
+    let found = if a.verb == "judge" { Option.Some(judge_again(state, a.subject, tools)?) } else if a.verb == "gate" {
+        let v = run_gate(a.repo, a.subject, a.base, tools, "")?
+        save(state, v)?
+        Option.Some(v)
+    } else { recall(a.repo, a.subject, a.base, tools, state)? }
+    let .Some(v) = found else {
+        std.sys.Stdio.eprintln("no verdict counts for ${a.subject} on ${a.base}; run `altar gate`")
+        return 4
+    }
+    if a.verb == "adopt" {
+        let index = std.num.parse_u64(a.text) ?? fail Broken { why: "expected a zero-based case number" }
+        let path = adopt(a.repo,v,index)?
+        std.sys.Stdio.write_out("$path\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out(if a.json { "${std.json.encode(v)}\n" } else { describe(v) })?
+    exit_code(v)
+}

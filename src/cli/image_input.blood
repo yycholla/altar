@@ -1,0 +1,22 @@
+namespace altar
+
+/// The CLI accepts a complete PNG stream, bounded before encoding or queueing it.
+priv fn valid_png(bytes: [u8]) -> bool {
+    if bytes.len() < 45 || bytes.len() > 4_194_304 || std.enc.base64_str(bytes[0..8],.Standard) != "iVBORw0KGgo=" { return false }
+    let at = 8u64
+    let data = false
+    while at+12 <= bytes.len() {
+        let end = at+8+png_word(bytes,at)
+        if end+4 > bytes.len() || std.hash.crc32(bytes[at+4..end]).to_u64() != png_word(bytes,end) { return false }
+        let kind = png_word(bytes,at+4)
+        if at == 8 && (kind != 0x49484452 || end != 29) { return false }
+        if kind == 0x49444154 { data = true }
+        if kind == 0x49454e44 { return data && end == at+8 && end+4 == bytes.len() }
+        at = end+4
+    }
+    false
+}
+
+priv fn png_word(b: [u8], i: u64) -> u64 {
+    b[i].to_u64()*16777216 + b[i+1].to_u64()*65536 + b[i+2].to_u64()*256 + b[i+3].to_u64()
+}

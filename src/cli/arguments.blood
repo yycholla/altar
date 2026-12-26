@@ -1,0 +1,183 @@
+namespace altar
+
+priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
+       altar propose TASK [--base REF] [--repo DIR] [--json] [AGENT...]
+       altar reject JOB [--json]
+       altar implement JOB --approve [--json] [AGENT...]
+       altar run TASK [--spec FILE] [--base REF] [--repo DIR] [--json] [AGENT...]
+       altar run MESSAGE --after JOB [--json] [AGENT...]
+       altar tell JOB MESSAGE [--image-stdin]
+       altar stop JOB
+       altar diff JOB [--whole]
+       altar reviews JOB
+       altar comment JOB TEXT --file PATH --line N --round N
+       altar delete-comment JOB INDEX --round N
+       altar approve-pr JOB --round N
+       altar request-changes JOB TEXT --round N
+       altar approve JOB ITEM --round N [--reason TEXT]
+       altar pr JOB [--json]
+       altar queue JOB [JOB...]
+       altar merge JOB [--approve] [--reason TEXT]
+       altar recover JOB
+       altar archive|restore|clear-worktree JOB
+       altar prune
+       altar adopt COMMIT CASE [--base REF] [--repo DIR] [--spec FILE]
+       altar retest JOB TEST [--json]
+       altar remote JOB [--publish TOKEN] [--json]
+       altar upstream JOB [--json]
+       altar rebase JOB [--resolved COMMIT | --sync TOKEN] [--no-agent] [--json] [AGENT...]
+       altar judge|rejudge JOB [--json]
+       altar agents [--json]
+       altar recipe postgres
+       altar release JOB VERSION
+       altar deploy JOB VERSION --environment NAME
+       altar delivery JOB delivered|failed|reverted --reason TEXT
+       altar dashboard
+       altar metrics [--repo DIR]
+       altar compliance [--repo DIR]
+       altar settings [--repo DIR]
+       altar policy [--repo DIR] [--base REF]
+       altar set NAME VALUE [--repo DIR]
+       altar add|forget DIR
+
+  gate    judge COMMIT as the next state of the base (default: main)
+  status  show the stored verdict, if it still counts
+  propose draft manual acceptance criteria for a new text task and wait for approval
+  implement start the original task with the approved criteria
+  reject  decline a criteria proposal without starting implementation
+  run     let an agent do TASK on a new branch, then judge the result.
+          Use --base, the configured branch or the checked out branch, in that order.
+          With --after, a new agent goes on from the files of a finished job
+  tell    send a message to the agent while it works
+  stop    end the agent; nothing is committed
+  diff    show what the job has changed so far, also while the agent works.
+          --whole gives the changed files from top to bottom
+  archive hide a finished chat. restore brings it back
+  clear-worktree remove abandoned agent files for a finished job
+  policy  show root rules, base rules and combined checks and guards
+  retest  rerun one failed test without changing the verdict
+  remote    preview publication of a local merge. Confirm with --publish TOKEN.
+  upstream  fetch and preview the target update. Use rebase --sync TOKEN to apply it first.
+  rebase  replay the change on the current target and run the gate. If they conflict, an agent
+          resolves it in the same chat. --no-agent stops there instead
+  rejudge run the gate again without starting another agent
+  pr      show revisions, review history, queue status and the current diff
+  queue   approve passing revisions for ordered local integration and merge
+  merge   fast-forward the job's base branch to its commit
+  recipe  print the Thorn recipe for a temporary PostgreSQL environment
+  agents  ask Claude Code, Codex and pi which models they have
+  set     change what `run` does unless told otherwise. NAME is agent, budget, minutes,
+          branch, instructions or a program’s model, small_model, effort or speed, such as codex.small_model
+          auto_archive and clear_worktrees accept on or off
+          --repo DIR changes one project. Use inherit to remove that override.
+  add     list the project in DIR in the desk. `forget` takes it off the list, no more
+
+AGENT is any of --agent claude|codex|pi, --model NAME, --effort LEVEL, --speed normal|fast,
+--budget USD and --minutes N. On run and tell, --image-stdin attaches a PNG up to 4 MiB.
+The word `default` leaves a choice to the program.
+A follow-up keeps the agent of its job. Everything else comes from the settings.
+
+exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that counts, 5 the agent made no commit
+"#
+
+priv struct CliArguments {
+    priv more: Vec<str> = [],
+    priv resolved: str = "", priv sync: str = "", priv publish: str = "",
+    priv image_stdin: bool = false, priv image: str = "",
+    priv spec: str = "", priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
+    priv json: bool = false, priv approve: bool = false, priv no_agent: bool = false, priv whole: bool = false,
+    priv file: str = "", priv line: str = "", priv round: str = "",
+    priv environment: str = "", priv reason: str = "", priv after: str = "",
+    priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
+    priv budget: str = "", priv minutes: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum PositionalArgs { NoSubject, Subject, SubjectAndText, JobList }
+
+priv fn positional_args(verb: str) -> Option<PositionalArgs> {
+    match verb {
+        "agents" | "compliance" | "dashboard" | "metrics" | "policy" | "prune" | "settings" => .Some(.NoSubject),
+        "add" | "approve-pr" | "archive" | "clear-worktree" | "diff" | "forget" | "gate" |
+        "implement" | "judge" | "merge" | "pr" | "propose" | "queue-check" | "rebase" |
+        "recipe" | "recover" | "reject" | "rejudge" | "remote" | "restore" | "reviews" |
+        "run" | "status" | "stop" | "upstream" => .Some(.Subject),
+        "adopt" | "approve" | "comment" | "delete-comment" | "delivery" | "deploy" |
+        "release" | "request-changes" | "retest" | "set" | "tell" => .Some(.SubjectAndText),
+        "queue" => .Some(.JobList),
+        _ => .None,
+    }
+}
+
+priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
+    let a = CliArguments {}
+    let positional = PositionalArgs.NoSubject
+    let i: u64 = 0
+    while i < argv.len() {
+        let w = argv[i].clone()
+        if w == "--json" { a.json = true }
+        else if w == "--approve" { a.approve = true }
+        else if w == "--no-agent" { a.no_agent = true }
+        else if w == "--image-stdin" { a.image_stdin = true }
+        else if w == "--whole" { a.whole = true }
+        else if w.starts_with("-") {
+            i += 1
+            let .Some(value) = argv.get_cloned(i) else { return .None }
+            match w {
+                "--publish" => { if value.is_empty() { return .None }; a.publish = value },
+                "--sync" => { if value.is_empty() { return .None }; a.sync = value },
+                "--resolved" => { a.resolved = value },
+                "--file" => { a.file = value },
+                "--line" => { a.line = value },
+                "--round" => { a.round = value },
+                "--spec" => { a.spec = value },
+                "--environment" => { a.environment = value },
+                "--reason" => { a.reason = value },
+                "--base" => { a.base = value },
+                "--repo" => { a.scoped = true; a.repo = value },
+                "--after" => { a.after = value },
+                "--agent" => { a.agent = value },
+                "--model" => { a.model = value },
+                "--effort" => { a.effort = value },
+                "--speed" => { a.speed = value },
+                "--budget" => { a.budget = value },
+                "--minutes" => { a.minutes = value },
+                _ => return .None,
+            }
+        }
+        else if a.verb.is_empty() {
+            positional = positional_args(w) ?? return .None
+            a.verb = w
+        }
+        else if a.subject.is_empty() { a.subject = w }
+        else if positional == .JobList { a.more.push(w) }
+        else if positional == .SubjectAndText && a.text.is_empty() { a.text = w }
+        else { return .None }
+        i += 1
+    }
+    if (!a.resolved.is_empty() || a.no_agent) && a.verb != "rebase" { return .None }
+    if !a.sync.is_empty() && (a.verb != "rebase" || !a.resolved.is_empty()) { return .None }
+    if !a.publish.is_empty() && a.verb != "remote" { return .None }
+    if a.image_stdin && a.verb != "run" && a.verb != "tell" { return .None }
+    if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
+    if a.verb.is_empty() { return .None }
+    let has_subject = !a.subject.trim().is_empty()
+    let valid_positionals = match positional {
+        .NoSubject => !has_subject,
+        .Subject | .JobList => has_subject,
+        .SubjectAndText => has_subject && !a.text.trim().is_empty(),
+    }
+    if !valid_positionals { return .None }
+    if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.scoped) { return .None }
+    if a.verb == "reject" && (a.approve || !a.base.is_empty() || a.scoped) { return .None }
+    if a.verb == "implement" {
+        if !a.approve || !a.base.is_empty() || a.scoped || !a.spec.is_empty() { return .None }
+        a.after = a.subject.clone()
+    }
+    if a.verb == "propose" && (a.approve || !a.spec.is_empty() || a.subject.contains("\n---altar---\n") || a.subject.contains("\n---foundry---\n")) { return .None }
+    if a.base.is_empty() && a.verb != "propose" && a.verb != "run" && a.verb != "policy" { a.base = "main" }
+    if a.verb == "run" && !a.after.is_empty() && !a.image_stdin && a.spec.is_empty() && std.text.ascii_lower_str(a.subject.trim()) == "rebase and rerun gate" {
+        return .Some(CliArguments { verb: "rebase", subject: a.after.clone(), after: "", ..a.clone() })
+    }
+    .Some(a)
+}
