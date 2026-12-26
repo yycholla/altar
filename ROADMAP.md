@@ -4,14 +4,14 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 ## Implementation status
 
-- Merge now revalidates the verdict, records the decision and supports rejudging without a new agent. The CLI integration test covers simultaneous merge and rejudge attempts. Test interrupted writes next.
-- Project defaults work in the CLI and desk. The CLI also sets instructions and removes individual overrides. Root checks, guards and requested limits apply across projects. Add an effective policy view and per-field inheritance controls to the desk.
-- Altar checks its own CLI build alongside desktop and web builds. Six profiles add entry builds, native and public signature review, guarded paths and shared checks. Full contract comparisons, architecture and performance checks remain open.
-- Assay compares listed functions and their assumed callees, records both reports and binds verdicts to the binary. Changed-function discovery, reverse caller selection, independent referee support and automatic regression test generation remain open.
+- Merge now revalidates the verdict, records the decision and supports rejudging without a new agent. The CLI integration test covers simultaneous merge and rejudge attempts. Merge intent is durable before Git moves. Recovery tests cover unchanged, integrated and divergent targets.
+- Project defaults work in the CLI and desk. Both interfaces set instructions and remove individual overrides. Root checks, guards and requested limits apply across projects. The desk shows effective policy and rule sources.
+- Altar checks its own CLI build alongside desktop and web builds. Six profiles add entry builds, native and public signature review, guarded paths and shared checks. Changed contract text, prohibited locked dependencies, new cross-boundary calls and benchmark regressions now have gate checks.
+- Assay compares listed functions and their assumed callees, records both reports and binds verdicts to the binary. Optional discovery includes reverse callers. AnTT agreement and unsigned regression snippets are supported. Validate against a live AnTT checkout before rollout.
 
 - Task specifications snapshot independent acceptance checks, manual review items and path scope for CLI and desk jobs. Follow-ups retain the specification until merge.
 
-- Agent admission, per-process resource limits, incremental log reads, token masking, recovery and web operator permissions are implemented. Aggregate quotas, log expiry and spending across manually started tasks remain open.
+- Agent admission, per-process resource limits, incremental log reads, token masking, recovery and web operator permissions are implemented. Root policy can divide process-tree memory and sampled disk limits across slots, reserve cumulative spend and expire finished logs with `altar prune`. Hard filesystem quotas remain a deployment concern.
 
 - Optional independent review uses a fresh sandbox and requires human approval in the CLI and desk. Automatic repairs share a time and spending allowance and stop on repeated failures or regression.
 

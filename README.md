@@ -71,11 +71,17 @@ Each job keeps `job.json` and the agent's log in `~/.local/state/altar/jobs/JOB`
 
 Set `max_agents` in root policy to limit concurrent agent jobs sharing this state folder. Zero means unlimited. Altar refuses a new agent when all slots are busy. Judging does not count against the limit. Altar checks process IDs, boot identity and process start times so that an interrupted job releases its slot.
 
-For an interrupted job, choose *Recover* or run `altar recover JOB`. An interrupted agent becomes a failed job. An interrupted judgment retains its commit and loses its verdict. Use *Rejudge* to obtain a new one. Recovery refuses a live process and leaves the working files alone.
+For an interrupted job, choose *Recover* or run `altar recover JOB`. An interrupted agent becomes a failed job. An interrupted judgment retains its commit and loses its verdict. Use *Rejudge* to obtain a new one. An interrupted merge records approval before the branch moves. Recovery checks the target history, restores a merged job if it contains the candidate, requires a fresh judgment if the target stayed at the base, and stops on divergence. Recovery refuses a live process and leaves the working files alone.
 
 The runner and desk read new log bytes from the last complete line. The runner stops a job whose stdout or stderr log exceeds `max_log_mib` (default 64, range 1–64). This is checked between polls and after exit, so a burst can exceed it. Altar masks the exact login token in normal text logs at completion. Live, interrupted, oversized or malformed logs may contain secrets. Protect the state directory.
 
 Root policy can also set `max_file_mib` (size of each regular file) and `max_address_mib` (virtual address space per process). Both default to zero, disabled. Positive values use Linux `prlimit` for the agent sandbox. Runtimes may reserve much more address space than physical memory.
+
+Additional root limits default to zero, which disables them.
+
+- `max_memory_mib` and `max_disk_mib` divide the allowance evenly across `max_agents` slots. Configure at least one MiB per slot. Memory uses a systemd user scope with swap disabled, so a working user manager and memory controller are required. Disk usage samples apparent bytes in the active scratch directory and job folder during execution and at exit. Writes can overshoot between samples. Temporary memory filesystems count toward memory. These controls cover agents, excluding gate builds and stored history.
+- `max_spend_usd` limits admission across all projects in the state directory. The admission lock reserves each requested budget, including follow-ups. Completed jobs count reported positive cost, or their reservation when cost is unknown. Old jobs without either contribute zero. Unpriced harnesses cannot start under this limit. Provider reporting and enforcement determine actual charges.
+- `log_retention_days` enables manual expiry with `altar prune`. It removes only standard output and error logs for agents and reviewers on finished jobs old enough to expire. It preserves job records, verdicts and active work. Job summaries may still contain sensitive text.
 
 ## Task acceptance
 
@@ -115,7 +121,7 @@ In Settings, choose a project to edit its defaults. Switch back with *Edit globa
 ./altar set minutes inherit --repo .
 ```
 
-Use `inherit` to remove a project setting. The value `default` for a branch selects the checked out branch. Set instructions through the CLI. Instructions guide the agent. Use a check for a requirement that must hold.
+Use `inherit` to remove a project setting. The value `default` for a branch selects the checked out branch. Desk settings also let you edit project instructions, restore individual global defaults and inspect the effective policy for the selected branch. Instructions guide the agent. Use a check for a requirement that must hold.
 
 ## Root conventions
 
@@ -154,7 +160,7 @@ Select one or more profiles in the base commit's `altar.json`, for example `{"pr
 }
 ```
 
-Every profile requests review for changed or removed public signatures in Blood's map and changes to common native source, header and library files. The map does not include full contract bodies. Every executable profile also requires a successful `blood build` of the default entry point and an executable output. Selecting several profiles triggers that build once. Use project checks for additional build targets and platform-specific packaging.
+Every profile requests review for changed or removed public signatures in Blood's map and changes to common native source, header and library files. The gate also compares function contract text in changed Blood files, including private functions. A change to a contract requires review. Every executable profile also requires a successful `blood build` of the default entry point and an executable output. Selecting several profiles triggers that build once. Use project checks for additional build targets and platform-specific packaging.
 
 | Profile | Additional guarded paths |
 |---|---|
@@ -166,6 +172,18 @@ Every profile requests review for changed or removed public signatures in Blood'
 | verifier | `certify.blood`, `replay.blood`, `tools` |
 
 A bundle adds mandatory checks and guards when its profile is selected. A project cannot remove root profiles or replace checks of the same name. Use `altar policy` to inspect the result before starting a job. As with other checks, guard scripts that affect how the result is judged.
+
+Root policy and base projects can add the following rules. Both sets apply.
+
+```json
+{
+  "deny_dependencies": ["obsolete"],
+  "boundaries": [{"caller":"shop.domain","forbidden":"shop.http"}],
+  "benchmarks": [{"name":"query cost","run":"./measure","tolerance_percent":5}]
+}
+```
+
+Dependency names are matched against `name` entries in tracked Blood package locks. Boundary rules block new direct calls between matching functions or namespaces. Each benchmark runs once per revision in the check sandbox and must print one positive number. Higher values are worse. Guard the measurement script and use repeatable workloads or have the script report a median. The gate skips benchmarks after a blocking failure.
 
 ## Assay
 
@@ -180,12 +198,12 @@ Build a current copy of Assay with call support. Set `assay_path` in the root po
 
 The base commit supplies the list. To try a new list before merging, run `altar gate HEAD --base HEAD --json` on the commit that introduces it. The named functions must exist on both revisions. To retire a function, review and merge its removal from the proof list first.
 
-The gate copies Assay once, fingerprints the copy with SHA-256 and runs it offline against the base and candidate in separate sandboxes. Changing the binary invalidates the verdict. Altar checks every listed function and follows the callees named by Assay's assumptions on each revision, up to 256 distinct functions per revision. It does not discover other callers. Empty proof lists need no verifier.
+The gate copies Assay once, fingerprints the copy with SHA-256 and runs it offline against the base and candidate in separate sandboxes. Changing the binary invalidates the verdict. Altar checks every listed function and follows the callees named by Assay's assumptions on each revision, up to 256 distinct functions per revision. Set `prove_changed` to true in root policy or the base project to add changed functions and their transitive callers on both revisions. Removed targets require review. Discovery uses compiler symbols outside `_tests.blood`. Empty proof lists with discovery disabled need no verifier.
 
 - A confirmed failure or an impossible precondition (`REFUSED`) blocks the change.
 - Unsupported code (`UNKNOWN`), open claims (`UNPROVED`), new assumptions and missing proofs need review. Altar compares claims by function and report text, so a rewritten expression can trigger review even when the replacement is proved.
-- Missing tools, incomplete reports and inconsistent exit codes stop judgment. The adapter reads Assay's text format. It does not run an independent AnTT referee.
-- The gate tab shows the candidate claims. The JSON verdict includes `base_claims`, `claims` and `subject.assay_sha256`. Counterexamples stay with the findings. Turn them into regression tests before repairing the implementation.
+- Missing tools, incomplete reports and inconsistent exit codes stop judgment. The adapter reads Assay's text format. Set root `referee_path` to an AnTT checkout containing `target/release/antt` and `lib` to require independent agreement. Altar snapshots both, records their digest, and supplies the snapshot to Assay through `ASSAY_REFEREE`. Missing summaries and one-sided proofs stop judgment.
+- The gate tab shows the candidate claims. The JSON verdict includes `base_claims`, `claims` and `subject.assay_sha256`. The `regressions` array contains proposed Blood tests for concrete unsigned counterexamples in report order. Review argument order, visibility and types before adopting a case. The gate never edits the candidate.
 
 Run `tests/assay.sh /absolute/path/to/assay` after building Altar. It exercises a real overflow in a callee, preservation of base policy and invalidation after a verifier change. This optional integration test requires Assay. The core test suite runs without it.
 
@@ -342,7 +360,7 @@ A verdict names the commit, the base commit, the Blood version, root policy and 
 
 `report.blood` describes the gate results. `judge.blood` holds the rules and `checks.blood` reads `altar.json`. Neither does I/O. `provision.blood` prepares check services. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `altar.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.
 
-After building the CLI, run `tests/merge.sh` for a disposable Git integration test that checks approval, policy changes and concurrent rejudging.
+After building the CLI, run `tests/merge.sh` for approval, recovery and concurrent rejudging. `tests/conventions.sh` checks all four engineering rules. `tests/referee.sh` exercises verifier isolation and disagreement with stand-ins. `tests/governance.sh` uses a fake agent and a real systemd user scope. Each script uses disposable state.
 
 ## Project metrics
 
