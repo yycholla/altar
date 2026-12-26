@@ -182,7 +182,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
         let start = f.rules.len()
         if e.check.ok() {
             let results = project_runs(ready, "$dir/head", required)?
-            judge_checks(required, results, mut f)
+            judge_checks(required, results, mut f, trouble)
         } else {
             for c in required.checks {
                 f.fails.push("${c.name} not run because blood check failed")
@@ -208,7 +208,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
         let runs = project_runs(ready, "$dir/head", e.project)?
-        judge_checks(e.project, runs, mut f)
+        judge_checks(e.project, runs, mut f, trouble)
         r.rules.truncate(own)
         for x in f.rules[judged..f.rules.len()] { r.rules.push(x.clone()) }
     }

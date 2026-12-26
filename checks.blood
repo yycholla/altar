@@ -100,7 +100,7 @@ priv fn ending(r: Run) -> str {
 }
 
 /// Adds what the project's checks answered. `runs` has one answer for each check that is not skipped.
-pub fn judge_checks(p: Project, runs: Vec<Run>, mut f: Findings) {
+pub fn judge_checks(p: Project, runs: Vec<Run>, mut f: Findings, package_error: str = "") {
     let i: u64 = 0
     for c in p.checks {
         let row = check_rule(c)
@@ -121,7 +121,10 @@ pub fn judge_checks(p: Project, runs: Vec<Run>, mut f: Findings) {
             continue
         }
         let why = match r.code { .Some(code) => "failed with $code", .None => "was stopped. It may run for ${c.minutes} minutes" }
-        let said = ending(r)
+        if !package_error.is_empty() && (row.out.contains("pkg:") || row.out.contains("package.lock")) {
+            row.out.push("\n$package_error")
+        }
+        let said = row.out.clone()
         row.state = if c.block { "fail" } else { "ask" }
         row.said = why.clone()
         f.rules.push(row)

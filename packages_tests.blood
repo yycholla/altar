@@ -49,6 +49,36 @@ test "the gate fetches a locked package that no cache has" {
     }
 }
 
+/// The CLI has no lock. Its window resolves a separate package in an offline project check.
+test "a nested lock warms the cache without a root lock" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-packages")?
+        defer t.close_quiet()
+        let tools = project(t.path())?
+        let repo = "${t.path()}/repo"
+        let c = std.sys.command("/usr/bin/sh")
+        c.cwd = repo.clone()
+        c.args = ["-ec", r#"
+mkdir -p apps/desk
+git mv package.blood package.lock lib*.blood apps/desk/
+echo 'Package { name: "cli" }' > package.blood
+echo 'namespace cli' > main.blood
+git add -A
+git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm nested
+"#]
+        assert std.sys.Process.run_status(c)?.status == .Code(0)
+        let (ready, trouble) = altar.with_packages(repo, "work", "work", tools)?
+        assert trouble.is_empty() && ready.packages == tools.own_packages
+        let check = altar.Check { name: "window", run: "cd apps/desk && blood pkg fetch" }
+        let result = std.sys.Process.run_status(altar.check_box(ready, repo, check))?
+        assert result.status == .Code(0)
+        altar.drop_dir("${t.path()}/dep")
+        let empty = altar.Tools { own_packages: "${t.path()}/empty", ..tools.clone() }
+        let (_, reason) = altar.with_packages(repo, "work", "work", empty)?
+        assert reason.contains("apps/desk/package.lock")
+    }
+}
+
 /// Altar's own cache can be deleted or damaged too, and the next gate has to repair it.
 test "a package that vanished from altar's cache comes back" {
     provide { std.sys.Host } {
@@ -117,4 +147,17 @@ test "only addresses that the base names are known" {
     }
     let odd: Vec<(str, str)> = [("a", "\\#")]
     assert altar.known_sources(odd, odd)
+}
+
+/// The root check can pass even though a window dependency could not be fetched.
+test "only failing package checks report the host fetch error" {
+    let p = altar.Project { checks: [altar.Check { name: "window" }, altar.Check { name: "other" }] }
+    let f = altar.Findings { fails: [], asks: [] }
+    let reason = "altar could not fetch the packages: desk/package.lock: offline"
+    altar.judge_checks(p, [
+        altar.Run { code: .Some(1), out: "", err: "pkg: package errno 30" },
+        altar.Run { code: .Some(1), out: "", err: "wrong answer" },
+    ], mut f, reason)
+    assert f.fails[0].contains(reason) && f.rules[0].out.contains(reason)
+    assert !f.fails[1].contains(reason)
 }

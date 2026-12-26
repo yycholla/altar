@@ -14,6 +14,24 @@ priv fn bench(status: str, outcome: str) -> Desk {
 
 priv fn bar() -> ui.Id { main_id().child("bar") }
 
+/// Recovery from chat opens the live report and runs only the gate on the existing job.
+test "repair cache from the failed card without starting an agent" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("committed","fail")
+        s.rows[0].job.commit = "abc"
+        s.rows[0].job.fails = ["window tests failed with 1: pkg: package errno 30"]
+        line_up(mut s)
+        let book = ui.Scene.open<Action>(512,960.0,660.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let id = main_id().child("chata").child("thread").child("part0").child("result").child("card").child("copy").child("retry").child("cache")
+        assert book.rect_of(id) is .Some(_)
+        book.input_with(mut s,.Activate { id },draw,page_update)
+        assert s.tab == 2 && s.order == Order { verb: "judge", job: "a" }
+    }
+}
+
 /// A merge requires an eligible verdict and a second click to confirm the action.
 test "only a job that may merge offers it, and it asks once more" {
     provide { std.sys.Host, Grammar } {
