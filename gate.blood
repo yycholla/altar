@@ -1,7 +1,7 @@
 namespace altar
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 6
+pub const RULES: u64 = 7
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
@@ -166,7 +166,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     let required = acceptance_checks(criteria)
     if !required.checks.is_empty() {
         if e.check.ok() {
-            let results = run_all(required.checks.map { c => check_box(tools, "$dir/head", c) })?
+            let results = project_runs(tools, "$dir/head", required)?
             judge_checks(required, results, mut f)
         } else {
             for c in required.checks { f.fails.push("${c.name} not run because blood check failed") }
@@ -188,7 +188,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     let judged = f.rules.len()
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
-        let runs = run_all(e.project.checks.filter { c => c.skip.is_empty() }.map { c => check_box(tools, "$dir/head", c) })?
+        let runs = project_runs(tools, "$dir/head", e.project)?
         judge_checks(e.project, runs, mut f)
         r.rules.truncate(own)
         for x in f.rules[judged..f.rules.len()] { r.rules.push(x.clone()) }

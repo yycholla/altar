@@ -1,7 +1,7 @@
 namespace altar
 
 /// The folders on this machine that a sandbox may read.
-pub struct Tools { pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub skill: str, pub policy_path: str = "" }
+pub struct Tools { pub postgres: str = "", pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub skill: str, pub policy_path: str = "" }
 
 /// The longest one Blood command may run.
 priv const LIMIT_NS: u64 = 600_000_000_000
@@ -10,7 +10,7 @@ pub fn Tools.find() -> Option<Tools> needs { std.sys.Env, std.sys.Fs } {
     let .Some(home) = std.sys.home_dir() else { return .None }
     let packages = std.sys.Env.var("BLOOD_PKG_CACHE") ?? "$home/.cache/blood/pkgs"
     let config = std.sys.config_dir() ?? "$home/.config"
-    .Some(Tools { policy_path: "${own_folder(config)}/policy.json", home: home.clone(), blood: "$home/.blood", packages, skill: "$home/.claude/skills/blood" })
+    .Some(Tools { postgres: std.sys.Env.var("ALTAR_POSTGRES") ?? "", policy_path: "${own_folder(config)}/policy.json", home: home.clone(), blood: "$home/.blood", packages, skill: "$home/.claude/skills/blood" })
 }
 
 /// What every sandbox of the gate has: no network, and only `/usr`, the toolchain and the package
@@ -33,6 +33,22 @@ priv fn walls(tools: Tools) -> Vec<str> {
     ]
 }
 
+/// initdb needs a name for the calling uid. Supply just that entry inside the box.
+/// The private PID namespace also tears down the server on timeout or cancellation.
+priv const POSTGRES: str = r#"
+printf 'altar:x:%s:%s::/tmp/home:/bin/sh\n' "$(id -u)" "$(id -g)" > /tmp/passwd
+PATH="$ALTAR_POSTGRES/bin:$PATH"
+export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGDATABASE=postgres
+export DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres
+initdb -D /tmp/db -U postgres --locale=C -E UTF8 -A trust >/dev/null
+pg_ctl -D /tmp/db -l /tmp/postgres.log -o '-k /tmp -h 127.0.0.1 -p 5432' -w start >/dev/null || {
+    cat /tmp/postgres.log >&2
+    exit 1
+}
+trap 'pg_ctl -D /tmp/db -m fast -w stop >/dev/null' EXIT
+sh -ec "$1"
+"#
+
 /// A project's own check in a sandbox like that. It may write to its files, but nothing that it
 /// writes lasts, and no other check sees it.
 pub fn check_box(tools: Tools, source: str, check: Check) -> std.sys.Command {
@@ -42,7 +58,15 @@ pub fn check_box(tools: Tools, source: str, check: Check) -> std.sys.Command {
         let (from, to) = if r.starts_with("~/") { ("${tools.home}/${r[2..r.len()]}", "/tmp/home/${r[2..r.len()]}") } else { (r.clone(), r.clone()) }
         for a in ["--ro-bind", from, to] { c.args.push(a.clone()) }
     }
-    for a in ["--overlay-src", source.clone(), "--tmp-overlay", "/work", "--chdir", "/work", "sh", "-ec", check.run.clone()] { c.args.push(a.clone()) }
+    for a in ["--overlay-src", source.clone(), "--tmp-overlay", "/work", "--chdir", "/work"] { c.args.push(a.clone()) }
+    if check.services.contains("postgres") {
+        if tools.postgres != "/usr" && !tools.postgres.starts_with("/usr/") {
+            for a in ["--ro-bind", tools.postgres.clone(), tools.postgres.clone()] { c.args.push(a.clone()) }
+        }
+        for a in ["--setenv", "ALTAR_POSTGRES", tools.postgres.clone(), "--symlink", "/tmp/passwd", "/etc/passwd", "sh", "-ec", POSTGRES, "postgres", check.run.clone()] { c.args.push(a.clone()) }
+    } else {
+        for a in ["sh", "-ec", check.run.clone()] { c.args.push(a.clone()) }
+    }
     c.timeout_ns = check.minutes * 60_000_000_000
     c
 }

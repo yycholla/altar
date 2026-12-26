@@ -236,3 +236,42 @@ test "the folder with the old name is used until there is a new one" {
         assert altar.own_folder(root) == "$root/altar"
     }
 }
+
+test "postgres checks have separate databases and preserve the command status" {
+    provide { std.sys.Host } {
+        let .Some(tools) = altar.Tools.find() else { assert false; return }
+        if tools.postgres.is_empty() && std.sys.Env.var("ALTAR_TEST_POSTGRES") is .None { return }
+        let t = std.r#test.TempDir.with_prefix("altar-postgres")?
+        defer t.close_quiet()
+        let sql = " -X -v ON_ERROR_STOP=1 -c 'create table shared (i int)'"
+        let p = altar.Project {}
+        for run in ["psql$sql", "psql \"$$DATABASE_URL\"$sql", "exit 17"] {
+            let c = altar.Check { name: "db", services: ["postgres"], run: run.clone() }
+            p.checks.push(c)
+        }
+        let results = altar.project_runs(tools, t.path(), p)?
+        assert results.len() == 3
+        assert results[0].ok() && results[1].ok()
+        assert results[2].code == .Some(17)
+    }
+}
+
+test "an invalid PostgreSQL override fails only the checks that use it" {
+    provide { std.sys.Host } {
+        let .Some(tools) = altar.Tools.find() else { assert false; return }
+        let t = std.r#test.TempDir.with_prefix("altar-missing")?
+        defer t.close_quiet()
+        let p = altar.read_project(r#"{"checks":[
+            {"name":"db","services":["postgres"],"run":"true"},
+            {"name":"plain","run":"echo plain"},
+            {"name":"optional","services":["postgres"],"run":"true","block":false},
+            {"name":"manual","skip":"manual"}
+        ]}"#)?
+        let bad = altar.Tools { postgres: t.path().clone(), ..tools.clone() }
+        let results = altar.project_runs(bad, t.path(), p)?
+        assert results.len() == 3
+        assert !results[0].ok() && results[0].err.contains("ALTAR_POSTGRES")
+        assert results[1].ok() && results[1].out.trim() == "plain"
+        assert !results[2].ok() && results[2].err == results[0].err
+    }
+}
