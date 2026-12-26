@@ -52,3 +52,10 @@ rex.block_type{
         end
     end,
 }
+
+require("blood_rex").register{
+    name="com.altar.workspace",
+    title="Altar workspace",
+    description="Browse jobs, reports, gates and diffs on this host.",
+    command={altar, "block"},
+}

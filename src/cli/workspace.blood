@@ -1,0 +1,95 @@
+namespace altar
+
+@derive(std.Json)
+priv struct Browser { priv id: str = "", priv tab: str = "Jobs", priv offset: u64 = 0 }
+
+priv fn details(state: str, j: Job, tab: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if tab == "Diff" {
+        let patch_text = diff(state,j.id,false) ?? "Diff unavailable"
+        return if patch_text.is_empty() { "No changes" } else { patch_text }
+    }
+    if tab == "Gate" {
+        let out = if j.outcome.is_empty() { "No verdict yet\n" } else { "Verdict   ${j.outcome}\n" }
+        for note in j.fails { out.push("FAIL   $note\n") }
+        for note in j.asks { out.push("ASK    $note\n") }
+        for note in j.passed { out.push("PASS   $note\n") }
+        return out
+    }
+    let p = panel_frame(j,j.working() && !j.live())
+    "${p.label}   ${p.body}\n${j.task}\n${j.proposal}\n${j.review_report}"
+}
+
+priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let m = std.json.decode<Browser>(e.state) ?? Browser {}
+    let f = altar.rex.Frame { state: "" }
+    let page = std.num.max(3,e.height)-2
+    let tab = match e.key {
+        "enter" | "r" => "Report",
+        "g" => "Gate",
+        "d" => "Diff",
+        "escape" | "backspace" | "q" => "Jobs",
+        _ => m.tab.clone(),
+    }
+    if tab != m.tab { m.offset = 0; m.tab = tab }
+    // A detail view only needs one record, even on a host with years of jobs.
+    if m.tab != "Jobs" && !m.id.is_empty() {
+        let j = load_job(state,m.id) catch {
+            Broken { .. } => {
+                altar.rex.line(mut f,e,"Job unavailable. Returning to Jobs.","hint")
+                return f
+            },
+        }
+        let lines = altar.rex.wrap(details(state,j,m.tab),e.width)
+        let last = std.num.max(page,lines.len())-page
+        m.offset = altar.rex.move_by_key(e.key,m.offset,last,page)
+        altar.rex.line(mut f,e,"ALTAR   ${m.tab}   ${j.id}   ${m.offset+1}/${lines.len()}","title")
+        for i in m.offset..std.num.min(m.offset+page,lines.len()) {
+            let s = lines[i]
+            let style = if s.starts_with("+") || s.starts_with("PASS ") { "good" }
+                else if s.starts_with("-") || s.starts_with("FAIL ") { "bad" } else { "" }
+            altar.rex.line(mut f,e,s,style)
+        }
+        altar.rex.line(mut f,e,"q jobs   j/k scroll   r report   g gate   d diff","hint")
+        f.state = std.json.encode(m)
+        return f
+    }
+    m.tab = "Jobs"
+    let jobs: Vec<Job> = []
+    if std.sys.Fs.exists("$state/jobs")? {
+        for entry in std.sys.Fs.list("$state/jobs")? {
+            let j = load_job(state,entry.name) ?? continue
+            if j.id == entry.name && !j.archived { jobs.push(j) }
+        }
+    }
+    jobs.sort_by() { a,b => if a.started > b.started { .Less } else if a.started < b.started { .Greater } else { std.text.cmp(a.id,b.id) } }
+    if jobs.is_empty() {
+        altar.rex.line(mut f,e,"ALTAR   Jobs","title")
+        altar.rex.line(mut f,e,"No active jobs on this host.")
+        return f
+    }
+    let index: u64 = 0
+    for i in 0..jobs.len() { if jobs[i].id == m.id { index = i; break } }
+    if jobs[index].id != m.id { m = Browser {} }
+    index = altar.rex.move_by_key(e.key,index,jobs.len()-1,page)
+    let first = index / page * page
+    altar.rex.line(mut f,e,"ALTAR   Jobs   ${index+1}/${jobs.len()}","title")
+    for i in first..std.num.min(first+page,jobs.len()) {
+        let j = jobs[i]
+        let p = panel_frame(j,j.working() && !j.live())
+        let name = if j.title.is_empty() { j.task } else { j.title }
+        let mark = if i == index { "> " } else { "  " }
+        altar.rex.line(mut f,e,"$mark${j.id}   ${p.label}   $name",if i == index { "selected" } else { "" })
+    }
+    altar.rex.line(mut f,e,"j/k move   Enter report   g gate   d diff","hint")
+    m.id = jobs[index].id.clone()
+    f.state = std.json.encode(m)
+    f
+}
+
+priv fn workspace(input: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let .Some(e) = altar.rex.event(input) else { fail Broken { why: "invalid Rex block event" } }
+    let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
+    let frame = browse(own_folder(root),e)?
+    std.sys.Stdio.write_out("${std.json.encode(frame)}\n")?
+    0
+}

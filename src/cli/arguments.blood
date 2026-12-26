@@ -3,6 +3,7 @@ namespace altar
 priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
        altar host DIR [--checks BASE] [--agents]
        altar panel JOB [--json]
+       altar block EVENT_JSON
        altar propose TASK [--base REF] [--repo DIR] [--json] [AGENT...]
        altar reject JOB [--json]
        altar implement JOB --approve [--criteria JSON] [--json] [AGENT...]
@@ -47,6 +48,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
 
   host    handle one host API request on stdin for DIR (see tools/altar-host)
   panel   watch a job in a terminal and report its state to Rex
+  block   handle one Rex workspace event
   desk    open the desktop window, optionally at a job
   web     serve the desk for Tailscale users
   flow, ops, pilot, verify  run the matching altar-* tool. Pass --help for its options.

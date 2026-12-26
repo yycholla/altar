@@ -841,7 +841,17 @@ protocol. The public [server API](https://www.superlogical.com/rex/docs/referenc
 describes how to create blocks from registered flavors. The panel requires
 no plugin installation.
 
-### Native Rex job block (experimental)
+### Blood Rex Block SDK and Altar workspace (experimental)
+
+The [SDK](src/rex/README.md) lets Blood apps handle keys, keep state and
+draw rows in Rex. Altar registers two flavors. Open `com.altar.workspace`
+to browse all unarchived jobs on this host. Use ↑/↓ or j/k to move, Enter
+or r for the report, g for the gate verdict and findings, and d for the
+diff. Scroll with j/k or Page Up/Down. Press q to return to the list.
+This workspace is read-only. Use a private session because it can show
+tasks, reports and source changes across **all projects** for the account.
+
+For a single job, choose `com.altar.job`.
 
 Rex snapshot 3796 can register `com.altar.job` through its Lua block helper.
 The block uses a terminal-style frame. Blood reads the job, determines its
@@ -849,7 +859,7 @@ state and formats the details. Lua asks for one snapshot with
 `altar panel JOB --json` every two seconds and draws it in Rex. There is no
 interactive shell or continuous Altar process inside this block.
 
-On the Rex server, copy `tools/altar_job.lua` (or the release's `altar_job.lua`)
+On the Rex server, copy both `tools/altar_job.lua` and `tools/blood_rex.lua`
 beside the account's Rex config and add this entry to `init.lua`. Point
 `ALTAR_BIN` to the absolute path of a trusted Altar binary with JSON panel support.
 
@@ -869,12 +879,23 @@ Anyone with access to the session can see the job details.
 rex config check
 rex config reload
 rex block types --json
+rex block new -s work com.altar.workspace
 rex block new -s work com.altar.job '{"job":"JOB"}'
 ```
 
-The client must size and display custom terminal blocks. Little Arms 0.1.2
-showed a blank pane in testing. Use the ordinary terminal panel above for
-that client. For headless testing with no client owning the block, send
+Little Arms 0.1.2 showed a blank pane for a directly placed custom block.
+On the Rex host, use the terminal bridge with the same session name in both
+positions. It forwards keys and size changes to a detached native block and
+displays its styled output. Ctrl+C exits the bridge and closes its block.
+
+```sh
+rex window new -s work "Altar Workspace" --shell=none -- \
+  python3 "$PWD/tools/blood_rex_terminal.py" work com.altar.workspace
+```
+
+For a nondefault server, pass the server address as the last argument to
+the Python script, reachable from the window's host. For headless testing
+with no client owning the block, send
 `rex block call -b BLOCK resize '{"columns":100,"rows":30}'` before
-`rex capture -b BLOCK`. The integration test exercises both block types on
-an isolated Rex server when the installed Rex provides its Lua helper.
+`rex capture -b BLOCK`. The host integration test exercises both flavors
+and the bridge on an isolated Rex server when its Lua helper is installed.

@@ -1,0 +1,82 @@
+namespace altar.rex
+
+/// The adapter sends one event per invocation. An empty key requests a refresh.
+@derive(std.Json)
+pub struct Event {
+    pub version: u64
+    pub width: u64
+    pub height: u64
+    pub key: str = ""
+    pub state: str = ""
+    pub options: str = "{}"
+}
+
+@derive(std.Json)
+pub struct Row { pub text: str, pub style: str = "" }
+
+@derive(std.Json)
+pub struct Frame { pub version: u64 = 1, pub state: str, pub rows: Vec<Row> = [] }
+
+pub fn event(input: str) -> Option<Event> {
+    let e = std.json.decode<Event>(input) catch { std.json.Bad { .. } => return .None }
+    if e.version != 1 { return .None }
+    e.width = std.num.max(1,std.num.min(e.width,512))
+    e.height = std.num.max(1,std.num.min(e.height,256))
+    .Some(e)
+}
+
+pub fn line(mut frame: Frame, e: Event, text: str, style: str = "") {
+    if frame.rows.len() >= e.height { return }
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n >= e.width { break }
+        if c < 32 || (c >= 127 && c <= 159) { out.push(" ") }
+        else { std.text.push_scalar(mut out,c) }
+        n += 1
+    }
+    frame.rows.push(Row { text: out, style: style.clone() })
+}
+
+/// Move a cursor or scroll offset, including after the content shrinks.
+pub fn move_by_key(key: str, position: u64, last: u64, page: u64) -> u64 {
+    let p = std.num.min(position,last)
+    match key {
+        "j" | "down" => if p < last { p+1 } else { p },
+        "k" | "up" => if p > 0 { p-1 } else { 0 },
+        "pagedown" | "space" | " " => p + std.num.min(last-p,page),
+        "pageup" => p - std.num.min(p,page),
+        "home" => 0,
+        "end" => last,
+        _ => p,
+    }
+}
+
+/// Keep the remainder of long lines reachable by scrolling.
+pub fn wrap(text: str, width: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    for raw in text.lines() {
+        let row = ""
+        let n: u64 = 0
+        for c in raw.chars() {
+            if n >= width { rows.push(row); row = ""; n = 0 }
+            std.text.push_scalar(mut row,c)
+            n += 1
+        }
+        rows.push(row)
+    }
+    rows
+}
+
+test "frame bounds and terminal controls" {
+    let e = Event { version: 1, width: 3, height: 1 }
+    let f = Frame { state: "" }
+    line(mut f,e,"α\u{1b}βx")
+    line(mut f,e,"overflow")
+    assert f.rows.len() == 1 && f.rows[0].text == "α β"
+    assert move_by_key("pageup",1,2,10) == 0
+    assert move_by_key("j",99,2,10) == 2
+    assert event("{}").is_none()
+    assert wrap("αβγδ",3)[1] == "δ"
+    assert event("{\"version\":2,\"width\":80,\"height\":24}").is_none()
+}
