@@ -80,7 +80,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, opera
         let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
         if req.route_id == 2 {
             let want = std.json.decode<Want>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not a question.\n").with_header("X-Build",build)) }
-            let seen = look(state,config,program,want)
+            let seen = look(state,config,program,want,managed)
             seen.can_publish = allowed(req.header("Tailscale-User-Login"),users)
             let now = seen.now
             // The time always changes, so it does not count as news.

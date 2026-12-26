@@ -638,17 +638,23 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
             section(mut v,s.print,"names","Chat and branch names",width)
             setting_field(s,NAMING,width,mut v)
             prose(s,mut v,"naming","Choose a small model for ${agent_of(s,chosen(s,AGENT)).title}. Naming uses the remaining task time and budget.",grey(130))
-            section(mut v,s.print,"history","Finished chats",width)
             let p = defaults_for(s.prefs,s.scope)
-            for (key,label,on) in [("auto_archive","Archive after merge",p.auto_archive),("clear_worktrees","Clear abandoned worktrees on recovery or archive",p.clear_worktrees)] {
-                v.row(key,ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                    v.text_box("label",label,.Fill,.Hug,ink(mut v,14.0,grey(215)))
-                    action(mut v,s.print,"toggle",if on { "On" } else { "Off" },false,.ToggleDefault(key.clone(),!on))
-                }
-            }
+            section(mut v,s.print,"requests","GitHub pull requests",width)
+            toggle_row(s,"auto_rebase","Rebase and rerun the gate when the target moves",p.auto_rebase,mut v)
+            prose(s,mut v,"rebasing","One pull request per target at a time. It waits while another is ready to merge. An agent resolves conflicts within the budget.",grey(130))
+            section(mut v,s.print,"history","Finished chats",width)
+            toggle_row(s,"auto_archive","Archive after merge",p.auto_archive,mut v)
+            toggle_row(s,"clear_worktrees","Clear abandoned worktrees on recovery or archive",p.clear_worktrees,mut v)
         }
     }
     complaint(s,main,mut v)
+}
+
+priv fn toggle_row(s: Desk, key: str, label: str, on: bool, mut v: ui.View<Action>) {
+    v.row(key,ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.text_box("label",label,.Fill,.Hug,ink(mut v,14.0,grey(215)))
+        action(mut v,s.print,"toggle",if on { "On" } else { "Off" },false,.ToggleDefault(key.clone(),!on))
+    }
 }
 
 /// One of the programs that can write code, and whether it can now. The chosen one is lit.

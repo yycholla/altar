@@ -13,7 +13,7 @@ priv struct Changes { priv files: u64, priv added: u64, priv removed: u64, priv 
 priv struct Forge {
     priv discussion: Vec<str> = [],
     priv repo: str = "", priv branch: str = "", priv url: str = "", priv status: str = "",
-    priv summary: str = "", priv checked: u64 = 0, priv synced: bool = false, priv number: u64 = 0,
+    priv note: str = "", priv summary: str = "", priv checked: u64 = 0, priv synced: bool = false, priv number: u64 = 0,
 }
 
 /// What `altar` writes about a job. Older records lack the later fields.
@@ -60,7 +60,7 @@ priv struct Pick { priv small_model: str = "", priv name: str, priv model: str =
 priv struct Override { priv repo: str, priv key: str, priv value: str }
 
 @derive(std.Json)
-priv struct Prefs { priv auto_archive: bool = false, priv clear_worktrees: bool = false, priv instructions: str = "", priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
+priv struct Prefs { priv auto_archive: bool = false, priv clear_worktrees: bool = false, priv auto_rebase: bool = true, priv instructions: str = "", priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
 
 // What the gate wrote down while it judged a job. `altar` says in `report.blood` what it means.
 @derive(std.Json)

@@ -1,0 +1,91 @@
+namespace altar
+
+// Keeps GitHub pull requests current without a person asking. One at a time per target: rebasing
+// all of them after every merge would mostly produce verdicts that the next merge voids again.
+
+/// Whether this revision needs a rebase that nobody has to decide about. A refused change needs
+/// new work first, and changes requested by a reviewer do too.
+priv fn wants_rebase(j: Job) -> bool {
+    j.status == "committed" && j.forge.status == "open" && j.forge.moved && !j.archived && !j.planning &&
+        j.outcome != "fail" && pr_decision(j) != "changes"
+}
+
+/// The pull request into the same target that waits for a person and would lose its verdict as soon
+/// as another one merged. Until it is merged, archived or sent back, the others stay as they are.
+priv fn ready_ahead(jobs: Vec<Job>, j: Job, tip: str) -> Option<Job> {
+    for other in jobs {
+        if other.id == j.id || other.status != "committed" || other.base != tip || other.archived { continue }
+        if other.forge.status != "open" || other.forge.repo != j.forge.repo || other.forge.branch != j.forge.branch { continue }
+        if other.outcome != "pass" && other.outcome != "ask" || pr_decision(other) == "changes" { continue }
+        if !jobs.any({ k => k.after == other.id }) { return .Some(other.clone()) }
+    }
+    .None
+}
+
+priv fn stored_jobs(state: str) -> Vec<Job> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let jobs: Vec<Job> = []
+    for entry in std.sys.Fs.list("$state/jobs")? {
+        let job = try load_job(state,entry.name)
+        if job is .Ok(j) { jobs.push(j.clone()) }
+    }
+    jobs
+}
+
+/// Says beside the pull request why it was not rebased.
+priv fn note_pr(state: str, j: Job, note: str) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    std.sys.Fs.with_lock("$state/verdict.lock",.Exclusive) {
+        let k = load_job(state,j.id)?
+        if k.status != "committed" || k.commit != j.commit || k.forge.note == note { return }
+        k.forge.note = note.clone()
+        k.save(state)?
+    }?
+}
+
+priv fn rebase_lock(state: str, j: Job) -> str {
+    let target = "${j.forge.repo}/${j.forge.branch}".replace("/","-")
+    "$state/auto-rebase-$target.lock"
+}
+
+/// Whether to rebase `j` on `tip` now. Each tip is tried once, so a failure never repeats by itself.
+priv fn claim_rebase(state: str, j: Job, tip: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let jobs = stored_jobs(state)?
+    if jobs.any({ k => k.after == j.id }) || !wants_rebase(load_job(state,j.id)?) || j.base == tip { return false }
+    if ready_ahead(jobs,j,tip) is .Some(first) {
+        note_pr(state,j,"Rebases after #${first.forge.number}, which is ready to merge.")?
+        return false
+    }
+    let mark = "$state/jobs/${j.id}/auto-rebase"
+    if (std.sys.Fs.read_text(mark) ?? "") == tip { return false }
+    std.sys.Fs.write_atomic(mark,tip)?
+    true
+}
+
+test "one pull request is kept current at a time" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-auto")?
+        defer t.close_quiet()
+        let state = t.path()
+        let make = Job { id: "a", repo: "/r", base: "old", task: "t", status: "committed", why: "", branch: "a", commit: "c", cost_usd: 0.0, turns: 0, into: "main", outcome: "pass",
+            forge: Forge { repo: "o/r", branch: "main", number: 1, status: "open", moved: true } }
+        let put: Vec<Job> = [make.clone(), Job { id: "b", base: "tip", forge: Forge { number: 2, moved: false, ..make.forge.clone() }, ..make.clone() }]
+        for j in put { std.sys.Fs.make_dir_all("$state/jobs/${j.id}")?; j.save(state)? }
+        // b is ready on the tip, so a waits and says why.
+        assert !claim_rebase(state,make,"tip")?
+        assert load_job(state,"a")?.forge.note.contains("#2")
+        // Another target, changes requested, a refusal, the archive or a newer turn all free the way.
+        let b = put[1].clone()
+        for other in [
+            Job { forge: Forge { branch: "next", ..b.forge.clone() }, ..b.clone() }, Job { archived: true, ..b.clone() }, Job { outcome: "fail", ..b.clone() }, Job { base: "old", ..b.clone() }
+            Job { reviews: [Review { kind: "changes", round: 0, commit: "c", operator: "o", at: 1 }], ..b.clone() },
+        ] { assert ready_ahead([make.clone(),other.clone()],make,"tip") is .None }
+        assert ready_ahead([make.clone(),b.clone(),Job { id: "d", after: "b", ..make.clone() }],make,"tip") is .None
+        b.status = "merged"
+        b.save(state)?
+        assert claim_rebase(state,make,"tip")? && !claim_rebase(state,make,"tip")? && claim_rebase(state,make,"next")?
+        assert !wants_rebase(Job { outcome: "fail", ..make.clone() }) && !wants_rebase(Job { archived: true, ..make.clone() })
+        // A newer turn of the chat owns the change.
+        std.sys.Fs.make_dir_all("$state/jobs/d")?
+        Job { id: "d", after: "a", status: "failed", ..make.clone() }.save(state)?
+        assert !claim_rebase(state,make,"later")?
+    }
+}

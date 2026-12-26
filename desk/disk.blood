@@ -33,7 +33,7 @@ priv struct Working { priv began: u64 = 0, priv pid: u64 = 0, priv owner: str = 
 priv struct Publication { priv pid: u64, priv owner: str, priv version: str, priv error: str, priv path: str }
 
 /// Looks at the state folder of `altar` for what `want` does not have yet.
-priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
+priv fn look(state: str, config: str, program: str, want: Want, managed: bool = false) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
     let out = Look { now: (std.sys.Clock.wall().ns/1_000_000_000).to_u64(), said: std.sys.Fs.read_text("$state/launch.log") ?? "" }
     for entry in std.sys.Fs.list("$state/jobs") ?? [] {
         let stored = std.sys.Fs.read_text("$state/jobs/${entry.name}/job.json") ?? ""
@@ -58,10 +58,8 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
         let last = std.num.parse_u64(std.sys.Fs.read_text(stamp) ?? "") ?? 0
         if last+60 > out.now { continue }
         std.sys.write_text(stamp,"${out.now}") catch { std.sys.IoError { .. } => continue }
-        let c = std.sys.command("/usr/bin/setsid")
-        c.args = ["-f",program.clone(),"pr-refresh",j.id.clone()]
-        c.stdout = .Null
-        c.stderr = .Null
+        // It may go on to rebase and judge the PR, which has to survive a restart of the desk.
+        let c = background(program,["pr-refresh",j.id.clone()],managed,"")
         let started = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { out.note = "$path: $kind"; break } }
         if started.status != .Code(0) { out.note = "Could not start GitHub refresh." }
         break

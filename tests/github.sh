@@ -76,7 +76,7 @@ case $4 in
     head=$(sed -n "${n}p" created)
     merged=null; landed=null
     if [[ -f merged$n ]]; then merged='"today"'; landed="\"$(cat "merged$n")\""; fi
-    echo "{\"number\":$n,\"state\":\"open\",\"comments\":2,\"merged_at\":$merged,\"merge_commit_sha\":$landed,\"html_url\":\"https://github.com/example/test/pull/$n\",\"head\":{\"ref\":\"$head\",\"sha\":\"$(git rev-parse "$head")\",\"repo\":{\"full_name\":\"example/test\"}},\"base\":{\"ref\":\"master\",\"sha\":\"$(git rev-parse master)\"}}";;
+    echo "{\"number\":$n,\"state\":\"open\",\"comments\":2,\"merged_at\":$merged,\"merge_commit_sha\":$landed,\"html_url\":\"https://github.com/example/test/pull/$n\",\"head\":{\"ref\":\"$head\",\"sha\":\"$(git rev-parse "$head")\",\"repo\":{\"full_name\":\"example/test\"}},\"base\":{\"ref\":\"master\",\"sha\":\"stale\"}}";;
   *) exit 1;;
 esac
 SH
@@ -120,3 +120,69 @@ grep -q dirty answer
 git restore answer
 altar pr "$job" --json | jq -e '.revisions[-1].forge.synced'
 test "$(git rev-parse HEAD)" = "$squash"
+
+# Three PRs start on one target. Altar keeps them current by itself, one at a time.
+cat > "$tmp/stub" <<'STUB'
+#!/bin/sh
+read -r request
+case "$request" in
+    *"no longer fits on master"*) echo both > first ;;
+    *"Write one"*) echo one > first ;;
+    *"Write two"*) echo two > second ;;
+    *"Write three"*) echo three > first ;;
+    *"Write four"*) echo four > fourth ;;
+esac
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Test report","total_cost_usd":0.25,"num_turns":1}'
+STUB
+jobs="$XDG_STATE_HOME/altar/jobs"
+start() { altar run "Write $1" --agent claude --budget 2 --json > "$tmp/out"; jq -r .job.id "$tmp/out"; }
+count() { ls "$jobs" | wc -l; }
+after() { jq -r --arg id "$1" 'select(.after==$id) | .id' "$jobs"/*/job.json; }
+one=$(start one) two=$(start two) three=$(start three)
+before=$(count) opened=$(wc -l < "$SERVER/created")
+altar pr-refresh "$two"
+test "$(count)" = "$before"
+altar merge "$one"
+altar pr-refresh "$two"
+second=$(after "$two")
+jq -e --arg tip "$(git rev-parse master)" '.base==$tip and .rebased!="" and .given=="" and .outcome=="pass" and .forge.status=="open" and (.forge.moved|not)' "$jobs/$second/job.json"
+
+# The third would only lose its verdict again when the second merges.
+altar pr-refresh "$three"
+test "$(count)" = "$((before+1))"
+jq -e '.forge.moved and (.forge.note|contains("ready to merge"))' "$jobs/$three/job.json"
+altar merge "$second"
+altar pr-refresh "$three" & altar pr-refresh "$three" & wait
+third=$(after "$three")
+test "$(count)" = "$((before+2))"
+jq -e '.given!="" and .outcome=="pass" and .forge.note==""' "$jobs/$third/job.json"
+altar merge "$third"
+test "$(git show master:first) $(git show master:second)" = "both two"
+test "$(wc -l < "$SERVER/created")" = "$opened"
+
+# Switched off, it only says that the target moved.
+four=$(start four)
+git commit -q --allow-empty -m moved
+git push -q origin master
+altar set auto_rebase off
+altar pr-refresh "$four"
+test -z "$(after "$four")"
+jq -e '.forge.moved and (.forge.summary|contains("target moved"))' "$jobs/$four/job.json"
+altar set auto_rebase default
+
+# An agent that fails is not started again by itself. The change still stands.
+altar pr-refresh "$four"
+altar merge "$(after "$four")"
+five=$(start one)
+git pull -q --ff-only origin master
+echo elsewhere > first
+git commit -qam conflict
+git push -q origin master
+printf '#!/bin/sh\nexit 1\n' > "$tmp/stub"
+altar pr-refresh "$five" || true
+failed=$(after "$five")
+jq -e '.status=="failed" and .rebased!=""' "$jobs/$failed/job.json"
+before=$(count)
+altar pr-refresh "$five"
+altar pr-refresh "$failed"
+test "$(count)" = "$before"
