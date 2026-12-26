@@ -19,6 +19,10 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 - Local releases validate the integrated branch against merge evidence, build a versioned Linux executable and inventory its dependencies. Installation and rollback have disposable smoke tests. Named build checks can publish multiple programs and asset trees. Owners can start releases and record delivery from the desk. Optional SSH signatures cover artifact checksums, provenance and dependency inventory. Signed outputs are rebuilt for comparison and include a CycloneDX SBOM. Signer rotation and revocation are supported. Deployment journals reconcile interrupted promotion and rollback. Named environments require signed releases and support promotion, health checks, command adapters and automatic rollback from the CLI and owner desk.
 
+- P2 analytics and review now cover historical delivery trends, project comparisons, failure groups, line comments, review history and per-round criterion approvals. The versioned Blood task suite supports offline calibration and explicit agent evaluations.
+
+- P3 operations include local job notifications, optional user timers, Git and Altar state snapshots and isolated recovery drills. See the README for restore boundaries and scheduling.
+
 ## Delivery order
 
 1. **Trustworthy merge.** Require the latest valid verdict for the exact commit, base, toolchain and rules. Refuse stale, malformed or failed evidence. Bind approvals to the reviewed findings. Record the operator, time and reason. Test repeated judgments and concurrent decisions.

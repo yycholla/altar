@@ -469,3 +469,45 @@ The built-in adapter switches the local `current` symlink. An optional command t
 The installer writes a durable `.pending` record before switching versions. Retry the interrupted job, version and environment to reconcile it. An incomplete activation or rollback restores the prior signed version and reruns health checks. A finished activation awaiting archival is rechecked. Unrelated deployments and direct installs stop while recovery is pending. Each completed transition leaves a JSON record under the environment's `deployments/` directory. Keep hooks idempotent because recovery may repeat them.
 
 The mandatory offline factory check runs `tests/factory.sh`, including signed multi-program promotion, interrupted rollback, governance, repair, conventions and the isolated referee fixture. In a gate without a user bus the governance test exercises disk, isolation, spending and retention. Run it on a systemd user session to test memory scopes too.
+
+## Review a candidate
+
+In Changes, select a candidate line in a changed text file to leave a comment. The Gate view has a filter for failures and approvals, per-item approval buttons and review history. The web desk reserves these decisions for owners. Comments are advisory. Each manual acceptance item and the independent review request needs its own approval before the final merge decision.
+
+```sh
+altar reviews JOB
+altar comment JOB "Explain the zero case" --file lib.blood --line 8 --round 2
+altar approve JOB "acceptance: check docs" --round 2 --reason "Read the updated examples"
+altar merge JOB --approve
+```
+
+Use the exact ask and round from `altar reviews`. Rejudging starts a new round, preserves the discussion and invalidates earlier approvals. Existing jobs judged before rounds were recorded can be rejudged to start round one. A failed check still blocks merging.
+
+## Compare projects and evaluate changes
+
+Use **Compare projects** in desk settings or `altar dashboard` for finished jobs across repositories. The quality report groups failure causes once per affected attempt per category. Weekly delivery totals count events by their own date. Mean time from merge to first delivery uses only jobs with both times, attributed to the delivery week. A later revert appears in the week it happened.
+
+```sh
+tools/evaluate --altar ./altar > reference.json
+tools/evaluate --altar ./altar --faults --baseline reference.json > faults.json
+```
+
+The offline suite creates disposable Blood repositories for a boundary fix, a public API and a refactor. It runs reference or intentionally faulty answers through the actual gate with separate acceptance tests. It reports pass rate and the fraction of previously passing tasks lost, with null for an empty denominator. Compare reports from the same suite version. Inspect the JSON for task failures. A nonzero command exit indicates the evaluation could not complete.
+
+For a billable run, supply `--agent NAME --workspace NEW_DIRECTORY` with optional `--budget USD --minutes N` (defaults of 1 and 10 **per task**). This mode retains repositories and uses the normal Altar policy, state and spending ledger. Check the agent's budget enforcement and the report's unpriced count. Reference results test the evaluator and do not measure agent performance. Three small tasks are a smoke test.
+
+## Local operations and recovery
+
+`tools/altar-ops` uses Python 3.11+, Git and the same XDG or legacy Foundry directories as Altar. `notify` prints changed job summaries as JSON lines. The first run includes all finished jobs. Later runs compare the latest status, judgment round, review count, delivery and release with the saved state. Intermediate changes between polls may be combined. Add `--desktop` for local notify-send popups. Task text and logs stay out of notifications.
+
+```sh
+tools/altar-ops backup /private/altar-snapshot
+tools/altar-ops --altar ./altar drill /private/altar-snapshot
+tools/altar-ops restore /private/altar-snapshot /private/new-recovery
+```
+
+Back up while idle. Running jobs, unfinished publications and unavailable repositories can block a snapshot. Snapshots include job and verdict evidence, decisions, published releases, settings, policies and full Git bundles of refs for registered and job repositories. They exclude uncommitted work, Git LFS objects outside Git, agent logs, external signing keys and installed deployments. Treat snapshots as sensitive. Store protected copies off host. Checksums detect corruption but cannot authenticate an untrusted snapshot.
+
+Restore stages a new directory and refuses existing destinations. A drill restores there temporarily, clones the bundles, checks job commits and reads the dashboard. For real recovery, stop writers, inspect `repositories.json`, and clone each bundle to its original repository path on a clean host. Restore the original branch layout and external keys, tools and deployment configuration. Set XDG_STATE_HOME and XDG_CONFIG_HOME to the recovered `state` and `config` directories. Check the dashboard and rejudge pending work before restarting services.
+
+Optional user units under `tools/systemd` expect `altar` and `altar-ops` in `~/.local/bin`. Install the chosen service and matching timer under `~/.config/systemd/user`, reload the user manager and enable the timer. `altar-notify` polls every minute, `altar-prune` applies log retention daily, and `altar-maintain` takes a weekly snapshot and drills it under `~/.local/share/altar-backups`. Review service failures in the user journal. Plan storage and retention separately. Each run creates a full snapshot and leaves previous copies intact.
