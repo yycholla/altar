@@ -4,6 +4,7 @@ namespace altar
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub title: str = "",
     pub review_round: u64 = 0, pub reviews: Vec<Review> = [],
     pub archived: bool = false, pub worktree: bool = false,
     pub changes: Option<Changes> = .None,
@@ -432,7 +433,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
 priv fn advance(j: Job, target: str) needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let here: Option<str> = try git(j.repo, ["symbolic-ref", "-q", "HEAD"])
     if here is .Some(name) && name.trim() == target {
-        let _ = git(j.repo, ["merge", "--ff-only", "-q", j.commit.clone()])?
+        let _ = git(j.repo, ["merge", "--ff-only", "--no-overwrite-ignore", "-q", j.commit.clone()])?
     } else {
         if git(j.repo, ["worktree", "list", "--porcelain"])?.contains("branch $target\n") {
             fail Broken { why: "${j.into} is checked out in another folder; merge ${j.branch} there" }
@@ -466,7 +467,11 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
         let left = marked(j.repo, tree)?
         if !left.is_empty() { fail Broken { why: "conflict markers remain in ${std.text.join(left, ", ")}, so nothing was committed. The change before the rebase still stands." } }
     }
-    if tree == git(j.repo, ["rev-parse", "${j.start}^{tree}"])?.trim() { j.status = "unchanged"; return }
+    if tree == git(j.repo, ["rev-parse", "${j.start}^{tree}"])?.trim() {
+        j.status = "unchanged"
+        if j.after.is_empty() { name_result(mut j, ready, a, dir, home, started)? }
+        return
+    }
     std.sys.write_text("$dir/secret", a.token)?
     if holds(j.repo, tree, "$dir/secret")? {
         fail Broken { why: "the agent's login is in its files, so nothing was committed" }
@@ -501,7 +506,9 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
         }
     }
     j.changes = try change_counts(j.repo, j.base, id)
-    let branch = "altar/${j.id}"
+    name_result(mut j, ready, a, dir, home, started)?
+    if j.status == "stopped" { return }
+    let branch = job_branch(j.id, j.title)
     // The empty old value makes Git refuse a branch that already exists.
     let _ = git(j.repo, ["update-ref", "refs/heads/$branch", id.clone(), ""])?
     j.commit = id
@@ -576,14 +583,13 @@ pub fn rebase_job(state: str, id: str, resolved: str) -> Job needs { std.sys.Clo
     if tree == git(repo,["rev-parse","$base^{tree}"])?.trim() { fail Broken { why: "no changes remain on ${old.into}" } }
     let home = make_dir_in("$state/jobs")?
     let key = base_name(home)
-    let branch = "altar/$key"
+    let branch = job_branch(key, old.title)
     let message = "${title(old.task)}\n\nRebased from ${old.commit}\nAltar-Job: $key"
-    let who: Vec<str> = ["GIT_AUTHOR_NAME=altar","GIT_AUTHOR_EMAIL=altar@localhost","GIT_COMMITTER_NAME=altar","GIT_COMMITTER_EMAIL=altar@localhost"]
-    let commit = git_env(repo,who,["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
+    let commit = git_env(repo,altar_author(),["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
     let changes = change_counts(repo,base,commit)?
     let j = Job {
         id: key, repo, base: base.clone(), start: base, after: last.id, rebased: old.id.clone(), into: old.into.clone(),
-        task: "Rebase and rerun gate", why: "Rebased ${old.branch} onto ${old.into}.", spec: old.spec.clone(),
+        title: old.title.clone(), task: "Rebase and rerun gate", why: "Rebased ${old.branch} onto ${old.into}.", spec: old.spec.clone(),
         agent: old.agent.clone(), model: old.model.clone(), effort: old.effort.clone(), fast: old.fast,
         started: now(), status: "committed", branch, commit, changes: .Some(changes), cost_usd: 0.0, turns: 0,
     }

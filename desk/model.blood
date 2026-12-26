@@ -12,6 +12,7 @@ priv struct Changes { priv files: u64, priv added: u64, priv removed: u64, priv 
 /// What `altar` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
+    priv title: str = "",
     priv review_round: u64 = 0, priv reviews: Vec<Review> = [],
     priv changes: Option<Changes> = .None, priv archived: bool = false, priv worktree: bool = false,
     priv deliveries: Vec<Delivery> = [],
@@ -43,7 +44,7 @@ priv struct AgentInfo {
     priv money: bool = true, priv models: Vec<Model> = [],
 }
 @derive(std.Json)
-priv struct Pick { priv name: str, priv model: str = "", priv effort: str = "", priv fast: bool = false }
+priv struct Pick { priv small_model: str = "", priv name: str, priv model: str = "", priv effort: str = "", priv fast: bool = false }
 /// What a new agent gets unless someone chooses something else.
 @derive(std.Json)
 priv struct Override { priv repo: str, priv key: str, priv value: str }
@@ -279,6 +280,24 @@ priv fn dollars(usd: f64) -> str {
 priv fn project_name(repo: str) -> str { std.path.file_name(repo) ?? repo.clone() }
 
 priv fn first_line(task: str) -> str { task.trim().lines()[0].clone() }
+
+/// Older gate reports only contain Blood's read-only filesystem error.
+priv fn cache_retry(j: Job) -> bool {
+    j.status == "committed" && j.outcome == "fail" && !j.commit.is_empty() && j.fails.any({ line =>
+        line.contains("pkg: package errno 30") || line.contains("altar could not fetch the packages:") || line.contains("run blood pkg fetch")
+    })
+}
+
+test "offer cache repair for failed package checks on a committed job" {
+    let j = Job { id: "a", repo: "", base: "", task: "", status: "committed", why: "", branch: "", commit: "abc", cost_usd: 0.0, turns: 0, outcome: "fail", fails: ["window tests failed with 1: pkg: package errno 30"] }
+    assert cache_retry(j)
+    j.fails = ["lint failed"]
+    assert !cache_retry(j)
+    j.fails = ["altar could not fetch the packages: desk/package.lock"]
+    assert cache_retry(j)
+    j.status = "judging"
+    assert !cache_retry(j)
+}
 
 /// A stale job record must stop looking active once its process has exited.
 test "each record maps to one stage, and a dead process is never shown as working" {

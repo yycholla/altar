@@ -1,0 +1,132 @@
+namespace desk
+
+/// Positions are byte offsets in the displayed text. Soft wraps only split the
+/// rectangles, so copying never inserts a newline in the middle of a paragraph.
+@derive(Copy)
+priv struct ReadingRow {
+    priv start: u64, priv end: u64, priv box: ui.Rect, priv advance: f32
+}
+
+priv struct Selection {
+    priv id: ui.Id = ui.Id.none()
+    priv pending: Option<(ui.Id,ui.InputEvent)> = .None
+    priv dragging: bool = false
+    priv text: str = ""
+    priv rows: Vec<ReadingRow> = []
+    priv anchor: u64 = 0
+    priv caret: u64 = 0
+    priv width: f32 = 0.0
+}
+
+priv fn selectable(s: Desk, mut v: ui.View<Action>, name: str) {
+    if s.page { return }
+    let id = v.scope_id().child(name)
+    let active = s.selection.id == id
+    v.on_input { move e =>
+        let take = match e.kind {
+            .Down { button, clicks } => button == .Left
+            .Move | .Up { .. } => active && s.selection.dragging
+            .Cancel | .Blur => active
+            .Key { key, repeat } => active && (key is .Escape || ((e.mods.cmd || e.mods.ctrl) && !e.mods.opt && key is .Char { ch } && (ch == 'c' || ch == 'C')))
+            _ => false
+        }
+        if take { .Send(.SelectText(id,move e)) } else { .Pass }
+    }
+}
+
+/// Mirror the desktop renderer's greedy break at spaces using the advances
+/// of the two bundled monospaced faces.
+priv fn selection_line(mut sel: Selection, line: ui.ReadingLine) {
+    if line.newline && !sel.rows.is_empty() { sel.text.push("\n") }
+    let base = sel.text.len()
+    let text = if line.text == " " && line.newline { "" } else { line.text.clone() }
+    sel.text.push(text)
+    // A single logical line has an unwrapped width measured by the host.
+    // Multi-line tool output only reports the width of its widest line.
+    let advance = if line.measured > 0.0 && !text.is_empty() && !text.contains("\n") {
+        let (_,columns) = fitting(text,text.len())
+        line.measured/columns.to_f32()
+    } else { std.num.max(1.0,line.font.size_pt*(if line.font.face == ui.FACE_USER+1 { 0.525 } else { 0.6 })) }
+    let r = line.rect
+    let fit = std.num.max(1u64,((r.w+0.01)/advance).to_u64())
+    let first = sel.rows.len()
+    let at: u64 = 0
+    let stop = text.find_from("\n",at) ?? text.len()
+    loop {
+        let (n,_) = fitting(text[at..stop],fit)
+        let end = at+n
+        let next = end
+        if end < stop {
+            let space = text[at..end].rfind(" ") ?? 0
+            if text.byte(end) == ' ' && text.byte(end-1) != ' ' { space = n }
+            if space > 0 { end = at+space; next = end+1 }
+        } else if end < text.len() { next += 1 }
+        sel.rows.push(ReadingRow { start: base+at, end: base+end, box: r, advance })
+        if next >= text.len() { break }
+        at = next
+        if at > stop { stop = text.find_from("\n",at) ?? text.len() }
+    }
+    let height = r.h/(sel.rows.len()-first).to_f32()
+    for i in first..sel.rows.len() {
+        sel.rows[i].box.y += (i-first).to_f32()*height
+        sel.rows[i].box.h = height
+    }
+}
+
+priv fn hit_text(sel: Selection, x: f32, y: f32) -> u64 {
+    if y < 0.0 { return 0 }
+    for i in 0..sel.rows.len() {
+        let row = sel.rows[i]
+        let r = row.box
+        if y >= r.y+r.h { continue }
+        if i+1 < sel.rows.len() && sel.rows[i+1].box.y < r.y+r.h && x >= r.x+r.w { continue }
+        let col = (std.num.max(0.0,x-r.x)/row.advance+0.5).to_u64()
+        let (bytes,_) = fitting(sel.text[row.start..row.end],col)
+        return row.start+bytes
+    }
+    sel.text.len()
+}
+
+priv fn select_text(mut sel: Selection, mut w: ui.Scene<Action>) {
+    let .Some((id,e)) = std.mem.take(mut sel.pending) else {
+        if !sel.id.is_none() {
+            let rect = w.rect_of(sel.id)
+            if w.focused() != sel.id || rect is .None || (rect is .Some(r) && r.w != sel.width) { sel = Selection {} }
+        }
+        return
+    }
+    // Input may already have staged a frame before the layout hook ran.
+    w.invalidate()
+    if e.kind is .Down { .. } {
+        sel = Selection { id, dragging: true, width: e.rect.w }
+        for line in w.reading_lines(id) { selection_line(mut sel,line) }
+        sel.anchor = hit_text(sel,e.x,e.y)
+        sel.caret = sel.anchor
+    } else if id == sel.id {
+        match e.kind {
+            .Move | .Up { .. } => {
+                sel.caret = hit_text(sel,e.x,e.y)
+                sel.dragging = e.kind is .Move
+            }
+            .Key { key, repeat } if !(key is .Escape) => {
+                w.copy_selection(sel.text[std.num.min(sel.anchor,sel.caret)..std.num.max(sel.anchor,sel.caret)].clone())
+            }
+            _ => sel = Selection {}
+        }
+    }
+}
+
+priv fn highlight(s: Desk, mut v: ui.View<Action>) {
+    let sel = s.selection
+    if sel.id != v.scope_id() || sel.anchor == sel.caret { return }
+    for row in sel.rows {
+        let a = std.num.max(row.start,std.num.min(sel.anchor,sel.caret))
+        let b = std.num.min(row.end,std.num.max(sel.anchor,sel.caret))
+        if a >= b { continue }
+        let (_,left) = fitting(sel.text[row.start..a],a-row.start)
+        let (_,count) = fitting(sel.text[a..b],b-a)
+        let r = row.box
+        let at = ui.Rect { x: r.x+left.to_f32()*row.advance, y: r.y, w: count.to_f32()*row.advance, h: r.h }
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.srgb(74,134,210,0.65) })
+    }
+}

@@ -64,3 +64,35 @@ impl ui.engine.TextSystem for ui.MonoText {
     fn wrap(t: ui.MonoText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics { MonoText.face(font).wrap(font, bytes, at, len, width) }
     fn empty(t: ui.MonoText, font: ui.Font) -> ui.engine.GlyphMetrics { MonoText.face(font).empty(font) }
 }
+
+/// A text leaf and its position within a selectable column. The column's direct
+/// children are logical lines, even when a line contains several syntax colors.
+pub struct ReadingLine {
+    pub text: str, pub rect: ui.Rect, pub font: ui.Font, pub newline: bool, pub measured: f32 = 0.0
+}
+
+pub fn Scene.reading_lines<Msg>(w: Scene<Msg>, id: ui.Id) -> Vec<ReadingLine> {
+    let out: Vec<ReadingLine> = []
+    let .Some(origin) = w.rect_of(id) else { return out }
+    let d = w.slab.v.decl
+    let root = (d.find(id) ?? return out).to_u64()
+    let newline = false
+    for i in root+1..d.end[root].to_u64() {
+        let direct = d.parent[i].to_u64() == root
+        if direct { newline = true }
+        if !(d.kind[i] is .Text) && !(direct && d.end[i].to_u64() == i+1) { continue }
+        let r = w.slab.shown.presented[i]
+        let start = d.text_at[i].to_u64()
+        let text = std.text.from_utf8_slice(d.bytes[start..start+d.text_len[i].to_u64()]) ?? ""
+        out.push(ReadingLine { text, rect: ui.Rect { x: r.x-origin.x, y: r.y-origin.y, w: r.w, h: r.h }, font: d.font[i], newline, measured: w.slab.laid.line[i] })
+        newline = false
+    }
+    out
+}
+
+/// Use the same one-shot host flush as the editable fields.
+pub fn Scene.copy_selection<Msg>(mut w: Scene<Msg>, text: str) {
+    if text.is_empty() { return }
+    w.clipboard = text.clone()
+    w.clipboard_dirty = true
+}

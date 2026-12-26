@@ -1,0 +1,48 @@
+namespace altar.naming_tests
+
+/// A project may disable naming without changing the coding model.
+test "small model follows agent and project settings" {
+    let p = std.json.decode<altar.Prefs>(r#"{"picks":[{"name":"claude","model":"large","effort":"high","fast":true}]}"#)?
+    assert p.pick("claude").small_model.is_empty()
+    p.put("claude.small_model","tiny",[])?
+    p.set_for("/repo","claude.small_model","default")?
+    let local = p.for_repo("/repo")?.pick("claude")
+    assert local.small_model.is_empty() && local.model == "large" && local.fast && local.effort == "high"
+    assert p.pick("codex").small_model.is_empty()
+    p.set_for("/repo","claude.small_model","inherit")?
+    assert p.for_repo("/repo")?.pick("claude").small_model == "tiny"
+    p.put("claude.small_model","default",[])?
+    assert p.pick("claude").small_model.is_empty()
+}
+
+/// A model cannot choose a Git ref or inject extra lines into the title.
+test "small model titles are bounded and branch names are safe" {
+    assert altar.clean_title(" Fix / API..v2!\n") == "Fix / API..v2!"
+    for bad in ["", "  ", "one\ntwo", "bad\ttext", "...", "This response contains far too many words to fit inside a seventy two byte title."] {
+        assert altar.clean_title(bad).is_empty()
+    }
+    assert altar.job_branch("abc","../Fix / API..v2!@{") == "altar/fix-api-v2-abc"
+    assert altar.job_branch("def","Fix API v2") == "altar/fix-api-v2-def"
+    assert altar.job_branch("abc","") == "altar/abc"
+    assert altar.job_branch("abc","修正") == "altar/abc"
+}
+
+/// Naming cannot reuse fast mode or spend the coding budget twice.
+test "small model uses only leftover time and money" {
+    let a = altar.Agent { program: "agent", token: "", host: "", model: "large", fast: true, effort: "high", budget_usd: 1.0, limit_ns: 60_000_000_000 }
+    assert altar.naming_agent(a,0.25,0) is .None
+    a.small_model = "tiny"
+    let .Some(helper) = altar.naming_agent(a,0.25,0) else { assert false; return }
+    assert helper.model == "tiny" && !helper.fast && helper.effort.is_empty()
+    assert helper.budget_usd == 0.75 && helper.limit_ns == 30_000_000_000
+    assert altar.naming_agent(a,1.0,0) is .None
+    assert altar.naming_agent(a,0.0,0) is .None
+    a.harness = .Codex
+    let .Some(c) = altar.naming_agent(a,0.0,a.limit_ns-100) else { assert false; return }
+    assert c.limit_ns == 100 && c.model == "tiny"
+    assert altar.naming_agent(a,0.0,a.limit_ns) is .None
+    a.harness = .Pi
+    a.model = "one/large"
+    a.small_model = "two/tiny"
+    assert altar.naming_agent(a,0.25,0) is .None
+}

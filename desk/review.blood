@@ -12,7 +12,7 @@ priv fn decision_rows(s: Desk, row: Row, width: f32, mut v: ui.View<Action>) {
         let item = j.asks[i]
         if !(item.starts_with("acceptance: ") || item == "read the independent review before approving") { continue }
         let done = j.reviews.any({ r => r.round == j.review_round && r.commit == j.commit && r.criterion == item })
-        prose(mut v,"criterion$i",item,if done { moss() } else { grey(230) })
+        prose(s,mut v,"criterion$i",item,if done { moss() } else { grey(230) })
         if done { label(mut v,"accepted$i","Approved for this round") }
         else if s.can_publish && row.stage == .Ask && !s.waiting {
             v.row("accept$i",ui.Box {}) { mut v => action(mut v,s.print,"accept","Approve criterion",false,.ApproveItem(item.clone(),j.review_round)) }
@@ -23,7 +23,7 @@ priv fn decision_rows(s: Desk, row: Row, width: f32, mut v: ui.View<Action>) {
     for i in 0..j.reviews.len() {
         let r = j.reviews[i]
         let name = if r.criterion.is_empty() { "${r.file} · line ${r.line}" } else { "Approved ${r.criterion}" }
-        prose(mut v,"decision$i","Round ${r.round} · ${r.operator} · $name\n${r.note}",grey(215))
+        prose(s,mut v,"decision$i","Round ${r.round} · ${r.operator} · $name\n${r.note}",grey(215))
     }
 }
 
@@ -44,6 +44,6 @@ priv fn line_review(s: Desk, j: Job, path: str, line: u64, mut v: ui.View<Action
     }
     for i in 0..j.reviews.len() {
         let r = j.reviews[i]
-        if r.file == path && r.line == line && r.commit == j.commit { prose(mut v,"note$i","${r.operator} · ${r.note}",wax()) }
+        if r.file == path && r.line == line && r.commit == j.commit { prose(s,mut v,"note$i","${r.operator} · ${r.note}",wax()) }
     }
 }

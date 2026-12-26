@@ -37,3 +37,8 @@ pub fn export_commit(repo: str, commit: str, dir: str) needs { std.sys.Fs, std.s
 pub fn paths(listing: str) -> Vec<str> {
     listing.split("\0").filter { p => !p.is_empty() }
 }
+
+/// Altar creates replay and target merge commits even without a user Git identity.
+priv fn altar_author() -> Vec<str> {
+    ["GIT_AUTHOR_NAME=altar","GIT_AUTHOR_EMAIL=altar@localhost","GIT_COMMITTER_NAME=altar","GIT_COMMITTER_EMAIL=altar@localhost"]
+}

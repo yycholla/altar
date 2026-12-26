@@ -42,6 +42,10 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 ./altar add ~/Projects/thing    # offers the project in the window, and forget takes it off the list
 ```
 
+To generate chat titles and branch names, choose **Model for chat titles and branch names** in Settings or run `./altar set claude.small_model haiku`. Use `codex.small_model` or `pi.small_model` for those agents. Choose an ID from `./altar agents`. Pi needs the same provider as the coding model. Add `--repo PATH` for just one project. Set the value to `default` to turn naming off.
+
+After a successful task and any independent review, Altar gives the first 4096 bytes of the task to the selected model in an empty sandbox. The extra call uses up to 30 seconds of the remaining job time and shares its budget. The first job names the chat. Each generated branch uses the form `altar/short-title-JOB`. If naming is off or fails, the chat uses the first task line and the branch uses `altar/JOB`. The original task stays in the conversation.
+
 A flag takes precedence over project settings, then global settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/altar/settings.json`. Fast mode costs more, and only some models have it.
 
 On the Gate tab, expand a failed Blood test and choose **Rerun failed test**. Altar runs only that test in a fresh sandbox at the job’s saved commit. The latest rerun appears beside the original failure. Choose **Run the gate again** to update the verdict before merging.
@@ -60,7 +64,7 @@ Then, with a job:
 
 1. The agent gets a copy of the base commit in a sandbox. The base comes from `--base`, then the configured branch, then the checked out branch. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
-3. What it leaves becomes one commit on a new branch `altar/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
+3. What it leaves becomes one commit on a new branch, by default `altar/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.
 
 An agent reads a message at its next step. With `--after`, the new agent gets the files, the task, the report and the gate's complaints of the finished job. The gate judges the whole change since the first base, not only the last step. After a merge, the merged branch is the new base.
@@ -241,6 +245,12 @@ Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` af
 
 ## Rebasing a job
 
+The gate reads the project checks from the job’s base. **Run the gate again** keeps that base. If a fix to the checks has landed upstream, choose **Check upstream** on the Gate tab. Altar fetches the target’s configured upstream and shows how many commits each side has. The local target stays put until you choose **Sync and rebase**. Both actions require an owner on the web desk.
+
+Altar fast-forwards a behind branch. If both sides have new commits, it makes a merge commit preserving both histories. If the target and upstream conflict, Altar lists the paths and stops before moving the branch. Save changes on a checked-out target first. A target open in another worktree must be updated there.
+
+The CLI command `altar upstream JOB` prints the preview and the corresponding `altar rebase JOB --sync TOKEN` command. Add `--no-agent` to stop at job conflicts without spending anything. Altar fetches again and refuses a stale preview. The target update stays local even if replay or the gate fails. Nothing is pushed, and merging the job still requires a separate decision.
+
 Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. A rebase without conflicts runs no agent and costs nothing, but it refuses jobs that require an independent agent review, which need a new agent run.
 
 If Git reports conflicts, a new agent resolves them. It gets the current target with the change merged in and the conflict markers left in place, along with the requests, the report and both sides' changes to those files. It uses the agent, model and effort of the job, and your usual budget and time limit. `--agent`, `--model`, `--effort`, `--speed`, `--budget` and `--minutes` choose otherwise. The result is one commit directly on the target and goes through the whole gate, and through the independent review if the job requires one. Altar commits nothing while conflict markers remain.
@@ -267,7 +277,7 @@ desk/build window   # makes ./altar-desk, which has to stay beside ./altar
 ./altar-desk
 ```
 
-Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. Tree-sitter colors the code in them, and the tests on the gate's page. It knows Blood, Python, JavaScript, TypeScript, Rust, C, Bash and JSON, by the end of a file's name or by the program its first line names. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
+Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. Tree-sitter colors the code in them, and the tests on the gate's page. It knows Blood, Python, JavaScript, TypeScript, Rust, C, Bash and JSON, by the end of a file's name or by the program its first line names. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. When a package is missing from the cache, choose “Repair cache and retry” in the chat or on the Gate tab to fetch locked dependencies and rerun the same commit without starting an agent. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
 
 Use **All projects** to filter the inbox and archive by repository. The spending total covers all attempts in that project, including archived ones. New commits show file counts and lines added and removed since the job's base. The Changes tab includes live totals and counts binary files separately.
 
@@ -406,7 +416,7 @@ To exercise provisioning and isolation in Altar’s own tests, run `ALTAR_TEST_P
 
 The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache and the unpacked files, and it starts with an empty store.
 
-The sandboxes can't fetch packages, and Blood removes old ones from its shared cache when that grows too big. So before a gate, a rerun of one test, an agent or a release, altar runs `blood pkg fetch` outside a sandbox, on a copy of only the commit's manifests and `package.lock`. It fetches into its own cache, `~/.cache/altar/pkgs`, which you can delete at any time. If a commit names a package source that its base does not have, altar fetches nothing for it, because an agent could put what it has read into such an address. The sandbox then reads Blood's shared cache, so run `blood pkg fetch` on that commit yourself if you trust the source.
+The sandboxes can't fetch packages, and Blood removes old ones from its shared cache when that grows too big. So before a gate, a rerun of one test, an agent or a release, altar runs `blood pkg fetch` outside a sandbox, in each directory with a tracked `package.lock`, including subprojects such as `desk/` even when the root has no lock. It copies only manifests and lockfiles into a temporary directory for these commands. It fetches into its own cache, `~/.cache/altar/pkgs`, which you can delete at any time. If a commit names a package source that its base does not have, altar fetches nothing for it, because an agent could put what it has read into such an address. The sandbox then reads Blood's shared cache, so run `blood pkg fetch` on that commit yourself if you trust the source.
 
 For a job it also writes a report for people, `jobs/JOB/gate.json`. The verdict never depends on it. `altar judge JOB` runs the gate again on a finished job's commit and replaces the verdict and the report. It gives the details to jobs that are older than the report.
 

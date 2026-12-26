@@ -4,7 +4,7 @@ namespace altar
 
 /// How one of the programs should work. Nothing stands for its own choice.
 @derive(std.Json)
-pub struct Pick { pub name: str, pub model: str = "", pub effort: str = "", pub fast: bool = false }
+pub struct Pick { pub name: str, pub small_model: str = "", pub model: str = "", pub effort: str = "", pub fast: bool = false }
 
 @derive(std.Json)
 pub struct Override { pub repo: str, pub key: str, pub value: str }
@@ -39,7 +39,7 @@ pub fn minutes_of(text: str) -> u64 fails { Broken } {
     n
 }
 
-/// Changes one setting: `agent`, `budget`, `minutes`, or `model`, `effort` or `speed` of a program,
+/// Changes one setting: `agent`, `budget`, `minutes`, or `small_model`, `model`, `effort` or `speed` of a program,
 /// such as `codex.model`. `known` says what the programs can do, as far as anyone has asked.
 pub fn Prefs.put(mut p: Prefs, key: str, value: str, known: Vec<AgentInfo>) fails { Broken } {
     match key {
@@ -64,6 +64,7 @@ pub fn Prefs.put(mut p: Prefs, key: str, value: str, known: Vec<AgentInfo>) fail
     let k = p.pick(parts[0])
     let own = value == "default"
     match parts[1] {
+        "small_model" => { k.small_model = if own { "" } else { value.trim().clone() } }
         "model" => {
             k.model = if own { "" } else { value.clone() }
             // Another model may not think as hard, or as fast.

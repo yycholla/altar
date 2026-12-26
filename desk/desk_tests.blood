@@ -14,6 +14,24 @@ priv fn bench(status: str, outcome: str) -> Desk {
 
 priv fn bar() -> ui.Id { main_id().child("bar") }
 
+/// Recovery from chat opens the live report and runs only the gate on the existing job.
+test "repair cache from the failed card without starting an agent" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("committed","fail")
+        s.rows[0].job.commit = "abc"
+        s.rows[0].job.fails = ["window tests failed with 1: pkg: package errno 30"]
+        line_up(mut s)
+        let book = ui.Scene.open<Action>(512,960.0,660.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let id = main_id().child("chata").child("thread").child("part0").child("result").child("card").child("copy").child("retry").child("cache")
+        assert book.rect_of(id) is .Some(_)
+        book.input_with(mut s,.Activate { id },draw,page_update)
+        assert s.tab == 2 && s.order == Order { verb: "judge", job: "a" }
+    }
+}
+
 /// A merge requires an eligible verdict and a second click to confirm the action.
 test "only a job that may merge offers it, and it asks once more" {
     provide { std.sys.Host, Grammar } {
@@ -108,6 +126,7 @@ test "the settings send what is clicked, and leaving them leaves the message alo
             let shell = ui.FakeShell {}
             let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
             let page = main_id().child("setup").child("page")
+            assert book.rect_of(page.child("naming").child("line0")) is .Some(_)
             for (id,order) in [
                 (page.child("agents").child("agentcodex"),Order { verb: "set", key: "agent", text: "codex" })
                 (page.child("list").child("project/p/one").child("drop"),Order { verb: "forget", text: "/p/one" })
@@ -486,4 +505,124 @@ test "tries to resolve a rebase stay one chat and can be repeated" {
     assert book.rect_of(id) is .Some(_)
     book.input_with(mut s,.Activate { id },draw,page_update)
     assert s.order == Order { verb: "rebase", job: "b" }
+}
+
+/// The preview alone cannot change the target. Only the second click sends the tips.
+test "sync from the gate previews the upstream before rebasing" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("committed","pass")
+        s.tab = 2
+        s.page = true
+        let book = ui.Scene.open<Action>(512,wide,1800.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let page = main_id().child("gatea").child("page")
+        let check = page.child("upstream").child("check")
+        let apply = page.child("sync").child("apply")
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(apply) is .None
+        book.input_with(mut s,.Activate { id: check },draw,page_update)
+        assert order_args(s.order) == Option.Some(["upstream","a","--json"])
+        settle(mut s,s.order.clone(),r#"{"summary":"1 ahead and 136 behind","token":"old:new"}"#)
+        assert s.upstream.token == "old:new"
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(rect) = book.rect_of(apply) else { assert false; return }
+        assert rect.x + rect.w <= wide
+        book.input_with(mut s,.Activate { id: apply },draw,page_update)
+        assert order_args(s.order) == Option.Some(["rebase","a","--sync","old:new"])
+        settle(mut s,s.order.clone(),"")
+        assert s.starting && s.upstream.token.is_empty()
+    }
+}
+
+/// Exercise the same input, layout hook and redraw cycle as the native window.
+test "dragging in a chat highlights and copies only the selected message text" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("running","")
+        s.parts = [Part { id: "a" }]
+        let book = ui.Scene.open<Action>(512,1360.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        let id = chat_id("a").child("thread").child("part0").child("task").child("bubble").child("text")
+        let .Some(a) = book.rect_of(id.child("line0")) else { assert false; return }
+        let .Some(b) = book.rect_of(id.child("line1")) else { assert false; return }
+        let events: Vec<ui.Input> = [
+            .Down { x: b.x+25.2, y: b.y+6.0 },
+            .Move { x: a.x+33.6, y: a.y+6.0 },
+            .Up { x: a.x+33.6, y: a.y+6.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } }
+        ]
+        for e in events {
+            book.input_with(mut s,e.clone(),draw,update)
+            follow(mut s,mut book)
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        }
+        assert book.clipboard == "a thing\nand" && book.clipboard_dirty
+        assert book.slab.v.decl.paints.len() == 2
+        assert draft_text(s.draft).is_empty()
+        book.input_with(mut s,.Key { key: .Escape },draw,update)
+        follow(mut s,mut book)
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        assert book.slab.v.decl.paints.is_empty()
+    }
+}
+
+/// Wrapping and UTF-8 must not introduce extra characters into a copied range.
+test "selecting across a soft wrap keeps spaces and whole UTF-8 characters" {
+    let sel = Selection {}
+    selection_line(mut sel,ui.ReadingLine { text: "café bleu", newline: true, font: ui.Font.sized(14.0,ui.FACE_USER), rect: ui.Rect { x: 0.0, y: 0.0, w: 43.0, h: 36.0 } })
+    assert sel.rows.len() == 2
+    let a = hit_text(sel,25.2,6.0)
+    let b = hit_text(sel,16.8,25.0)
+    assert sel.text[a..b] == "é bl"
+}
+
+priv fn sample_output(s: Desk, mut v: ui.View<Action>) {
+    block(s,mut v,"output","first\n\nlast",grey(220))
+}
+
+/// A plain click clears the highlight without overwriting the system clipboard.
+test "gate output copies blank lines and ignores copy after a plain click" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("running","")
+        let book = ui.Scene.open<Action>(128,400.0,300.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.MonoText {},sample_output)
+        let id = ui.key("output")
+        let .Some(a) = book.rect_of(id.child("line0")) else { assert false; return }
+        let .Some(b) = book.rect_of(id.child("line2")) else { assert false; return }
+        let events: Vec<ui.Input> = [
+            .Down { x: a.x, y: a.y+5.0 },
+            .Move { x: b.x+40.0, y: b.y+5.0 },
+            .Up { x: b.x+40.0, y: b.y+5.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } },
+            .Down { x: a.x, y: a.y+5.0 },
+            .Up { x: a.x, y: a.y+5.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }
+        ]
+        for i in 0..events.len() {
+            book.input_with(mut s,events[i].clone(),sample_output,update)
+            follow(mut s,mut book)
+            let _ = book.step_with(s,mut shell,ui.MonoText {},sample_output)
+            if i == 1 { assert book.slab.v.decl.paints.len() == 2 }
+            if i == 3 {
+                assert book.clipboard_dirty && book.clipboard == "first\n\nlast"
+                book.clipboard_dirty = false
+            }
+        }
+        assert !book.clipboard_dirty && book.clipboard == "first\n\nlast"
+        assert book.slab.v.decl.paints.is_empty()
+    }
+}
+
+/// A follow-up retains the generated title of the conversation.
+test "generated chat names keep the original task" {
+    let s = bench("committed","fail")
+    s.rows[0].job.title = "New feature"
+    let next = Job { id: "b", after: "a", title: "Repair", ..s.rows[0].job.clone() }
+    s.rows = [Row { job: next, stage: .Working },s.rows[0].clone()]
+    assert chat_name(s,"b") == "New feature" && s.rows[1].job.task.starts_with("Add a thing")
 }

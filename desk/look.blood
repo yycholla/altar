@@ -89,6 +89,8 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "delivery" => if !o.text.trim().is_empty() && (o.key == "delivered" || o.key == "failed" || o.key == "reverted") { .Some(["delivery",o.job.clone(),o.key.clone(),"--reason",o.text.clone()]) } else { .None }
         "archive" | "restore" | "clear-worktree" => .Some([o.verb.clone(),o.job.clone()])
         "recover" => .Some(["recover",o.job.clone()])
+        "upstream" => .Some(["upstream",o.job.clone(),"--json"])
+        "sync" => if o.text.is_empty() { .None } else { .Some(["rebase",o.job.clone(),"--sync",o.text.clone()]) }
         "rebase" | "rejudge" => .Some([o.verb.clone(),o.job.clone()])
         "stop" => .Some(["stop",o.job.clone()])
         "retest" => if o.text.is_empty() || o.text.starts_with("-") { .None } else { .Some(["retest",o.job.clone(),o.text.clone()]) }

@@ -161,7 +161,7 @@ test "only the named people get in" {
 /// The web server checks each action against the caller’s role and rejects unknown actions.
 test "operators can direct jobs but only owners can change settings and merge" {
     let .Some(p) = post_of(["--port","8790","--user","owner","--operator","worker"]) else { assert false; return }
-    for verb in ["merge","set","add","forget","release","delivery"] {
+    for verb in ["upstream","sync","merge","set","add","forget","release","delivery"] {
         assert !may_order(.Some("worker"),p.users,p.operators,verb)
         assert may_order(.Some("owner"),p.users,p.operators,verb)
     }

@@ -45,24 +45,28 @@ priv fn fold(mut v: ui.View<Action>, move f: Fold, width: f32) {
 }
 
 /// Code, or what a program printed.
-priv fn block(mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
+priv fn block(s: Desk, mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
     let style = v.style(ui.Style { bg: .Some(grey(15)), pad: ui.Insets.xy(10.0, 8.0) })
     v.col(key, ui.Box { w: .Fill, style, gap: 1.0 }) { mut v =>
+        highlight(s,mut v)
         let lines = head(text, 80).lines()
         for i in 0..lines.len() { v.text_box("line$i", if lines[i].is_empty() { " " } else { lines[i] }, .Fill, .Hug, ink(mut v, 13.0, color)) }
     }
+    selectable(s,mut v,key)
 }
 
 /// Blood code in its tones, as wide as `room`.
-priv fn code_block(mut v: ui.View<Action>, key: str, text: str, tones: Vec<str>, room: f32) {
+priv fn code_block(s: Desk, mut v: ui.View<Action>, key: str, text: str, tones: Vec<str>, room: f32) {
     let style = v.style(ui.Style { bg: .Some(grey(15)), radius: 5.0, pad: ui.Insets.xy(10.0, 8.0) })
     v.col(key, ui.Box { w: .Fill, style, gap: 1.0 }) { mut v =>
+        highlight(s,mut v)
         let lines = head(text, 80).lines()
         for i in 0..lines.len() {
             let line = if lines[i].is_empty() { " " } else { lines[i] }
             toned(mut v, "line$i", dye([Piece { text: line.clone(), changed: false }], line_at(tones, i)), room, grey(190), grey(15))
         }
     }
+    selectable(s,mut v,key)
 }
 
 priv fn label(mut v: ui.View<Action>, key: str, text: str) { v.text(key, text, ink(mut v, 12.0, grey(130))) }
@@ -86,13 +90,13 @@ priv fn rule_row(s: Desk, i: u64, r: Rule, width: f32, mut v: ui.View<Action>) {
         inner(mut v, "more") { mut v =>
             if !r.description.is_empty() { v.text_box("description", r.description, .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
             if !r.said.is_empty() {
-                if bad { block(mut v, "said", r.said, if r.state == "fail" { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(230) }) }
+                if bad { block(s,mut v, "said", r.said, if r.state == "fail" { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(230) }) }
                 else { v.text_box("said", r.said, .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
             }
             v.text_box("about", r.about.replace("`", ""), .Fill, .Hug, ink(mut v, 13.0, grey(150)))
-            if !r.run.is_empty() { block(mut v, "run", "$$ ${r.run}", grey(190)) }
+            if !r.run.is_empty() { block(s,mut v, "run", "$$ ${r.run}", grey(190)) }
             // A failure often says the same as the command did.
-            if !r.out.is_empty() && !r.said.contains(r.out) { label(mut v, "printed", "It printed"); block(mut v, "out", r.out, grey(160)) }
+            if !r.out.is_empty() && !r.said.contains(r.out) { label(mut v, "printed", "It printed"); block(s,mut v, "out", r.out, grey(160)) }
         }
     }
 }
@@ -127,8 +131,8 @@ priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
     if !t.description.is_empty() { v.text_box("description", t.description, .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
     label(mut v, "where", spot)
     if t.state == "gone" { v.text_box("gone", "The base has this test and the commit does not.", .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
-    if !t.said.is_empty() { block(mut v, "said", t.said, if bad { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(190) }) }
-    if !t.out.is_empty() { label(mut v, "printed", "It printed"); block(mut v, "out", t.out, grey(160)) }
+    if !t.said.is_empty() { block(s,mut v, "said", t.said, if bad { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(190) }) }
+    if !t.out.is_empty() { label(mut v, "printed", "It printed"); block(s,mut v, "out", t.out, grey(160)) }
     if bad && s.report.ended > 0 && !s.gating && !s.asked {
         if s.retry.name == t.name {
             let title = match s.retry.state {
@@ -137,7 +141,7 @@ priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
                 "fail" => "Rerun failed. The gate verdict is unchanged."
                 _ => "The rerun could not finish."
             }
-            block(mut v, "retry", "$title\n${s.retry.said}\n${s.retry.out}".trim(), if s.retry.state == "pass" { wax() } else { grey(220) })
+            block(s,mut v, "retry", "$title\n${s.retry.said}\n${s.retry.out}".trim(), if s.retry.state == "pass" { wax() } else { grey(220) })
         }
         if s.retry.state != "run" {
             v.row("actions", ui.Box {}) { mut v => action(mut v, s.print, "retest", "Rerun failed test", false, .Retest(t.name.clone())) }
@@ -148,7 +152,7 @@ priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
         let f = FileDiff { path: key.clone(), old: t.before.lines(), new: t.text.lines(), old_tones: t.old_tones.clone(), new_tones: t.new_tones.clone() }
         f.rows = align(whole(f.old), whole(f.new))
         v.col("code", ui.Box {}) { mut v => let _ = file_rows(s, f, 200, width-(if small(mut v) { 16.0 } else { 38.0 }), mut v) }
-    } else if !t.text.is_empty() { code_block(mut v, "code", t.text, t.new_tones, width-(if small(mut v) { 36.0 } else { 58.0 })) }
+    } else if !t.text.is_empty() { let room = width-(if small(mut v) { 36.0 } else { 58.0 }); code_block(s,mut v, "code", t.text, t.new_tones, room) }
     else { label(mut v, "code", "Its text was not found.") }
 }
 
@@ -219,11 +223,19 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 v.text_box("text", verdict(s, r), .Fill, .Hug, ink(mut v, 16.0, if s.gating { grey(230) } else { tone(r.stage) }))
                 if known { v.text_box("sum", summary(s), .Fill, .Hug, ink(mut v, 13.0, grey(150))) }
             }
-            if !s.report.trouble.is_empty() && !s.gating { block(mut v, "trouble", "The gate could not finish: ${s.report.trouble}", accent()) }
-            else if known && !s.gating && s.report.ended == 0 { block(mut v, "trouble", "The gate was interrupted, so this is not complete.", accent()) }
-            if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", "Run the gate again", !known, .Judge) } }
+            if !s.report.trouble.is_empty() && !s.gating { block(s,mut v, "trouble", "The gate could not finish: ${s.report.trouble}", accent()) }
+            else if known && !s.gating && s.report.ended == 0 { block(s,mut v, "trouble", "The gate was interrupted, so this is not complete.", accent()) }
+            if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", if cache_retry(r.job) { "Repair cache and retry" } else { "Run the gate again" }, !known || cache_retry(r.job), .Judge) } }
             if !busy && !s.starting && (r.job.status == "committed" || r.stage == .Unchanged && !r.job.after.is_empty() || !r.job.rebased.is_empty() && (r.stage == .Failed || r.stage == .Stopped)) {
                 v.row("replay", ui.Box {}) { mut v => action(mut v, s.print, "rebase", "Rebase and rerun gate", false, .Rebase) }
+                if s.can_publish {
+                    v.row("upstream", ui.Box {}) { mut v => action(mut v,s.print,"check","Check upstream",false,.Upstream) }
+                    if !s.upstream.summary.is_empty() { prose(s,mut v,"plan",s.upstream.summary,grey(190)) }
+                    if !s.upstream.token.is_empty() {
+                        v.row("sync", ui.Box {}) { mut v => action(mut v,s.print,"apply","Sync and rebase",true,.Sync) }
+                        prose(s,mut v,"effect","This updates ${r.job.into} locally before replaying the job and running the gate. The update stays even if replay fails.",grey(150))
+                    }
+                }
                 v.text_box("cost", "If the change conflicts with ${r.job.into}, an agent resolves it in this chat, within your budget.", .Fill, .Hug, ink(mut v, 12.0, grey(130)))
             }
             if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
@@ -239,34 +251,34 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 }
             }
             if !busy {
-                for i in 0..r.job.fails.len() { prose(mut v, "fail$i", "× ${r.job.fails[i]}", accent()) }
-                for i in 0..r.job.asks.len() { prose(mut v, "ask$i", "? ${r.job.asks[i]}", grey(249)) }
-                if !known && !r.job.commit.is_empty() { prose(mut v, "old", "This job was judged before the gate kept its details. Run the gate again to see each rule and test.", grey(150)) }
+                for i in 0..r.job.fails.len() { prose(s,mut v, "fail$i", "× ${r.job.fails[i]}", accent()) }
+                for i in 0..r.job.asks.len() { prose(s,mut v, "ask$i", "? ${r.job.asks[i]}", grey(249)) }
+                if !known && !r.job.commit.is_empty() { prose(s,mut v, "old", "This job was judged before the gate kept its details. Run the gate again to see each rule and test.", grey(150)) }
             }
             if !r.job.deliveries.is_empty() {
                 section(mut v,s.print,"delivery","Delivery history",width)
                 for i in 0..r.job.deliveries.len() {
                     let d = r.job.deliveries[i]
-                    prose(mut v,"delivery$i","${d.outcome} · ${d.operator} · ${d.reason}",grey(220))
+                    prose(s,mut v,"delivery$i","${d.outcome} · ${d.operator} · ${d.reason}",grey(220))
                 }
             }
             if !busy && !r.job.unstable.is_empty() {
                 section(mut v,s.print,"unstable","Inconsistent results on rerun",width)
-                prose(mut v,"flips",listed(r.job.unstable),accent())
+                prose(s,mut v,"flips",listed(r.job.unstable),accent())
             }
             if !busy && !r.job.review_report.is_empty() {
                 section(mut v, s.print, "review", "Independent review", width)
-                prose(mut v, "findings", r.job.review_report, grey(220))
+                prose(s,mut v, "findings", r.job.review_report, grey(220))
             }
             if !busy && !r.job.claims.is_empty() {
                 section(mut v,s.print,"proofs","Assay",width)
                 for i in 0..r.job.claims.len() {
                     let c = r.job.claims[i]
-                    prose(mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { wax() } else { grey(220) })
+                    prose(s,mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { wax() } else { grey(220) })
                 }
             }
             section(mut v, s.print, "where", "Where", width)
-            prose(mut v, "facts", facts(s, r), grey(170))
+            prose(s,mut v, "facts", facts(s, r), grey(170))
             if !busy { v.row("more", ui.Box {}) { mut v => action(mut v, s.print, "again", "Give the last message to a new agent", false, .Again) } }
         }
     }
@@ -290,10 +302,10 @@ test "a name comes apart where its title begins" {
 
 priv fn release_panel(s: Desk, width: f32, mut v: ui.View<Action>) {
     section(mut v,s.print,"releaseTitle","Local releases",width)
-    if !s.releases.is_empty() { prose(mut v,"versions",std.text.join(s.releases," · "),grey(210)) }
-    if !s.publication.is_empty() { prose(mut v,"publication",s.publication,grey(180)) }
+    if !s.releases.is_empty() { prose(s,mut v,"versions",std.text.join(s.releases," · "),grey(210)) }
+    if !s.publication.is_empty() { prose(s,mut v,"publication",s.publication,grey(180)) }
     if !s.can_publish {
-        if s.releases.is_empty() && s.publication.is_empty() { prose(mut v,"noneYet","No releases yet.",grey(150)) }
+        if s.releases.is_empty() && s.publication.is_empty() { prose(s,mut v,"noneYet","No releases yet.",grey(150)) }
         return
     }
     if !s.publishing {
@@ -306,11 +318,11 @@ priv fn release_panel(s: Desk, width: f32, mut v: ui.View<Action>) {
         } else if valid_version(s.version.value) {
             v.row("publish",ui.Box {}) { mut v => action(mut v,s.print,"release","Validate and build",true,.Release) }
         } else if !s.version.value.is_empty() {
-            prose(mut v,"invalidVersion","Use letters, numbers or underscores. Dots and hyphens may follow the first character. Limit 80 characters.",accent())
+            prose(s,mut v,"invalidVersion","Use letters, numbers or underscores. Dots and hyphens may follow the first character. Limit 80 characters.",accent())
         }
     }
     section(mut v,s.print,"outcomes","Record a delivery outcome",width)
-    prose(mut v,"reportOnly","This records what happened. It does not deploy or revert code.",grey(165))
+    prose(s,mut v,"reportOnly","This records what happened. It does not deploy or revert code.",grey(165))
     v.text_field("evidence","Reason or evidence",s.evidence,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.evidence.value.is_empty()) }) { move change => .Evidence(move change) }
     if !s.evidence.value.trim().is_empty() {
         v.row("deliveryChoices",ui.Box { gap: 6.0 }) { mut v =>
