@@ -10,7 +10,22 @@ export BLOOD_CC="$PWD/wgpu-cc"
 here="$PWD"
 top="$(cd .. && pwd)"
 [[ -d .blood/pkgs && -f package.lock ]] || blood pkg fetch
-root="$PWD/.blood/native-$(sha256sum package.lock | cut -c1-12)"
+# Only generated parsers and compiler stores may cross the sandbox boundary.
+# Always reconstruct the workspace and its sources from this checkout.
+key=$({
+  sha256sum package.lock package.blood build wgpu-cc
+  blood --version
+  clang --version
+  tree-sitter --version
+  for dir in "$HOME/.local/wgpu-native"/{include,lib}; do
+    if [[ -d $dir ]]; then find "$dir" -type f -exec sha256sum {} + | sort; fi
+  done
+} | sha256sum | cut -c1-24)
+root="$PWD/.blood/native-$key"
+cache=${ALTAR_BUILD_CACHE:+"$ALTAR_BUILD_CACHE/$key"}
+stores=${cache:-"$root"}/.blood
+mkdir -p "$stores"
+if [[ -n $cache ]]; then export BLOOD_NO_VERDICT_CACHE=1; fi
 mkdir -p "$root/app"
 while read -r hash path; do
   if [[ ! -f "$root/$path/package.blood" ]]; then
@@ -31,9 +46,18 @@ rsync -rc syntax/ "$root/app/syntax/"
 grammar() {
   local from=grammar.js; [[ -f syntax/$1/$from ]] || from=src/grammar.json
   cd "$root/app/syntax/$1"
-  cmp -s "$here/syntax/$1/$from" made-from && return
+  # Include metadata and scanner changes. Never restore a scanner from an old tree.
+  local hash saved
+  hash=$(cd "$here/syntax/$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+  saved="${cache:-$root}/parsers/$1"
+  if [[ -f $saved/key && $(cat "$saved/key") == "$hash" && -s $saved/parser.c && -d $saved/tree_sitter ]]; then
+    cp -r "$saved/parser.c" "$saved/tree_sitter" src/
+    return
+  fi
   tree-sitter generate --js-runtime native "$from" 2> generate.txt || { cat generate.txt >&2; exit 1; }
-  cp "$here/syntax/$1/$from" made-from
+  mkdir -p "$saved"
+  cp -r src/parser.c src/tree_sitter "$saved/"
+  echo "$hash" > "$saved/key"
 }
 made=()
 for name in blood typescript tsx json; do (grammar $name) & made+=($!); done
@@ -60,7 +84,7 @@ PY
 
 # make ENTRY OUT [FLAG...]
 # Each program has a store of its own, because builds that run side by side can't share one.
-make() { (cd "$root" && blood build --db "$root/.blood/store-$1" "$1" -o "$2" "${@:3}"); }
+make() { (cd "$root" && "$top/tools/profile" "$1" blood build --db "$stores/store-$1" "$1" -o "$2" "${@:3}"); }
 
 page() {
   local out="$top/altar-page.new" js="$root/pkg/ui/web/js"
@@ -98,7 +122,12 @@ window() {
 }
 
 case "${1:-}" in
-  test|check|lint) verb=$1; shift; cd "$root"; exec blood "$verb" --db "$root/.blood/store-main" app/ "$@" ;;
+  test|check|lint)
+    verb=$1; shift; cd "$root"
+    if [[ $verb == test && $# == 0 && ${ALTAR_PROFILE:-} == 1 ]]; then
+      exec "$top/tools/profile" "desk tests" blood --json test --slowest 10 --db "$stores/store-main" app/
+    fi
+    exec blood "$verb" --db "$stores/store-main" app/ "$@" ;;
   page) page ;;
   window) shift; window "$@" ;;
   watch)

@@ -52,7 +52,7 @@ priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs 
     let r = run_all([
         boxed(tools, head, ["check"]),
         boxed(tools, head, ["lint"]),
-        boxed(tools, head, ["--json", "test", "--all-reaching"]),
+        boxed(tools, head, ["--json", "test", "--all-reaching", "--slowest", "10"]),
         boxed(tools, head, ["--json", "map", "--sig", "--all"]),
         boxed(tools, base, ["--json", "test", "--list", "--all-reaching"]),
         boxed(tools, base, ["--json", "map", "--sig", "--all"]),
@@ -150,6 +150,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     r.record("blood check", e.check)
     r.record("blood lint", e.lint)
     r.record("blood test", e.tests)
+    r.test_times(e.tests)
     r.record("Access · candidate", e.map)
     r.record("Test inventory · base", e.base_tests)
     r.record("Access · base", e.base_map)
@@ -228,7 +229,11 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     let judged = f.rules.len()
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
-        let runs = project_runs(warm, "$dir/head", e.project)?
+        let runs: Vec<Run> = []
+        let inputs = build_inputs(warm, dir, s, e.project, mut runs, mut r) ?? warm.clone()
+        let pending = e.project.clone()
+        if !runs.is_empty() { pending.checks = e.project.checks.slice(1,e.project.checks.len()) }
+        for run in project_runs(inputs, "$dir/head", pending)? { runs.push(run.clone()) }
         r.check_times("Project", e.project, runs)
         judge_checks(e.project, runs, mut f, trouble)
         r.rules.truncate(own)
@@ -276,11 +281,47 @@ priv fn GateReport.record(mut r: GateReport, name: str, run: Run) {
     if run.elapsed_ms is .Some(ms) { r.timings.push(GateTime { name: name.clone(), ms }) }
 }
 
+/// Child timings are diagnostic only. Bound project output and never add it to gate totals.
+priv fn GateReport.detail(mut r: GateReport, group: str, name: str, ms: u64) {
+    if name.is_empty() || name.len() > 200 || ms > 3_600_000 || r.details.len() >= 100 { return }
+    r.details.push(GateTime { name: "$group · $name", ms })
+}
+
+priv fn GateReport.test_times(mut r: GateReport, run: Run) {
+    let report = std.json.Value.parse(run.out) catch { std.json.Bad { .. } => return }
+    let .Some(rows) = report.get_view("slowest") else { return }
+    for i in 0..std.num.min(rows.len(),10) {
+        let .Some(row) = rows.at_view(i) else { continue }
+        if count(row,"elapsed_ms") is .Some(ms) { r.detail("blood test", text(row,"name"), ms) }
+    }
+}
+
+test "nested timings tolerate missing and malformed data without inflating gate totals" {
+    let r = GateReport {}
+    let run = Run { code: .Some(1), out: "altar-time 52 queue\naltar-time nope bad\naltar-time 5000000 huge\naltar-time 3 \n", err: "", elapsed_ms: .Some(100) }
+    r.check_times("Project", Project { checks: [Check { name: "integration" }] }, [run.clone()])
+    r.test_times(run)
+    run.out = r#"{"slowest":[{"name":"case","elapsed_ms":42},{}]}"#
+    r.test_times(run)
+    assert r.timings.len() == 1 && r.timings[0].ms == 100
+    assert r.details.len() == 2 && r.details[0].name == "integration · queue" && r.details[1].ms == 42
+}
+
 priv fn GateReport.check_times(mut r: GateReport, group: str, project: Project, runs: Vec<Run>) {
     let i = 0u64
     for c in project.checks {
         if !c.skip.is_empty() { continue }
-        if runs.get_view(i) is .Some(run) { r.record("$group · ${c.name}", run) }
+        if runs.get_view(i) is .Some(run) {
+            r.record("$group · ${c.name}", run)
+            for line in run.out.lines() {
+                if r.details.len() >= 100 { break }
+                if !line.starts_with("altar-time ") { continue }
+                let rest = line[11..line.len()].clone()
+                let split = rest.find(" ") ?? continue
+                let ms = std.num.parse_u64(rest[0..split]) ?? continue
+                r.detail(c.name, rest[split+1..rest.len()].trim(), ms)
+            }
+        }
         i += 1
     }
 }

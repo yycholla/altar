@@ -837,7 +837,7 @@ test "dashboard builds a job profile only on request and prepares the selected f
         assert rect.x+rect.w <= wide
         book.input_with(mut s,.Activate { id: tab },draw,page_update)
         assert s.order == Order { verb: "runtimes", repo: "/p/thing" }
-        settle(mut s,s.order.clone(),r#"[{"repo":"/p/thing","id":"a","title":"Build","commit":"abc","report":{"wall_ms":900,"timings":[{"name":"lint","ms":400},{"name":"test","ms":800}]}},{"repo":"/p/thing","id":"b","title":"Older","commit":"bbb","report":{"wall_ms":600,"timings":[{"name":"test","ms":500}]}},{"repo":"/other","id":"c","title":"Other","commit":"ccc","report":{"wall_ms":10000,"timings":[{"name":"test","ms":9000}]}}]"#)
+        settle(mut s,s.order.clone(),r#"[{"repo":"/p/thing","id":"a","title":"Build","commit":"abc","report":{"wall_ms":900,"details":[{"name":"queue","ms":357}],"timings":[{"name":"lint","ms":400},{"name":"test","ms":800}]}},{"repo":"/p/thing","id":"b","title":"Older","commit":"bbb","report":{"wall_ms":600,"timings":[{"name":"test","ms":500}]}},{"repo":"/other","id":"c","title":"Other","commit":"ccc","report":{"wall_ms":10000,"timings":[{"name":"test","ms":9000}]}}]"#)
         book.invalidate()
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
         let board = main_id().child("boardruntimes:/p/thing")
@@ -846,6 +846,7 @@ test "dashboard builds a job profile only on request and prepares the selected f
         assert book.rect_of(job.child("gate1")) is .Some(_) && book.rect_of(job.child("bar0")) is .None
         book.input_with(mut s,.Activate { id: job.child("tools").child("profile") },draw,page_update)
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(job.child("detail0")) is .Some(_)
         assert book.rect_of(job.child("bar0").child("average").child("fill")) is .Some(_)
         assert book.rect_of(job.child("bar1").child("average")) is .None
         let track = job.child("bar1").child("track")
@@ -855,7 +856,7 @@ test "dashboard builds a job profile only on request and prepares the selected f
         book.input_with(mut s,.Activate { id: job.child("tools").child("agent") },draw,page_update)
         assert s.open == "a" && s.tab == CHAT && s.board.verb.is_empty()
         let .Some(o) = submit(mut s) else { assert false; return }
-        assert o.verb == "run" && o.job == "a" && o.text.contains("800 ms") && o.text.contains("500 ms avg") && o.text.contains("300 ms slower")
+        assert o.verb == "run" && o.job == "a" && o.text.contains("800 ms") && o.text.contains("500 ms avg") && o.text.contains("300 ms slower") && o.text.contains("queue — 357 ms")
     }
 }
 
