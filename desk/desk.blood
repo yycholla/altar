@@ -5,7 +5,7 @@ priv enum Action {
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
-    QualityReport, InspectPolicy, Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
+    Audit, QualityReport, InspectPolicy, Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
     Stop, Recover, Rejudge, Judge, Merge, Confirm(bool), Again, List,
 }
@@ -262,6 +262,7 @@ priv fn submit(mut s: Desk) -> Option<Order> {
 /// Shows what came of an order. `note` is the complaint, or nothing when it was carried out.
 priv fn settle(mut s: Desk, o: Order, note: str) {
     s.waiting = false
+    if o.verb == "compliance" { if o.repo == s.scope { s.policy_text = audit_text(note) }; return }
     if o.verb == "metrics" { if o.repo == s.scope { s.quality = quality_text(note,s.now) }; return }
     if o.verb == "policy" {
         if o.repo == s.scope { s.policy_text = policy_summary(note) }
@@ -337,6 +338,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
         .List => { stop_browsing(mut s); s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
+        .Audit => return .Some(Order { verb: "compliance", repo: s.scope.clone() })
         .QualityReport => return .Some(Order { verb: "metrics", repo: s.scope.clone() })
         .InspectPolicy => return .Some(Order { verb: "policy", repo: s.scope.clone() })
         .Inherit(key) => return .Some(Order { verb: "set", key, repo: s.scope.clone(), text: "inherit" })

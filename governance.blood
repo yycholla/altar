@@ -1,0 +1,72 @@
+namespace altar
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Exception {
+    pub repo: str, pub base: str, pub check: str, pub expires: u64, pub reason: str,
+}
+
+pub fn scoped(root: Policy, repo: str, base: str, at: u64) -> Policy {
+    let p = root.clone()
+    p.exceptions = root.exceptions.filter { x => x.repo == repo && x.base == base && x.expires > at }
+    p
+}
+
+pub fn effective_policy(root: Policy, project: Project) -> Project fails { Broken } {
+    let p = combine(root,project)?
+    for x in root.exceptions {
+        for c in mut p.checks {
+            if c.name != x.check { continue }
+            c.run = ""
+            c.services = []
+            c.skip = "policy ${root.version} exception until ${x.expires}: ${x.reason}"
+        }
+    }
+    p
+}
+
+@derive(std.Json)
+pub struct Decision {
+    pub at: u64, pub repo: str, pub base: str, pub commit: str, pub policy: str,
+    pub outcome: str, pub failed: Vec<str>, pub exceptions: Vec<str>,
+}
+
+pub fn audit(state: str, v: Verdict) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let s = v.subject
+    let path = "$state/decisions"
+    std.sys.Fs.make_dir_all(path)?
+    let time = std.sys.Clock.wall().ns
+    let d = Decision { at: now(), repo: s.repo.clone(), base: s.base.clone(), commit: s.commit.clone(),
+        policy: s.policy.clone(), outcome: v.outcome.clone(), failed: v.fails.clone(),
+        exceptions: v.asks.filter { x => x.contains("was not run: policy ") } }
+    std.sys.Fs.write_atomic("$path/$time-${s.commit}.json",std.json.encode(d))?
+}
+
+@derive(std.Json)
+pub struct Compliance { pub decisions: Vec<Decision> = [], pub passed: u64 = 0, pub failed: u64 = 0, pub review: u64 = 0, pub exceptions: u64 = 0 }
+
+pub fn compliance(state: str, repo: str) -> Compliance needs { std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
+    let path = "$state/decisions"
+    let report = Compliance {}
+    if !std.sys.Fs.exists(path)? { return report }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(path)? { if entry.name.ends_with(".json") { names.push(entry.name.clone()) } }
+    names.sort()
+    for name in names {
+        let raw = std.sys.Fs.read_text("$path/$name")?
+        let d = std.json.decode<Decision>(raw) catch { std.json.Bad { .. } => fail Broken { why: "invalid decision $name" } }
+        if d.repo != repo { continue }
+        report.exceptions += d.exceptions.len()
+        if d.outcome == "pass" { report.passed += 1 } else if d.outcome == "fail" { report.failed += 1 } else { report.review += 1 }
+        report.decisions.push(d)
+    }
+    report
+}
+
+test "exceptions expire at the boundary and never travel to another base or project" {
+    let root = Policy { checks: [Check { name: "build", run: "make" }], exceptions: [Exception { repo: "/p", base: "b", check: "build", reason: "incident", expires: 20 }] }
+    assert effective_policy(scoped(root,"/p","b",19),Project {})?.checks[0].skip.contains("incident")
+    assert scoped(root,"/p","b",20).exceptions.is_empty()
+    assert scoped(root,"/q","b",19).exceptions.is_empty()
+    assert scoped(root,"/p","a",19).exceptions.is_empty()
+}

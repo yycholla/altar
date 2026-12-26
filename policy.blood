@@ -4,6 +4,7 @@ namespace altar
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Policy {
+    pub version: str = "1", pub exceptions: Vec<Exception> = [],
     pub reproducible: bool = false,
     pub signing_key: str = "",
     pub referee_path: str = "",
@@ -43,6 +44,15 @@ pub fn policy(tools: Tools) -> Policy needs { std.sys.Fs } fails { Broken, std.s
     }
     if !(p.max_spend_usd >= 0.0 && p.max_spend_usd <= 1.0e9) || p.log_retention_days > 36500 {
         fail Broken { why: "$path: invalid spend or retention limit" }
+    }
+    if p.version.trim().is_empty() { fail Broken { why: "policy needs a version" } }
+    let keys: Set<str> = Set.new()
+    for x in p.exceptions {
+        let identity: Vec<str> = [x.repo.clone(),x.base.clone(),x.check.clone()]
+        if !x.repo.starts_with("/") || (x.base.len() != 40 && x.base.len() != 64) || x.reason.trim().is_empty() || x.expires == 0 ||
+            !p.checks.any({ c => c.name == x.check }) || !keys.insert(std.json.encode(identity)) {
+            fail Broken { why: "invalid or duplicate root check exception" }
+        }
     }
     let _ = combine(p, Project {})?
     p

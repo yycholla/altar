@@ -17,6 +17,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar deploy JOB VERSION --environment NAME
        altar delivery JOB delivered|failed|reverted --reason TEXT
        altar metrics [--repo DIR]
+       altar compliance [--repo DIR]
        altar settings [--repo DIR]
        altar policy [--repo DIR] [--base REF]
        altar set NAME VALUE [--repo DIR]
@@ -92,8 +93,8 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
         else { return .None }
         i += 1
     }
-    let verbs: Vec<str> = ["adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
-    let alone = a.verb == "prune" || a.verb == "metrics" || a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
+    let verbs: Vec<str> = ["compliance", "adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
+    let alone = a.verb == "compliance" || a.verb == "prune" || a.verb == "metrics" || a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
     if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
     if !verbs.contains(a.verb) || takes_two(a.verb) == a.text.trim().is_empty() || alone != a.subject.trim().is_empty() { return .None }
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.scoped) { return .None }
@@ -263,7 +264,8 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             let base = if !a.base.is_empty() { a.base.clone() } else if !p.branch.is_empty() { p.branch.clone() } else { current_branch(repo)? }
             let id = commit_id(repo, base)?
             let project = read_project(gate_file(repo, id)? ?? "{}")?
-            let effective = combine(root, project)?
+            let active = scoped(root,repo,id,now())
+            let effective = effective_policy(active, project)?
             std.sys.Stdio.write_out("${std.json.encode(PolicyReport { base: id, root, project, effective })}\n")?
             return 0
         },
@@ -288,6 +290,11 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         "prune" => {
             let removed = prune_logs(state, policy(tools)?.log_retention_days)?
             std.sys.Stdio.write_out("Removed $removed expired log files.\n")?
+            return 0
+        },
+        "compliance" => {
+            let summary = compliance(state,project_root(a.repo)?)?
+            std.sys.Stdio.write_out("${std.json.encode(summary)}\n")?
             return 0
         },
         "metrics" => {

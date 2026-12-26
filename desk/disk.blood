@@ -149,7 +149,7 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
         c.stderr = .File { path: log }
     }
     let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
-    if (o.verb == "policy" || o.verb == "metrics") && out.status == .Code(0) { return out.stdout.clone() }
+    if (o.verb == "policy" || o.verb == "compliance" || o.verb == "metrics") && out.status == .Code(0) { return out.stdout.clone() }
     if out.status == .Code(0) { return "" }
     if o.verb == "run" || o.verb == "rejudge" { return "altar did not start" }
     let why = std.text.strip_prefix(out.stderr.trim(),"altar: ") ?? out.stderr.trim()

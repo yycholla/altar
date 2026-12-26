@@ -55,3 +55,23 @@ assert rows['acceptance: read the answer']['state']=='ask'
 row=rows['acceptance: expected answer']
 assert row['state']=='pass' and 'expected' in row['out']
 PY
+mkdir -p "$XDG_CONFIG_HOME/altar"
+policy="$XDG_CONFIG_HOME/altar/policy.json"
+base=$(git rev-parse main)
+exception() {
+    printf '{"version":"2026.1","checks":[{"name":"service","run":"false"}],"exceptions":[{"repo":"%s","base":"%s","check":"service","reason":"maintenance","expires":%s}]}\n' "$PWD" "$base" "$1" > "$policy"
+}
+exception "$(($(date +%s)+3600))"
+expect_code 3 gate HEAD --json
+grep -q 'maintenance' "$tmp/result"
+exception 1
+expect_code 4 status HEAD
+expect_code 1 gate HEAD --json
+"$bin" compliance --repo . > "$tmp/compliance"
+python3 - "$tmp/compliance" <<'PY'
+import json,sys
+report=json.load(open(sys.argv[1]))
+assert report['exceptions']==1 and report['failed']>=2
+assert report['decisions'][-1]['outcome']=='fail'
+assert json.loads(report['decisions'][-1]['policy'])['version']=='2026.1'
+PY

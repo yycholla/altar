@@ -8,13 +8,14 @@ priv fn select_scope(mut s: Desk, dir: str) {
 }
 
 @derive(std.Json)
-priv struct PolicyCheck { priv name: str, priv run: str, priv block: bool }
+priv struct PolicyCheck { priv skip: str = "", priv name: str, priv run: str, priv block: bool }
 @derive(std.Json)
 priv struct Boundary { priv caller: str, priv forbidden: str }
 @derive(std.Json)
 priv struct Benchmark { priv name: str, priv tolerance_percent: u64 }
 @derive(std.Json)
 priv struct Rules {
+    priv version: str = "1", priv min_proof_percent: u64 = 0, priv reproducible: bool = false, priv signing_key: str = "",
     priv prove_changed: bool = false, priv deny_dependencies: Vec<str> = [],
     priv boundaries: Vec<Boundary> = [], priv benchmarks: Vec<Benchmark> = [],
     priv max_agents: u64 = 0, priv max_memory_mib: u64 = 0, priv max_disk_mib: u64 = 0,
@@ -39,6 +40,10 @@ priv fn policy_summary(raw: str) -> str {
     let .Ok(p) = try std.json.decode<PolicyView>(raw) else { return raw.clone() }
     let lines: Vec<str> = ["Base ${p.base}", "Root limits · ${p.root.max_minutes} min · ${dollars(p.root.max_budget)}"]
     let r = p.root
+    lines.push("Root policy version · ${r.version}")
+    if p.effective.min_proof_percent > 0 { lines.push("Required proof coverage · ${p.effective.min_proof_percent}%") }
+    if r.reproducible || !r.signing_key.is_empty() { lines.push("Reproducible builds required") }
+    if !r.signing_key.is_empty() { lines.push("Signed releases required") }
     if r.max_agents > 0 { lines.push("Root · ${r.max_agents} agent slots") }
     if r.max_spend_usd > 0.0 { lines.push("Root cumulative budget · ${dollars(r.max_spend_usd)}") }
     if r.log_retention_days > 0 { lines.push("Root log retention · ${r.log_retention_days} days") }
@@ -53,6 +58,7 @@ priv fn policy_summary(raw: str) -> str {
     if !p.root.instructions.is_empty() { lines.push("Root instructions · ${p.root.instructions}") }
     for c in p.effective.checks {
         let source = if p.root.checks.any({ x => x.name == c.name }) { "Root" } else if p.project.checks.any({ x => x.name == c.name }) { "Project" } else { "Profile" }
+        if !c.skip.is_empty() { lines.push("$source · ${c.name} · skipped · ${c.skip}"); continue }
         lines.push("$source · ${c.name} · ${if c.block { "required" } else { "advisory" }}\n${c.run}")
     }
     for g in p.effective.guard {
@@ -78,6 +84,7 @@ priv fn project_policy(s: Desk, width: f32, mut v: ui.View<Action>) {
         v.row("saveInstructions",ui.Box {}) { mut v => action(mut v,s.print,"save","Save instructions",true,.SaveInstructions) }
     }
     v.row("inspect",ui.Box {}) { mut v => action(mut v,s.print,"show","Inspect effective policy",false,.InspectPolicy) }
+    v.row("history",ui.Box {}) { mut v => action(mut v,s.print,"audit","Compliance history",false,.Audit) }
     if !s.policy_text.is_empty() { prose(mut v,"rules",s.policy_text,grey(200)) }
 }
 
@@ -105,5 +112,24 @@ priv fn quality_text(raw: str, now: u64) -> str {
         lines.push("${c.agent} ${c.model} · $price mean · ${c.priced}/${c.attempts} priced")
     }
     for a in q.actions { lines.push(a.clone()) }
+    std.text.join(lines,"\n")
+}
+
+@derive(std.Json)
+priv struct AuditRow { priv commit: str, priv policy: str, priv outcome: str, priv exceptions: Vec<str> }
+@derive(std.Json)
+priv struct AuditReport { priv decisions: Vec<AuditRow>, priv passed: u64, priv failed: u64, priv review: u64, priv exceptions: u64 }
+
+priv fn audit_text(raw: str) -> str {
+    let .Ok(r) = try std.json.decode<AuditReport>(raw) else { return raw.clone() }
+    let lines: Vec<str> = ["${r.passed} passed · ${r.failed} failed · ${r.review} review · ${r.exceptions} exceptions"]
+    let i = r.decisions.len()
+    while i > 0 && r.decisions.len()-i < 20 {
+        i -= 1
+        let row = r.decisions[i]
+        let .Ok(p) = try std.json.decode<Rules>(row.policy) else { continue }
+        lines.push("${cut(row.commit,12)} · policy ${p.version} · ${row.outcome}")
+        for x in row.exceptions { lines.push(x.clone()) }
+    }
     std.text.join(lines,"\n")
 }

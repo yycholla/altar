@@ -5,7 +5,7 @@ pub const RULES: u64 = 9
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
-pub struct Subject { pub referee_sha256: str = "", pub spec: str = "", pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str, pub assay_sha256: str = "" }
+pub struct Subject { pub repo: str = "", pub referee_sha256: str = "", pub spec: str = "", pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str, pub assay_sha256: str = "" }
 
 @derive(std.Json)
 pub struct Verdict { pub criteria: Vec<Rule> = [], pub regressions: Vec<str> = [], pub observations: Vec<Observation> = [], pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
@@ -42,7 +42,7 @@ pub fn gate_file(repo: str, commit: str) -> Option<str> needs { std.sys.Process 
 priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     // Read from the base, so that a commit can't choose how it is judged.
     let root = std.json.decode<Policy>(s.policy) catch { std.json.Bad { .. } => fail Broken { why: "invalid policy snapshot" } }
-    let project = combine(root, read_project(gate_file(repo, s.base)? ?? "{}")?)?
+    let project = effective_policy(root, read_project(gate_file(repo, s.base)? ?? "{}")?)?
     let (head, base) = ("$dir/head", "$dir/base")
     export_commit(repo, s.base, base)?
     let files = paths(git(repo, ["ls-tree", "-r", "-z", "--name-only", s.commit.clone()])?)
@@ -92,15 +92,16 @@ pub fn drop_dir(dir: str) needs { std.sys.Process } {
 }
 
 /// Resolves both names and unpacks the commit into `dir/head`, where the version it pins is read.
-pub fn subject(repo: str, commit: str, base: str, tools: Tools, dir: str) -> Subject needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+pub fn subject(repo: str, commit: str, base: str, tools: Tools, dir: str) -> Subject needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let id = commit_id(repo, commit)?
     export_commit(repo, id, "$dir/head")?
     let baseline = commit_id(repo, base)?
-    let root = policy(tools)?
+    let top = git(repo,["rev-parse","--show-toplevel"])?.trim().clone()
+    let root = scoped(policy(tools)?,top,baseline,now())
     let project = combine(root, read_project(gate_file(repo, baseline)? ?? "{}")?)?
     let digest = if project.prove.is_empty() && !project.prove_changed { "" } else { verifier_copy(root.assay_path, dir)? }
     let referee_sha256 = if digest.is_empty() || root.referee_path.is_empty() { "" } else { copy_referee(root.referee_path, dir)? }
-    Subject { referee_sha256, spec: tools.spec.clone(), base: baseline, assay_sha256: digest, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES, policy: std.json.encode(root) }
+    Subject { repo: top, referee_sha256, spec: tools.spec.clone(), base: baseline, assay_sha256: digest, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES, policy: std.json.encode(root) }
 }
 
 /// Read Git blobs directly so a tracked symlink cannot cause host file reads.
@@ -216,15 +217,16 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
 
 priv fn record_path(state: str, s: Subject) -> str { "$state/${s.commit}-${s.base}.json" }
 
-pub fn save(state: str, v: Verdict) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn save(state: str, v: Verdict) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(state)?
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        audit(state,v)?
         std.sys.Fs.write_atomic(record_path(state, v.subject), std.json.encode(v))?
     }?
 }
 
 /// The stored verdict for `commit` on `base` as they are now, if there is one.
-pub fn recall(repo: str, commit: str, base: str, tools: Tools, state: str) -> Option<Verdict> needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+pub fn recall(repo: str, commit: str, base: str, tools: Tools, state: str) -> Option<Verdict> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let dir = make_dir()?
     defer drop_dir(dir)
     let s = subject(repo, commit, base, tools, dir)?
