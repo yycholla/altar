@@ -127,7 +127,11 @@ import hashlib, pathlib, shutil, sys
 src,dst = map(pathlib.Path,sys.argv[1:])
 (dst/'target/release').mkdir(parents=True)
 shutil.copy2(src/'target/release/antt',dst/'target/release/antt')
-shutil.copytree(src/'lib',dst/'lib',symlinks=True)
+for item in (src/'lib').rglob('*'):
+    target = item.resolve(strict=True)
+    if not target.is_relative_to(src.resolve()) or (item.is_symlink() and not target.is_file()):
+        sys.exit('external or directory link in referee library')
+shutil.copytree(src/'lib',dst/'lib')
 h=hashlib.sha256()
 for p in sorted(dst.rglob('*')):
     if p.is_symlink(): sys.exit('referee library contains links')
@@ -159,7 +163,7 @@ priv fn verified_report(tools: Tools, run: Run, names: Vec<str>) -> Vec<Claim> f
     proof_report(clean,names)?
 }
 
-/// Produce reviewable Blood regression cases only for concrete unsigned arguments.
+/// Produce reviewable Blood regression cases only for concrete integer and Boolean arguments.
 pub fn regression_tests(claims: Vec<Claim>) -> Vec<str> {
     let tests: Vec<str> = []
     for c in claims {
@@ -170,9 +174,12 @@ pub fn regression_tests(claims: Vec<Claim>) -> Vec<str> {
         for item in parts[1].split(", ") {
             let pair = item.split(" = ")
             if pair.len() != 2 { args.clear(); break }
-            let value: Option<u64> = try std.num.parse_u64(pair[1])
+            let raw = pair[1]
+            if raw == "true" || raw == "false" { args.push(raw.clone()); continue }
+            let neg = raw.starts_with("-")
+            let value: Option<u64> = try std.num.parse_u64(if neg { raw[1..raw.len()] } else { raw })
             let .Some(n) = value else { args.clear(); break }
-            args.push("$n")
+            args.push(if neg { "-$n" } else { "$n" })
         }
         if args.is_empty() { continue }
         let space = c.function.split(".")[0].clone()
@@ -190,4 +197,46 @@ test "required referee fails closed on disagreement or missing output" {
     assert (try verified_report(t,r,["p.f"])) is .Err(_)
     r.err = "referee: 1 claims, both prove 1, only assay 0, only AnTT 0"
     assert verified_report(t,r,["p.f"])?.len() == 1
+}
+
+pub fn check_coverage(claims: Vec<Claim>, minimum: u64, mut f: Findings) {
+    let total = 0u64
+    let proved = 0u64
+    for c in claims {
+        if c.status == "assumes" { continue }
+        total += 1
+        if c.status == "proved" { proved += 1 }
+    }
+    let ok = total > 0 && proved * 100 >= total * minimum
+    let message = "Assay coverage $proved/$total claims, required $minimum%"
+    if ok { f.passed.push(message.clone()) } else { f.fails.push(message.clone()) }
+    f.rules.push(Rule { name: "Proof coverage", about: message, state: if ok { "pass" } else { "fail" } })
+}
+
+test "regression snippets retain signed and Boolean literals" {
+    let cases = regression_tests([Claim { function: "tiny.probe", status: "REFUSED", detail: "trap with n = -2, flag = false" }])
+    assert cases.len() == 1 && cases[0].contains("tiny.probe(-2, false)")
+}
+
+/// Materialize a reviewed witness from a still-current verdict without replacing a file.
+pub fn adopt(repo: str, verdict: Verdict, index: u64) -> str needs { std.sys.Process, std.sys.Fs } fails { Broken, GitError, std.sys.IoError } {
+    let .Some(sample) = regression_tests(verdict.claims).get_cloned(index) else { fail Broken { why: "no such regression case" } }
+    let id = verdict.subject.commit
+    if git(repo,["merge-base","HEAD",id.clone()])?.trim() != id { fail Broken { why: "the witness commit must be an ancestor of HEAD" } }
+    let path = "${project_root(repo)?}/assay_${id[0..12]}_${index}_tests.blood"
+    let cmd = std.sys.command("/usr/bin/python3")
+    cmd.args = ["-I","-c","import sys; open(sys.argv[1],'x').write(sys.argv[2])",path.clone(),sample]
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) { fail Broken { why: "cannot create $path without overwriting existing files" } }
+    path
+}
+
+test "coverage excludes assumptions and requires nonempty evidence" {
+    let f = Findings { fails: [], asks: [] }
+    let claims = [Claim { function: "p.f", status: "proved", detail: "" }, Claim { function: "p.f", status: "assumes", detail: "" }, Claim { function: "p.f", status: "UNKNOWN", detail: "" }]
+    check_coverage(claims,50,mut f)
+    assert f.fails.is_empty()
+    check_coverage(claims,51,mut f)
+    check_coverage([],1,mut f)
+    assert f.fails.len() == 2
 }

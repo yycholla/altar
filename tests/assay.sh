@@ -8,6 +8,9 @@ cp -- "${1:?Pass the path to the Assay executable}" "$tmp/assay"
 export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
 mkdir -p "$XDG_CONFIG_HOME/altar"
 printf '{"assay_path":"%s/assay"}\n' "$tmp" > "$XDG_CONFIG_HOME/altar/policy.json"
+if [[ -n ${ANTT_ROOT:-} ]]; then
+    printf '{"assay_path":"%s/assay","referee_path":"%s","min_proof_percent":100}\n' "$tmp" "$ANTT_ROOT" > "$XDG_CONFIG_HOME/altar/policy.json"
+fi
 git init -q -b main "$tmp/repo"
 cd "$tmp/repo"
 git config user.name Altar
@@ -44,6 +47,7 @@ git switch -qc regression
 sed -i 's/a + (b - a)/(a + b)/' lib.blood
 echo '{}' > altar.json
 git commit -qam overflow
+bad_commit=$(git rev-parse HEAD)
 result=0
 "$bin" gate HEAD --base main --json > "$tmp/bad" || result=$?
 cat "$tmp/bad"
@@ -66,8 +70,9 @@ auto,bad = [json.load(open(x)) for x in sys.argv[1:]]
 assert not auto["fails"] and all(x.startswith("lost proof in tiny.middle") for x in auto["asks"])
 assert {'tiny.middle','tiny.probe'} <= {x['function'] for x in auto['claims']}
 assert bad['regressions']
-pathlib.Path('regression_tests.blood').write_text(bad['regressions'][0])
 PYTEST
+"$bin" adopt "$bad_commit" 0 --base main
+if "$bin" adopt "$bad_commit" 0 --base main; then exit 1; fi
 BLOOD_DB="$tmp/store" blood test
 echo changed >> "$tmp/assay"
 result=0

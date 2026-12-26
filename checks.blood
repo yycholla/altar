@@ -31,6 +31,7 @@ pub struct Check {
 pub struct Project {
     pub release: Option<Artifacts> = .None,
     pub prove: Vec<str> = [],
+    pub min_proof_percent: u64 = 0,
     pub deny_dependencies: Vec<str> = [],
     pub boundaries: Vec<Boundary> = [], pub benchmarks: Vec<Benchmark> = [], pub prove_changed: bool = false,
     pub profiles: Vec<str> = [],
@@ -56,6 +57,7 @@ pub fn read_project(text: str) -> Project fails { Broken } {
         if b.name.trim().is_empty() || b.run.trim().is_empty() { fail Broken { why: "benchmark needs name and run" } }
     }
     valid_profiles(p.profiles)?
+    if p.min_proof_percent > 100 { fail Broken { why: "proof percentage must be at most 100" } }
     validate_targets(p.prove)?
     let names: Set<str> = Set.new()
     for c in p.checks {

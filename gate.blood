@@ -1,7 +1,7 @@
 namespace altar
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 8
+pub const RULES: u64 = 9
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
@@ -170,6 +170,9 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
         let prior = f.asks.len()
         judge_proofs(before, candidate, mut f)
         f.rules.push(Rule { name: "Assay", about: "Compare verified claims and dependencies with the base.", state: if !f.fails.is_empty() { "fail" } else if f.asks.len() > prior { "ask" } else { "pass" } })
+    }
+    if f.fails.is_empty() && e.project.min_proof_percent > 0 {
+        check_coverage(candidate,e.project.min_proof_percent,mut f)
     }
     let required = acceptance_checks(criteria)
     if !required.checks.is_empty() {
