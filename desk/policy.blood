@@ -147,7 +147,7 @@ priv fn audit_text(raw: str) -> str {
 
 @derive(std.Json)
 priv struct Cluster { priv name: str, priv attempts: u64 }
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct DeliveryStats { priv start: u64, priv delivered: u64, priv failed: u64, priv reverted: u64, priv timed: u64, priv lead_seconds: u64 }
 @derive(std.Json)
 priv struct Comparison {

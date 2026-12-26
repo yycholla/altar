@@ -73,7 +73,7 @@ test "quality reports order weeks, deduplicate failures and exclude unknown pric
     assert m.failures[0].attempts == 2 && m.actions.len() == 1
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct DeliveryWeek {
     pub start: u64, pub delivered: u64 = 0, pub failed: u64 = 0, pub reverted: u64 = 0,
     pub lead_seconds: u64 = 0, pub timed: u64 = 0,
