@@ -3,12 +3,13 @@ namespace desk
 priv enum Action {
     Annotate(str,u64), Comment(ui.FieldChange), SaveComment, ApproveItem(str,u64), ToggleEvidence,
     AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
+    ShowArchive, Archive, ClearWorktree, ToggleDefault(str,bool),
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     Report(str,str), Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
-    Stop, Recover, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
+    Stop, Recover, Rebase, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -75,6 +76,8 @@ priv struct Part { priv id: str, priv read: u64 = 0, priv events: Vec<Event> = [
 priv struct Kept { priv id: str, priv text: str }
 
 priv struct Desk {
+    priv archive: bool = false
+    priv filter_repo: str = ""
     /// The state and settings folders of `altar`, and the program itself.
     priv state: str
     priv config: str = ""
@@ -193,8 +196,21 @@ priv fn chain(rows: Vec<Row>, id: str) -> Vec<str> {
 
 /// A chat stands in the list once, under its newest job.
 priv fn chats(rows: Vec<Row>) -> Vec<u64> {
-    let gone: Vec<str> = [r.job.after.clone() for r in rows]
+    let gone: Set<str> = Set.new()
+    for r in rows { gone.insert(r.job.after.clone()) }
     [i for i in 0..rows.len()].filter { i => !gone.contains(rows[i].job.id) }
+}
+
+/// Filter only after finding the tips, keeping ancestors available for history.
+priv fn visible_chats(s: Desk, archive: bool) -> Vec<u64> {
+    chats(s.rows).filter { i =>
+        let j = s.rows[i].job
+        j.archived == archive && (s.filter_repo.is_empty() || s.filter_repo == j.repo)
+    }
+}
+
+priv fn can_archive(s: Desk, r: Row) -> bool {
+    s.can_publish && !r.stage.busy() && r.stage != .Lost && !s.gating && !s.starting
 }
 
 /// Whether the open job's files are worth another look: an agent works, and someone watches.
@@ -271,6 +287,9 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
         receive_report(mut s.board,o,note)
         return
     }
+    if (o.verb == "archive" || o.verb == "restore") && note.is_empty() && s.open == o.job {
+        s.archive = o.verb == "archive"
+    }
     if o.verb == "set" && o.repo == s.scope && note.is_empty() {
         if o.key == "instructions" && o.text == "inherit" { s.instructions.set(s.prefs.instructions) }
     }
@@ -279,6 +298,7 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     if o.verb == "release" && note.is_empty() && s.open == o.job { s.version.set(""); s.publishing = true }
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
     if o.verb == "judge" && note.is_empty() && s.open == o.job { s.asked = true }
+    if o.verb == "rebase" && note.is_empty() && s.open == o.job { s.note = ""; s.starting = true; return }
     if o.verb != "run" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
     // The person may have opened another chat or typed on in the meantime.
     s.kept = s.kept.filter { k => k.id != o.job || k.text.trim() != o.text }
@@ -319,6 +339,8 @@ priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
     if !s.starting { return }
     if s.rows.len() > before {
         let id = s.rows[0].job.id.clone()
+        s.archive = false
+        if s.filter_repo != s.rows[0].job.repo { s.filter_repo = "" }
         open_job(mut s,id)
         caret_to(s,mut cmds,0)
     } else if !said.trim().is_empty() {
@@ -332,12 +354,21 @@ priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
 /// The half of every message that only concerns the desk itself. What `altar` has to do comes
 /// back as an order, because a window runs it at once and a page sends it to its server.
 priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Option<Order> {
+    let clear = msg is .ClearWorktree
     match move msg {
         .Beat(_) => {}
         .AddCriterion => s.criteria.push(Criterion {})
         .DropCriterion => if !s.criteria.is_empty() { s.criteria.truncate(s.criteria.len()-1) }
         .CriterionName(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].name.apply_change(c) }
         .CriterionRun(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].run.apply_change(c) }
+        .ShowArchive => { s.archive = !s.archive; s.menu = NONE }
+        .ToggleDefault(key,on) => return .Some(Order { verb: "set", key, text: if on { "on" } else { "off" }, repo: s.scope.clone() })
+        .Archive | .ClearWorktree => {
+            let .Some(r) = current(s) else { return .None }
+            if !can_archive(s,r) || s.waiting { return .None }
+            let verb = if clear { "clear-worktree" } else if r.job.archived { "restore" } else { "archive" }
+            return .Some(Order { verb, job: s.open.clone() })
+        }
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
         .List => { s.board = Board {}; stop_browsing(mut s); s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
@@ -391,7 +422,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Menu(i) => {
             toggle(mut s,i)
             // On a phone the field would bring up the keyboard and hide the list.
-            if s.menu == NONE { to_message(s,mut cmds) } else if s.menu < AGENT && !s.page { cmds.focus(other_id()) }
+            if s.menu == NONE { to_message(s,mut cmds) } else if (s.menu < AGENT || s.menu == FILTER) && !s.page { cmds.focus(other_id()) }
         }
         .Choose(i,value) => {
             to_message(s,mut cmds)
@@ -463,6 +494,10 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             return .Some(Order { verb: "delivery", job: s.open.clone(), key: outcome, text: s.evidence.value.clone() })
         }
         .Recover => return .Some(Order { verb: "recover", job: s.open.clone() })
+        .Rebase => {
+            if s.starting || s.waiting || s.gating { return .None }
+            return .Some(Order { verb: "rebase", job: s.open.clone() })
+        }
         .Rejudge => return .Some(Order { verb: "rejudge", job: s.open.clone() })
         .Retest(name) => return .Some(Order { verb: "retest", job: s.open.clone(), text: name })
         .Judge => { s.note = ""; return .Some(Order { verb: "judge", job: s.open.clone() }) }
@@ -501,7 +536,7 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
     if change(mut s,move msg,mut cmds) is .Some(order) {
         let note = carry_out(s.state,s.program,order)
         settle(mut s,order,note)
-        if s.setup { look = true }
+        if s.setup || order.verb == "archive" || order.verb == "restore" || order.verb == "clear-worktree" { look = true }
     }
     if look { let _ = refresh(mut s) }
     move cmds

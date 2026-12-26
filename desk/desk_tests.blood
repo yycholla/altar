@@ -367,3 +367,75 @@ test "dashboard opens outside settings and drills into a project's quality, poli
         assert s.board.verb.is_empty() && draft_text(s.draft) == "keep this"
     }
 }
+
+test "archive and project filters keep the whole conversation and separate same-named projects" {
+    let s = bench("merged","pass")
+    let next = Job { id: "b", after: "a", archived: true, ..s.rows[0].job.clone() }
+    let other = Job { id: "c", repo: "/other/thing", ..s.rows[0].job.clone() }
+    s.rows = [Row { job: next, stage: .Merged }, Row { job: other, stage: .Merged }, s.rows[0].clone()]
+    assert visible_chats(s,false) == [1u64] && visible_chats(s,true) == [0u64]
+    toggle(mut s,FILTER)
+    assert choices(s).len() == 3
+    s.other.set("OTHER")
+    assert choices(s).len() == 1 && meant(s) == "/other/thing"
+    let _ = choose(mut s,FILTER,"/p/thing")
+    assert visible_chats(s,false).is_empty() && visible_chats(s,true) == [0u64]
+    assert chain(s.rows,"b") == ["a","b"] && setting(s,PROJECT) == "/p"
+    open_job(mut s,"b")
+    let _ = page_update(mut s,.Archive,ui.Cmds.new<Action>())
+    assert order_args(s.order) == .Some(["restore","b"])
+    assert order_args(Order { verb: "archive", job: "../bad" }) is .None
+}
+
+test "archive actions respect busy jobs and scoped settings" {
+    let s = bench("running","")
+    let _ = page_update(mut s,.Archive,ui.Cmds.new<Action>())
+    assert !s.waiting
+    s.scope = "/p"
+    let _ = page_update(mut s,.ToggleDefault("auto_archive",true),ui.Cmds.new<Action>())
+    assert order_args(s.order) == .Some(["set","auto_archive","on","--repo","/p"])
+    let p = Prefs { overrides: [Override { repo: "/p", key: "auto_archive", value: "on" }] }
+    assert defaults_for(p,"/p").auto_archive && !defaults_for(p,"/q").auto_archive
+}
+
+test "change totals count Git edits including newline-only and binary changes" {
+    let files = split_files("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+old\ndiff --git a/b b/b\nBinary files a/b and b/b differ\n")
+    assert diff_size(files) == "2 files · +1 −1 · 1 binary"
+}
+
+test "archive button sends the selected job on desktop and phone" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("merged","pass")
+        s.rows[0].job.changes = .Some(Changes { files: 2, added: 10, removed: 4 })
+        let book = ui.Scene.open<Action>(512,wide,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let id = main_id().child("tabs").child("archive")
+        let .Some(rect) = book.rect_of(id) else { assert false; return }
+        assert rect.x+rect.w <= wide
+        book.input_with(mut s,.Activate { id },draw,page_update)
+        assert s.order == Order { verb: "archive", job: "a" }
+    }
+}
+
+test "rebase from the gate starts a job without sending a prompt" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("unchanged","")
+        s.rows[0].job.after = "previous"
+        s.tab = 2
+        s.page = true
+        let book = ui.Scene.open<Action>(512,wide,1800.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let id = main_id().child("gatea").child("page").child("replay").child("rebase")
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(rect) = book.rect_of(id) else { assert false; return }
+        assert rect.x + rect.w <= wide
+        book.input_with(mut s,.Activate { id },draw,page_update)
+        assert s.order == Order { verb: "rebase", job: "a" }
+        assert order_args(s.order) == Option.Some(["rebase","a"])
+        settle(mut s,s.order.clone(),"")
+        assert s.starting && s.sent.is_empty()
+    }
+}

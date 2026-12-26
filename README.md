@@ -239,6 +239,12 @@ Use `altar adopt COMMIT 0 --base REF` to create the first generated regression i
 
 Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` after building Altar. It exercises a real overflow in a callee, preservation of base policy and invalidation after a verifier change. Omit ANTT_ROOT to exercise Assay alone. Use a build with call support and the ASSAY_REFEREE interface. The referee snapshot follows library file links within the AnTT checkout. The core test suite runs without it.
 
+## Rebasing a job
+
+Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. No agent runs. Jobs requiring an independent agent review need a new agent run.
+
+If Git reports conflicts, Altar stops before creating a job. Resolve the change as one commit directly on the current target in a separate branch, then use `altar rebase JOB --resolved COMMIT`. This judges the entire supplied tree. Review the diff before merging. A later target change still blocks merge.
+
 ## Refreshing a verdict
 
 Merge checks the current verdict against the job and refuses changed findings or an expired verdict. Earlier versions' jobs need a fresh judgment. Choose *Rejudge* or run the following commands.
@@ -258,6 +264,20 @@ desk/build window   # makes ./altar-desk, which has to stay beside ./altar
 ```
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. Tree-sitter colors the code in them, and the tests on the gate's page. It knows Blood, Python, JavaScript, TypeScript, Rust, C, Bash and JSON, by the end of a file's name or by the program its first line names. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
+
+Use **All projects** to filter the inbox and archive by repository. The spending total covers all attempts in that project, including archived ones. New commits show file counts and lines added and removed since the job's base. The Changes tab includes live totals and counts binary files separately.
+
+Choose **Archive** on a finished chat to move it out of the inbox. Open **Archive** in the sidebar and choose **Restore** to bring it back. This keeps the conversation, branch, verdict, delivery history and metrics. A follow-up appears in the inbox with the earlier messages. The CLI takes the latest job ID in the conversation.
+
+```sh
+./altar archive JOB
+./altar restore JOB
+./altar set auto_archive on             # archive successful merges
+./altar set clear_worktrees on --repo . # clean up abandoned agent files
+./altar clear-worktree JOB              # clean up one finished job
+```
+
+Both settings start off. Change them under **Finished chats** in global or project settings. A normal run always removes its temporary checkout. After an interruption, recover the job first. With cleanup enabled, recovery, merging and archiving remove leftover temporary files, including uncommitted edits. Cleanup requires an Altar ownership marker and leaves the project's Git worktrees alone. Restoring a chat cannot recover deleted temporary files.
 
 Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 

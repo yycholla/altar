@@ -275,3 +275,47 @@ test "an invalid PostgreSQL override fails only the checks that use it" {
         assert !results[2].ok() && results[2].err == results[0].err
     }
 }
+
+test "rebase keeps all follow-up changes and isolates verdicts and the checkout" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-rebase")?
+        defer t.close_quiet()
+        let repo = t.path()
+        project(repo)?
+        let base = altar.commit_id(repo,"main")?
+        commit(repo,"a","first")?
+        commit(repo,"b","second")?
+        let candidate = altar.commit_id(repo,"work")?
+        let _ = altar.git(repo,["checkout","-q","main"])?
+        commit(repo,"c","upstream")?
+        let target = altar.commit_id(repo,"main")?
+        std.sys.write_text("$repo/c","unsaved")?
+        let state = "$repo/state"
+        for id in ["old","empty"] { std.sys.Fs.make_dir_all("$state/jobs/$id")? }
+        let old = altar.Job {
+            id: "old", repo: repo.clone(), base: base.clone(), task: "change", into: "main",
+            status: "committed", why: "", branch: "work", commit: candidate.clone(),
+            cost_usd: 1.0, turns: 3, outcome: "pass", review_round: 2, spec: r#"{"review":["verify documents"]}"#,
+        }
+        old.save(state)?
+        let empty = altar.Job { id: "empty", status: "unchanged", after: "old", commit: "", start: candidate.clone(), ..old.clone() }
+        empty.save(state)?
+        let j = altar.rebase_job(state,"empty","")?
+        assert j.base == target && j.after == "empty" && j.spec == old.spec
+        assert j.outcome.is_empty() && j.review_round == 0 && j.cost_usd == 0.0
+        assert altar.commit_id(repo,"${j.branch}^")? == target
+        assert altar.git(repo,["diff","--name-only",target.clone(),j.commit.clone()])? == "a\nb\n"
+        assert std.sys.Fs.read_text("$repo/c")? == "unsaved"
+        assert altar.load_job(state,"old")?.outcome == "pass" && altar.commit_id(repo,"work")? == candidate
+        commit(repo,"a","conflict")?
+        let conflict: Option<altar.Job> = try altar.rebase_job(state,"old","")
+        let stale: Option<altar.Job> = try altar.rebase_job(state,"old",candidate)
+        assert conflict.is_none() && stale.is_none()
+        let _ = altar.git(repo,["checkout","-q","-b","resolution"])?
+        commit(repo,"a","combined")?
+        let resolved = altar.rebase_job(state,"old","resolution")?
+        assert altar.git(repo,["show","${resolved.commit}:a"])? == "combined"
+        let _ = altar.git(repo,["checkout","-q","main"])?
+        assert altar.commit_id(repo,"HEAD")? == altar.commit_id(repo,"main")?
+    }
+}

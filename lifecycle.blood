@@ -37,10 +37,10 @@ pub fn reserve(j: Job, state: str, cap: u64, ceiling: f64 = 0.0) needs { std.sys
 }
 
 /// Restore only the state that can be established from a dead job's record.
-pub fn recover(state: str, id: str) -> Job needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Broken, std.sys.IoError, GitError } {
+pub fn recover(state: str, id: str) -> Job needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Broken, std.sys.IoError, GitError } {
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let j = load_job(state, id)?
-        if !j.working() || j.live() { fail Broken { why: "job $id is not interrupted" } }
+        if j.id != id || !j.working() || j.live() { fail Broken { why: "job $id is not interrupted" } }
         if j.status == "merging" {
             let .Some(v) = j.merge_verdict else { fail Broken { why: "missing merge evidence" } }
             if j.judged_subject != std.json.encode(v.subject) || j.commit != v.subject.commit || j.base != v.subject.base ||
@@ -58,6 +58,7 @@ pub fn recover(state: str, id: str) -> Job needs { std.sys.Fs, std.sys.Clock, st
             } else if git(j.repo, ["merge-base", head.clone(), j.commit.clone()])?.trim() == j.commit {
                 j.status = "merged"
             } else { fail Broken { why: "target diverged; cannot infer the interrupted merge" } }
+            apply_history_settings(mut j)
             j.save(state)?
             return j
         }
@@ -65,6 +66,7 @@ pub fn recover(state: str, id: str) -> Job needs { std.sys.Fs, std.sys.Clock, st
         j.clear_verdict()
         j.ended = now()
         j.why.push("\nInterrupted before completion.")
+        apply_history_settings(mut j)
         j.save(state)?
         j
     }?

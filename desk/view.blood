@@ -156,12 +156,25 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
             }
             v.on_click(.Report("dashboard",""))
         }
+        let visible = visible_chats(s,s.archive)
+        let other = visible_chats(s,!s.archive)
+        v.row("filters",ui.Box { align: .Center, pad: ui.Insets.xy(10.0,4.0) }) { mut v =>
+            let label = if s.filter_repo.is_empty() { "All projects" } else { cut(project_name(s.filter_repo),14) }
+            action(mut v,s.print,"project","$label ▾",false,.Menu(FILTER))
+            v.space()
+            action(mut v,s.print,"archive",if s.archive { "Inbox (${other.len()})" } else { "Archive (${other.len()})" },false,.ShowArchive)
+        }
+        if s.archive {
+            v.row("heading",ui.Box { pad: ui.Insets.xy(18.0,6.0) }) { mut v =>
+                v.text("label","ARCHIVED · ${visible.len()}",ink(mut v,12.0,wax()))
+            }
+        }
         v.scroll("chats",ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0,4.0) }) { mut v =>
-            for i in chats(s.rows) { entry(s,s.rows[i],((wide-114.0)/8.4).to_u64(),mut v) }
-            if s.rows.is_empty() { v.row("none",ui.Box { pad: ui.Insets.xy(10.0,8.0) }) { mut v => prose(mut v,"text","Your agents will be listed here.",grey(130)) } }
+            for i in visible { entry(s,s.rows[i],((wide-114.0)/8.4).to_u64(),mut v) }
+            if visible.is_empty() { v.row("none",ui.Box { pad: ui.Insets.xy(10.0,8.0) }) { mut v => prose(mut v,"text",if s.archive { "No archived chats." } else { "No chats in the inbox." },grey(130)) } }
         }
         let spent: f64 = 0.0
-        for r in s.rows { spent += r.job.cost_usd }
+        for r in s.rows { if s.filter_repo.is_empty() || s.filter_repo == r.job.repo { spent += r.job.cost_usd } }
         v.row("total",ui.Box { align: .Center, pad: ui.Insets { left: 18.0, right: 12.0, top: 10.0, bottom: 10.0 } }) { mut v =>
             v.text("text","about ${dollars(spent)} spent",ink(mut v,12.0,grey(120)))
             v.space()
@@ -182,7 +195,7 @@ priv fn entry(s: Desk, r: Row, most: u64, mut v: ui.View<Action>) {
     let key = "chat${r.job.id}"
     let picked = r.job.id == s.open && !s.setup && s.board.verb.is_empty()
     let style = v.style(ui.Style { bg: .Some(if picked { grey(31) } else { grey(12) }), hover_bg: .Some(grey(if picked { 31 } else { 21 })) })
-    v.row(key,ui.Box { h: .Fixed(if small(mut v) { 62.0 } else { 54.0 }), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+    v.row(key,ui.Box { h: .Fixed(if r.job.changes.is_some() { 76.0 } else if small(mut v) { 62.0 } else { 54.0 }), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         let star = if r.stage.busy() { s.print.beacon } else if r.stage.waiting() { s.print.point } else { s.print.faint }
         let size: f32 = if r.stage.busy() { 27.0 } else if r.stage.waiting() { 21.0 } else { 15.0 }
         v.row("star",ui.Box { w: .Fixed(27.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -193,6 +206,13 @@ priv fn entry(s: Desk, r: Row, most: u64, mut v: ui.View<Action>) {
             v.row("about",ui.Box { gap: 7.0 }) { mut v =>
                 v.text("stage",r.stage.name(),ink(mut v,12.0,tone(r.stage)))
                 if r.job.repo != "." { v.text("project",clip(project_name(r.job.repo),std.num.max(most/2,12u64)),ink(mut v,12.0,grey(120))) }
+            }
+            if r.job.changes is .Some(c) {
+                v.row("counts",ui.Box { gap: 7.0 }) { mut v =>
+                    v.text("files",file_count(c.files),ink(mut v,12.0,grey(150)))
+                    v.text("added","+${c.added}",ink(mut v,12.0,moss()))
+                    v.text("removed","−${c.removed}",ink(mut v,12.0,accent()))
+                }
             }
         }
     }
@@ -269,7 +289,11 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
             v.col("copy",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
                 v.text("stage",std.text.upper(r.stage.name()),ink(mut v,13.0,tone(r.stage)))
                 prose(mut v,"detail",detail,grey(201))
-                if last && s.files.len() > 0 && !j.commit.is_empty() { v.text_box("size",diff_size(s.files),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
+                if j.changes is .Some(c) { v.text_box("size",change_summary(c),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
+                else if last && !s.files.is_empty() && !j.commit.is_empty() { v.text_box("size",diff_size(s.files),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
+                if last && can_archive(s,r) && j.worktree {
+                    v.row("cleanup",ui.Box {}) { mut v => action(mut v,s.print,"clear","Clear worktree",false,.ClearWorktree) }
+                }
                 if last && r.stage.halted() { v.text_box("hint",if r.stage == .Refused { "Write a message to have it repaired." } else if j.commit.is_empty() { "Write a message to try again. The next agent learns what this one was asked." } else { "Write a message to go on from here." },.Fill,.Hug,ink(mut v,13.0,grey(130))) }
                 if last && !j.commit.is_empty() {
                     v.row("next",ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -285,11 +309,22 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
 
 priv fn listed(items: Vec<str>) -> str { std.text.join(["- $i" for i in items],"\n") }
 
-/// Such as "2 files changed, 21 lines added, 3 removed".
+priv fn file_count(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+/// Git counts before alignment, including changes to a final newline.
 priv fn diff_size(files: Vec<FileDiff>) -> str {
-    let (more,less) = (0u64,0u64)
-    for f in files { more += f.added; less += f.removed }
-    "${files.len()} ${if files.len() == 1 { "file" } else { "files" }} changed, $more ${if more == 1 { "line" } else { "lines" }} added, $less removed"
+    let c = Changes { files: files.len(), added: 0, removed: 0 }
+    for f in files {
+        c.added += f.added
+        c.removed += f.removed
+        if f.note == "Not a text file" { c.binary += 1 }
+    }
+    change_summary(c)
+}
+
+priv fn change_summary(c: Changes) -> str {
+    let extra = if c.binary == 0 { "" } else { " · ${c.binary} binary" }
+    "${file_count(c.files)} · +${c.added} −${c.removed}$extra"
 }
 
 /// Three drops that take turns while something is at work.
@@ -473,7 +508,10 @@ priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     if live && s.files.is_empty() { picture(mut v,s.print,"none",.Altar,"The agent has not changed a file yet."); return }
     if !live && r.job.commit.is_empty() { picture(mut v,s.print,"none",.Snuffed,"This agent left no commit."); return }
     let side: f32 = if small(mut v) { 8.0 } else { 24.0 }
-    if live { v.row("live",ui.Box { pad: ui.Insets { left: side, right: side, top: 12.0, bottom: 0.0 } }) { mut v => busy_line(s,if small(mut v) { "Live, ${s.files.len()} changed so far" } else { "Live. ${diff_size(s.files)} so far" },mut v) } }
+    v.row("summary",ui.Box { pad: ui.Insets { left: side, right: side, top: 12.0, bottom: 0.0 } }) { mut v =>
+        if live { busy_line(s,"Live · ${diff_size(s.files)}",mut v) }
+        else { v.text("counts",diff_size(s.files),ink(mut v,14.0,grey(201))) }
+    }
     v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(side,14.0) }) { mut v =>
         if !live && s.can_publish && r.job.status == "committed" { prose(mut v,"hint","Select a candidate line to comment.",grey(170)) }
         let room = DIFF_ROWS
@@ -615,7 +653,13 @@ priv fn open_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
         if s.confirm { v.row("sure",ui.Box { pad: ui.Insets.xy(side,4.0) }) { mut v => v.text_box("text","${r.job.into} moves to this commit.",.Fill,.Hug,ink(mut v,13.0,grey(201))) } }
         v.row("tools",ui.Box { gap: 10.0, pad: ui.Insets { left: side, right: side, top: 0.0, bottom: 8.0 } }) { mut v => tools(s,r,mut v) }
     }
-    v.row("tabs",ui.Box { pad: ui.Insets { left: side, right: side, top: 2.0, bottom: 0.0 } }) { mut v => tabs(mut v,s.print,"strip",["Chat","Changes","Gate"],s.tab,14.0) }
+    v.row("tabs",ui.Box { align: .Center, pad: ui.Insets { left: side, right: side, top: 2.0, bottom: 0.0 } }) { mut v =>
+        tabs(mut v,s.print,"strip",["Chat","Changes","Gate"],s.tab,14.0)
+        if can_archive(s,r) {
+            v.space()
+            action(mut v,s.print,"archive",if r.job.archived { "Restore" } else { "Archive" },false,.Archive)
+        }
+    }
     rule(mut v,"under",false)
     match s.tab { 0 => chat(s,r,main,mut v), 1 => changes(s,r,main,mut v), _ => gate(s,r,main,mut v) }
     complaint(s,main,mut v)
@@ -694,6 +738,14 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
                 v.text_field("folder","Or type the folder of a Blood project",s.adding,ui.FieldSpec { h: .Fixed(if tight { 40.0 } else { 31.0 }), style: field_style(mut v,13.0,s.adding.value.is_empty()) }) { move change => .Adding(move change) }
                 v.on_key(.Enter,ui.Mods {},.Add(s.adding.value.clone()))
                 action(mut v,s.print,"button","Add",false,.Add(s.adding.value.clone()))
+            }
+            section(mut v,s.print,"history","Finished chats",width)
+            let p = defaults_for(s.prefs,s.scope)
+            for (key,label,on) in [("auto_archive","Archive after merge",p.auto_archive),("clear_worktrees","Clear abandoned worktrees on recovery or archive",p.clear_worktrees)] {
+                v.row(key,ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    v.text_box("label",label,.Fill,.Hug,ink(mut v,14.0,grey(215)))
+                    action(mut v,s.print,"toggle",if on { "On" } else { "Off" },false,.ToggleDefault(key.clone(),!on))
+                }
             }
         }
     }

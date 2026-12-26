@@ -1,0 +1,135 @@
+namespace altar
+
+/// Invalid settings must never prevent merge recovery or enable cleanup.
+priv fn archive_defaults(repo: str) -> Prefs needs { std.sys.Fs, std.sys.Env } {
+    let p = load_prefs() ?? return Prefs {}
+    p.for_repo(repo) ?? Prefs {}
+}
+
+/// A successful merge or recovery must still be recorded if cleanup fails.
+priv fn apply_history_settings(mut j: Job) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let p = archive_defaults(j.repo)
+    apply_history(mut j,p)
+}
+
+priv fn apply_history(mut j: Job, p: Prefs) needs { std.sys.Process } {
+    if j.working() { return }
+    if j.status == "merged" && p.auto_archive { j.archived = true }
+    if p.clear_worktrees && j.worktree {
+        clear_worktree(mut j) catch {
+            Broken { why } => j.why.push("\n$why"),
+            std.sys.IoError { path, kind } => j.why.push("\nWorktree cleanup failed at $path: $kind"),
+        }
+    }
+}
+
+pub fn organize(state: str, id: str, verb: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let j = load_job(state, id)?
+        if j.id != id || j.working() { fail Broken { why: "expected a finished job" } }
+        match verb {
+            "restore" => j.archived = false,
+            "archive" => {
+                if j.worktree && archive_defaults(j.repo).clear_worktrees { clear_worktree(mut j)? }
+                j.archived = true
+            }
+            "clear-worktree" => clear_worktree(mut j)?,
+            _ => fail Broken { why: "unknown job action" },
+        }
+        j.save(state)?
+    }?
+}
+
+/// Only the host writes the marker, outside the agent's /work mount. A stale path
+/// alone is never authority to delete a directory, even under /tmp.
+priv fn clear_worktree(mut j: Job) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    if j.dir.is_empty() { return }
+    let script = r#"
+import os,re,shutil,sys
+path,job=sys.argv[1:]
+if not re.fullmatch('/tmp/[A-Za-z0-9]{8}',path): sys.exit('unexpected path')
+try: root=os.open(path,os.O_DIRECTORY|os.O_NOFOLLOW)
+except FileNotFoundError: sys.exit(0)
+info=os.fstat(root)
+if info.st_uid!=os.getuid() or info.st_mode & 0o077: sys.exit('not a private directory')
+marker=os.open('.altar-job',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root)
+if os.read(marker,128)!=job.encode(): sys.exit('wrong job marker')
+shutil.rmtree(path)
+"#
+    let cmd = std.sys.command("/usr/bin/python3")
+    cmd.args = ["-I","-c",script,j.dir.clone(),j.id.clone()]
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) { fail Broken { why: "cannot clear worktree: ${out.stderr.trim()}" } }
+    j.dir = ""
+    j.worktree = false
+}
+
+test "archive preferences default off, validate values and inherit per project" {
+    let p = std.json.decode<Prefs>("{}")?
+    assert !p.auto_archive && !p.clear_worktrees
+    p.put("auto_archive","on",[])?
+    p.set_for("/a","auto_archive","off")?
+    p.set_for("/a","clear_worktrees","true")?
+    let local = p.for_repo("/a")?
+    assert !local.auto_archive && local.clear_worktrees
+    assert p.for_repo("/b")?.auto_archive && !p.for_repo("/b")?.clear_worktrees
+    p.set_for("/a","auto_archive","inherit")?
+    assert p.for_repo("/a")?.auto_archive
+    let invalid: Option<bool> = try { p.put("clear_worktrees","sometimes",[])?; true }
+    assert invalid is .None && !p.clear_worktrees
+}
+
+test "archiving preserves job evidence and cleanup refuses busy jobs and mismatched markers" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-archive")?
+        defer t.close_quiet()
+        let state = t.path()
+        std.sys.Fs.make_dir_all("$state/jobs/a")?
+        let dir = make_dir()?
+        defer drop_dir(dir)
+        std.sys.write_text("$dir/.altar-job","other")?
+        let j = Job { id: "a", status: "running", task: "test", repo: "/p", base: "base", branch: "altar/a", commit: "commit", why: "", cost_usd: 0.5, turns: 1, outcome: "pass", worktree: true, dir: dir.clone() }
+        for status in ["running","judging","merging"] {
+            j.status = status.clone()
+            j.save(state)?
+            for verb in ["archive","clear-worktree"] {
+                let blocked: Option<bool> = try { organize(state,"a",verb)?; true }
+                assert blocked is .None
+            }
+        }
+        j.status = "committed"
+        j.save(state)?
+        let refused: Option<bool> = try { organize(state,"a","clear-worktree")?; true }
+        assert refused is .None && std.sys.Fs.exists(dir)?
+        std.sys.write_text("$dir/.altar-job","a")?
+        organize(state,"a","clear-worktree")?
+        assert !std.sys.Fs.exists(dir)?
+        organize(state,"a","archive")?
+        let saved = load_job(state,"a")?
+        assert saved.archived && saved.status == "committed" && saved.commit == "commit" && saved.outcome == "pass"
+        organize(state,"a","restore")?
+        j.dir = ""
+        j.worktree = false
+        assert std.json.encode(load_job(state,"a")?) == std.json.encode(j)
+    }
+}
+
+test "automatic cleanup and archive are independent and only merged jobs move automatically" {
+    provide { std.sys.Host } {
+        let dir = make_dir()?
+        defer drop_dir(dir)
+        std.sys.write_text("$dir/.altar-job","a")?
+        let j = Job { id: "a", status: "running", task: "test", repo: "/p", base: "", branch: "", commit: "", why: "", cost_usd: 0.0, turns: 0, worktree: true, dir: dir.clone() }
+        let both = Prefs { auto_archive: true, clear_worktrees: true }
+        apply_history(mut j,both)
+        assert !j.archived && std.sys.Fs.exists(dir)?
+        j.status = "failed"
+        apply_history(mut j,both)
+        assert !j.archived && !j.worktree && !std.sys.Fs.exists(dir)?
+        j.status = "merged"
+        apply_history(mut j,Prefs {})
+        assert !j.archived
+        apply_history(mut j,Prefs { auto_archive: true })
+        assert j.archived && j.status == "merged"
+    }
+}
