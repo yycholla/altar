@@ -1,0 +1,72 @@
+namespace altar
+
+@derive(std.Json)
+pub struct Cohort {
+    pub start: u64 = 0, pub agent: str = "", pub model: str = "",
+    pub attempts: u64 = 0, pub merged: u64 = 0, pub priced: u64 = 0,
+    pub reported_usd: f64 = 0.0, pub mean_usd: Option<f64> = .None,
+    pub first_passes: u64 = 0, pub initial_judgments: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct FailureCount { pub name: str, pub attempts: u64 = 0 }
+
+priv fn Cohort.add_job(mut c: Cohort, j: Job) {
+    c.attempts += 1
+    if j.status == "merged" { c.merged += 1 }
+    if j.after.is_empty() && !j.repair && !j.first_outcome.is_empty() {
+        c.initial_judgments += 1
+        if j.first_outcome == "pass" { c.first_passes += 1 }
+    }
+    if j.cost_usd > 0.0 && !j.incomplete_cost {
+        c.priced += 1
+        c.reported_usd += j.cost_usd
+        c.mean_usd = .Some(c.reported_usd / c.priced.to_f64())
+    }
+}
+
+pub fn analyze(mut m: Metrics, j: Job) {
+    if j.started > 0 {
+        // Monday 00:00 UTC, with the first partial week clipped to the epoch.
+        let week = (j.started + 259200) / 604800 * 604800
+        let start = if week == 0 { 0u64 } else { week - 259200 }
+        if !m.weeks.any({ c => c.start == start }) { m.weeks.push(Cohort { start }) }
+        for c in mut m.weeks { if c.start == start { c.add_job(j); break } }
+    }
+    if !m.costs.any({ c => c.agent == j.agent && c.model == j.model }) {
+        m.costs.push(Cohort { agent: j.agent.clone(), model: j.model.clone() })
+    }
+    for c in mut m.costs { if c.agent == j.agent && c.model == j.model { c.add_job(j); break } }
+    let seen: Set<str> = Set.new()
+    for x in j.observed {
+        if x.passed || !seen.insert(x.name.clone()) { continue }
+        if !m.failures.any({ f => f.name == x.name }) { m.failures.push(FailureCount { name: x.name.clone() }) }
+        for f in mut m.failures { if f.name == x.name { f.attempts += 1; break } }
+    }
+}
+
+pub fn recommendations(mut m: Metrics) {
+    m.weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
+    m.failures.sort_by() { a,b => if a.attempts > b.attempts { .Less } else if a.attempts < b.attempts { .Greater } else { std.text.cmp(a.name,b.name) } }
+    for f in m.failures {
+        if f.attempts > 1 { m.actions.push("Investigate ${f.name} · failed on ${f.attempts} attempts") }
+    }
+    for name in m.unstable { m.actions.push("Reproduce $name on the same revision before trusting retries") }
+    if m.reverted > 0 || m.delivery_failed > 0 { m.actions.push("Review delivery failures and reverts before the next promotion") }
+    if m.unpriced > 0 { m.actions.push("Check missing costs before comparing agents") }
+}
+
+test "quality reports order weeks, deduplicate failures and exclude unknown prices" {
+    let m = Metrics { repo: "/p" }
+    let j = Job { id: "a", repo: "/p", base: "", commit: "", branch: "", status: "failed", task: "", why: "", turns: 0, cost_usd: 0.5, started: 1500000 }
+    let x = Observation { name: "test crash", passed: false }
+    j.observed = [x.clone(),x]
+    analyze(mut m,j)
+    j.started = 500000
+    j.cost_usd = 0.0
+    analyze(mut m,j)
+    recommendations(mut m)
+    assert m.weeks.len() == 2 && m.weeks[0].start == 345600
+    assert m.costs[0].mean_usd == .Some(0.5) && m.costs[0].priced == 1
+    assert m.failures[0].attempts == 2 && m.actions.len() == 1
+}

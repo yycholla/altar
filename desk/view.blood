@@ -651,6 +651,8 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
             if !s.scope.is_empty() {
                 prose(mut v,"path","Editing ${s.scope}",grey(150))
                 prose(mut v,"metrics",project_summary(s.rows,s.scope),grey(190))
+                v.row("quality",ui.Box {}) { mut v => action(mut v,s.print,"report","Quality report",false,.QualityReport) }
+                if !s.quality.is_empty() { prose(mut v,"trends",s.quality,grey(200)) }
                 v.row("global",ui.Box {}) { mut v => action(mut v,s.print,"all","Edit global defaults",false,.Scope("")) }
                 setting_field(s,BRANCH,width,mut v)
                 project_policy(s,width,mut v)

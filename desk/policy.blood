@@ -4,6 +4,7 @@ priv fn select_scope(mut s: Desk, dir: str) {
     s.scope = dir.clone()
     s.instructions.set(defaults_for(s.prefs,dir).instructions)
     s.policy_text = ""
+    s.quality = ""
 }
 
 @derive(std.Json)
@@ -78,4 +79,31 @@ priv fn project_policy(s: Desk, width: f32, mut v: ui.View<Action>) {
     }
     v.row("inspect",ui.Box {}) { mut v => action(mut v,s.print,"show","Inspect effective policy",false,.InspectPolicy) }
     if !s.policy_text.is_empty() { prose(mut v,"rules",s.policy_text,grey(200)) }
+}
+
+@derive(std.Json)
+priv struct GroupStats {
+    priv start: u64, priv agent: str, priv model: str, priv attempts: u64, priv merged: u64,
+    priv initial_judgments: u64, priv first_passes: u64, priv mean_usd: Option<f64>, priv priced: u64,
+}
+@derive(std.Json)
+priv struct Quality { priv weeks: Vec<GroupStats>, priv costs: Vec<GroupStats>, priv actions: Vec<str> }
+
+priv fn quality_text(raw: str, now: u64) -> str {
+    let .Ok(q) = try std.json.decode<Quality>(raw) else { return raw.clone() }
+    let lines: Vec<str> = ["Weekly activity · newest first"]
+    let i = q.weeks.len()
+    while i > 0 {
+        i -= 1
+        let w = q.weeks[i]
+        let age = (std.num.max(now,w.start)-w.start)/604800
+        let label = if age == 0 { "This week" } else { "$age weeks ago" }
+        lines.push("$label · ${w.attempts} attempts · ${w.first_passes}/${w.initial_judgments} first pass · ${w.merged} merged")
+    }
+    for c in q.costs {
+        let price = if c.mean_usd is .Some(n) { dollars(n) } else { "unknown" }
+        lines.push("${c.agent} ${c.model} · $price mean · ${c.priced}/${c.attempts} priced")
+    }
+    for a in q.actions { lines.push(a.clone()) }
+    std.text.join(lines,"\n")
 }
