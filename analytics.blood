@@ -9,7 +9,46 @@ pub struct Cohort {
 }
 
 @derive(std.Json)
-pub struct FailureCount { pub name: str, pub attempts: u64 = 0 }
+pub struct FailureCount {
+    pub name: str, pub attempts: u64 = 0, pub jobs: Vec<str> = [], pub advice: str = "",
+}
+
+priv fn corrective_action(group: str) -> str {
+    match group {
+        "tests" => "Run the failing test on both base and candidate with the same inputs.",
+        "acceptance" => "Compare the changed paths and output with the original task specification.",
+        "proofs" => "Compare Assay assumptions and replay the counterexample as a regression test.",
+        "performance" => "Repeat both benchmarks on an idle host and compare the tolerance.",
+        "architecture" => "Trace the new dependency or call against the project boundary rules.",
+        "resources" => "Compare peak usage and elapsed time with the configured limits.",
+        "checks" => "Reproduce the check with its declared services and read permissions.",
+        _ => "Compare the earliest failing step in the affected job reports.",
+    }
+}
+
+priv fn record_failure(mut counts: Vec<FailureCount>, name: str, id: str) {
+    if !counts.any({ f => f.name == name }) { counts.push(FailureCount { name: name.clone() }) }
+    for f in mut counts {
+        if f.name == name {
+            f.attempts += 1
+            f.jobs.push(id.clone())
+            break
+        }
+    }
+}
+
+priv fn diagnose(mut m: Metrics) {
+    for f in mut m.clusters { f.jobs.sort(); f.advice = corrective_action(f.name) }
+    for f in mut m.failures {
+        f.jobs.sort()
+        if f.attempts < 2 { continue }
+        f.advice = if m.unstable.contains(f.name) { "Reproduce the inconsistent result on the same revision before changing code." }
+            else { corrective_action(category(f.name)) }
+        let ids: Vec<str> = [f.jobs[i].clone() for i in 0..std.num.min(f.jobs.len(),3)]
+        let sample = std.text.join(ids,", ")
+        m.actions.push("${f.name} failed on ${f.attempts} attempts. ${f.advice} Jobs include $sample.")
+    }
+}
 
 priv fn Cohort.add_job(mut c: Cohort, j: Job) {
     c.attempts += 1
@@ -42,8 +81,7 @@ pub fn analyze(mut m: Metrics, j: Job) {
     let seen: Set<str> = Set.new()
     for x in j.observed {
         if x.passed || !seen.insert(x.name.clone()) { continue }
-        if !m.failures.any({ f => f.name == x.name }) { m.failures.push(FailureCount { name: x.name.clone() }) }
-        for f in mut m.failures { if f.name == x.name { f.attempts += 1; break } }
+        record_failure(mut m.failures,x.name,j.id)
     }
 }
 
@@ -52,9 +90,7 @@ pub fn recommendations(mut m: Metrics) {
     m.delivery_weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.failures.sort_by() { a,b => if a.attempts > b.attempts { .Less } else if a.attempts < b.attempts { .Greater } else { std.text.cmp(a.name,b.name) } }
-    for f in m.failures {
-        if f.attempts > 1 { m.actions.push("Investigate ${f.name} · failed on ${f.attempts} attempts") }
-    }
+    diagnose(mut m)
     for name in m.unstable { m.actions.push("Reproduce $name on the same revision before trusting retries") }
     if m.reverted > 0 || m.delivery_failed > 0 { m.actions.push("Review delivery failures and reverts before the next promotion") }
     if m.unpriced > 0 { m.actions.push("Check missing costs before comparing agents") }
@@ -67,6 +103,7 @@ test "quality reports order weeks, deduplicate failures and exclude unknown pric
     let x = Observation { name: "test crash", passed: false }
     j.observed = [x.clone(),x]
     analyze(mut m,j)
+    j.id = "b"
     j.started = 500000
     j.cost_usd = 0.0
     analyze(mut m,j)
@@ -74,6 +111,7 @@ test "quality reports order weeks, deduplicate failures and exclude unknown pric
     assert m.weeks.len() == 2 && m.weeks[0].start == 345600
     assert m.costs[0].mean_usd == .Some(0.5) && m.costs[0].priced == 1
     assert m.failures[0].attempts == 2 && m.actions.len() == 1
+    assert m.failures[0].jobs == ["a","b"] && m.actions[0].contains("on both base and candidate")
 }
 
 @derive(Copy, std.Json)
@@ -101,8 +139,7 @@ priv fn history(mut m: Metrics, j: Job) {
     for name in reasons {
         let key = category(name)
         if !groups.insert(key.clone()) { continue }
-        if !m.clusters.any({ f => f.name == key }) { m.clusters.push(FailureCount { name: key.clone() }) }
-        for f in mut m.clusters { if f.name == key { f.attempts += 1; break } }
+        record_failure(mut m.clusters,key,j.id)
     }
     if j.status != "merged" { return }
     let first = true
