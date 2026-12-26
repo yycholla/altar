@@ -3,6 +3,9 @@
 set -euo pipefail
 bin=$(realpath "${1:-./altar}")
 host=$(realpath tools/altar-host)
+plugin=$(realpath tools/altar_job.lua)
+adapter=$(realpath tools/blood_rex.lua)
+bridge=$(realpath tools/blood_rex_terminal.py)
 python3 tests/host_transport.py
 tmp=$(mktemp -d)
 cleanup() {
@@ -98,13 +101,20 @@ test -e "$jobs/live/stop"
 client=("$host" local)
 if command -v rex >/dev/null; then
     addr=unix://$tmp/rex.sock
-    rex server run --listen "$addr" --state-dir "$tmp/rex" --restore=false >"$tmp/rex.log" 2>&1 &
+    touch "$tmp/init.lua"
+    if rex __internal lua-plugin --help >/dev/null 2>&1; then
+        cp "$plugin" "$tmp/altar_job.lua"
+        cp "$adapter" "$tmp/blood_rex.lua"
+        export ALTAR_BIN="$bin"
+        echo 'rex.plugin{name="altar",module="altar_job"}' > "$tmp/init.lua"
+    fi
+    rex server run --config "$tmp/init.lua" --listen "$addr" --state-dir "$tmp/rex" --restore=false >"$tmp/rex.log" 2>&1 &
     rexpid=$!
     ready "$tmp/rex.sock"
     sid=$(rex -S "$addr" --autostart=false new probe --shell=none -- sleep 300)
-    python3 - "$addr" "$sid" "$bin" "$jobs" <<'PANEL'
+    python3 - "$addr" "$sid" "$bin" "$jobs" "$bridge" <<'PANEL'
 import json, os, pathlib, subprocess, sys, time
-addr, session, binary, jobs = sys.argv[1:]
+addr, session, binary, jobs, bridge = sys.argv[1:]
 def rex(*args):
     return subprocess.check_output(["rex", "-S", addr, "--autostart=false", *args], text=True)
 
@@ -129,16 +139,70 @@ def check(expected):
         assert time.monotonic() < until, (expected, result, rex("capture", "-b", block))
         time.sleep(.15)
 
+native = None
+if pathlib.Path(os.environ["HOME"], "init.lua").stat().st_size:
+    until = time.monotonic() + 10
+    while "com.altar.job" not in rex("block", "types", "--json"):
+        assert time.monotonic() < until, "Altar plugin did not register"
+        time.sleep(.1)
+    native = json.loads(rex("block", "new", "-s", session, "com.altar.job",
+                            '{"job":"live"}', "--json"))["block_ids"][0]
+    assert json.loads(rex("block", "inspect", native, "--json"))["block"]["creator_name"] == "com.altar"
+    rex("block", "call", "-b", native, "resize", '{"columns":95,"rows":20}')
+
+def rendered(label):
+    if native is None:
+        return
+    until = time.monotonic() + 10
+    while True:
+        screen = rex("capture", "-b", native)
+        if label in screen and "live" in screen:
+            return
+        assert time.monotonic() < until, (label, screen)
+        time.sleep(.2)
+
 check("working")
+rendered("running")
 update("committed", "ask")
 check("blocked")
+rendered("Needs approval")
 update("committed", "fail")
 check("error")
+rendered("Failed")
 update("committed", "pass")
 check("done")
+rendered("Passed")
 screen = rex("capture", "-b", block)
 assert "Passed" in screen and "live" in screen, screen
 print(screen.strip())
+if native:
+    def expect_view(target, text):
+        until = time.monotonic() + 10
+        while True:
+            view = rex("capture", "-b", target)
+            if text in view:
+                return view
+            assert time.monotonic() < until, (text, view)
+            time.sleep(.1)
+
+    app = json.loads(rex("block", "new", "-s", session, "com.altar.workspace",
+                         "--json"))["block_ids"][0]
+    rex("block", "call", "-b", app, "resize", '{"columns":65,"rows":8}')
+    expect_view(app, "Jobs   1/")
+    rex("send-key", "-b", app, "j")
+    selected = expect_view(app, "Jobs   2/").split("> ")[1].split()[0]
+    for key, tab in [("enter", "Report"), ("g", "Gate"), ("d", "Diff")]:
+        rex("send-key", "-b", app, key)
+        expect_view(app, f"{tab}   {selected}")
+    rex("send-key", "-b", app, "q")
+    expect_view(app, "Jobs   2/")
+    shell = json.loads(rex("window", "new", "-s", session, "Bridge", "--json",
+                           "--shell=none", "--", sys.executable, bridge, session,
+                           "com.altar.workspace", addr))["block_ids"][0]
+    expect_view(shell, "Jobs   1/")
+    rex("send-key", "-b", shell, "enter")
+    expect_view(shell, "ALTAR   Report")
+    rex("send-key", "-b", shell, "ctrl+c")
 PANEL
     client=("$host" rex "$addr" "$sid" --socket-dir "$HOME/.altar-host")
     expect 0 "${client[@]}" job "$first"

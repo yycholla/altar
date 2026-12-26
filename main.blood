@@ -5,7 +5,11 @@ pub fn main() -> u8 {
         let argv = std.os.args()
         try {
             if argv.len() > 0 && argv[0] == "host" { return host_request(argv)? }
-            if argv.len() == 2 && argv[0] == "panel" { return watch_job(argv[1])? }
+            if argv.len() == 2 && argv[0] == "block" { return workspace(argv[1])? }
+            if argv.len() >= 2 && argv[0] == "panel" {
+                if argv.len() == 2 { return watch_job(argv[1],false)? }
+                if argv.len() == 3 && argv[2] == "--json" { return watch_job(argv[1],true)? }
+            }
             let .Some(a) = parse(argv) else { std.sys.Stdio.eprintln(USAGE); return 2 }
             dispatch_command(a)?
         } catch {

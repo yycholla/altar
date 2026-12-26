@@ -101,3 +101,53 @@ test "setup validates web options while web forwards them unchanged" {
     assert web.more == ["--user","owner","--port","0"]
     assert companion(web.verb) && !companion("setup")
 }
+
+test "CLI installation keeps destinations exclusive and sources explicit" {
+    assert parse(["install"]) is .Some(a) && !a.system && a.bin_dir.is_empty()
+    assert parse(["install","--system"]) is .Some(b) && b.system
+    assert parse(["update","--from","./new altar","--bin-dir","/tmp/bin"]) is .Some(c) && c.update_from == "./new altar" && c.bin_dir == "/tmp/bin"
+    assert parse(["update"]) is .Some(_)
+    assert parse(["install","--from","other"]) is .None
+    assert parse(["update","--from","--system"]) is .None
+    assert parse(["install","--system","--bin-dir","bin"]) is .None
+    assert parse(["update","--bin-dir","bin","--system"]) is .None
+    assert parse(["install","--bin-dir",""]) is .None
+    assert parse(["update","--from","one","--from","two"]) is .None
+    assert parse(["update","--repo","here"]) is .None
+    assert parse(["install","extra"]) is .None
+    assert parse(["settings","--system"]) is .None
+}
+
+test "CLI system destination is independent of HOME and help never installs" {
+    provide { std.sys.Host } {
+        let .Some(a) = parse(["update","--system"]) else { assert false; return }
+        assert install_dir(a)? == "/usr/local/bin"
+        assert parse(["install","--help"]) is .Some(h) && h.verb == "help"
+        assert parse(["update","--help"]) is .Some(u) && u.verb == "help"
+    }
+}
+
+test "CLI help lists host, panel, install and update with descriptions" {
+    assert parse(["--help"]) is .Some(a) && a.verb == "help"
+    assert USAGE.contains("altar host DIR [--checks BASE] [--agents]")
+    assert USAGE.contains("altar panel JOB")
+    assert USAGE.contains("altar install [--system | --bin-dir DIR]")
+    assert USAGE.contains("altar update [--from FILE] [--system | --bin-dir DIR]")
+    assert USAGE.contains("host    handle one host API request")
+    assert USAGE.contains("panel   watch a job")
+    assert USAGE.contains("install copy this CLI")
+    assert USAGE.contains("update  replace an installed CLI")
+}
+
+test "companion commands keep help and installation flags as arguments" {
+    assert parse(["flow", "install", "--system", "--help"]) is .Some(a) && a.verb == "flow" && a.more == ["install", "--system", "--help"]
+    assert parse(["desk", "update"]) is .Some(d) && d.verb == "desk" && d.more == ["update"]
+}
+
+test "CLI help keeps panel JSON, block and setup alongside installation commands" {
+    assert USAGE.contains("altar panel JOB [--json]")
+    assert USAGE.contains("altar block EVENT_JSON")
+    assert USAGE.contains("altar setup --user LOGIN")
+    assert USAGE.contains("altar install [--system | --bin-dir DIR]")
+    assert USAGE.contains("altar update [--from FILE]")
+}

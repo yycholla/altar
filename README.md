@@ -38,6 +38,31 @@ tools/prepare-desk-cache --offline
 | 4 | `status` only: no verdict counts for this commit and base |
 | 5 | `run` only: the agent failed or changed nothing, so there is no commit |
 
+## Install and update the CLI
+
+After building, choose one destination. The default matches the user services in `tools/systemd`.
+
+```sh
+./altar install                       # ~/.local/bin/altar
+./altar install --system              # /usr/local/bin/altar, needs write access
+./altar install --bin-dir /opt/bin    # a directory you choose
+```
+
+Altar prints an `export PATH` command if your shell would miss the new executable or find a different one first. Run it in your shell and add it to your shell profile if you want it to persist. Altar leaves shell files alone.
+
+To update, build a trusted checkout and use either command below. Repeat `--system` or `--bin-dir DIR` if you used it at installation.
+
+```sh
+blood build altar.main -o altar
+altar update --from ./altar          # run the installed CLI
+# Or run the new build directly
+./altar update
+```
+
+Without `--from`, the source is always the running executable. Running the installed copy again reports that it is already installed. There is no network lookup. Use only trusted builds because the installer runs the staged CLI to check it before switching files. A failed check leaves the old executable in place. Existing symlinks and executables without the Altar installer marker are refused. Move a manually installed older copy aside before the first install.
+
+This installs only the Linux CLI and requires Python 3. For the desk, web app and verified bundles, see [Local releases](#local-releases). Run `tests/cli-install.sh` after building to exercise installation and updates in a temporary home.
+
 ## Running an agent
 
 `run` needs `socat` and one of these programs, which `altar agents` lists with their models and what is wrong with them:
@@ -857,3 +882,62 @@ block would additionally need Rex's plugin registration and rendering
 protocol. The public [server API](https://www.superlogical.com/rex/docs/reference/api)
 describes how to create blocks from registered flavors. The panel requires
 no plugin installation.
+
+### Blood Rex Block SDK and Altar workspace (experimental)
+
+The [SDK](src/rex/README.md) lets Blood apps handle keys, keep state and
+draw rows in Rex. Altar registers two flavors. Open `com.altar.workspace`
+to browse all unarchived jobs on this host. Use ↑/↓ or j/k to move, Enter
+or r for the report, g for the gate verdict and findings, and d for the
+diff. Scroll with j/k or Page Up/Down. Press q to return to the list.
+This workspace is read-only. Use a private session because it can show
+tasks, reports and source changes across **all projects** for the account.
+
+For a single job, choose `com.altar.job`.
+
+Rex snapshot 3796 can register `com.altar.job` through its Lua block helper.
+The block uses a terminal-style frame. Blood reads the job, determines its
+state and formats the details. Lua asks for one snapshot with
+`altar panel JOB --json` every two seconds and draws it in Rex. There is no
+interactive shell or continuous Altar process inside this block.
+
+On the Rex server, copy both `tools/altar_job.lua` and `tools/blood_rex.lua`
+beside the account's Rex config and add this entry to `init.lua`. Point
+`ALTAR_BIN` to the absolute path of a trusted Altar binary with JSON panel support.
+
+```lua
+rex.plugin {
+    name = "altar",
+    module = "altar_job",
+    env = { ALTAR_BIN = "/absolute/path/to/altar" }
+}
+```
+
+Check the configuration, reload it and create a block for a job that belongs
+to that server account. The block reads that account's Altar state directly.
+Anyone with access to the session can see the job details.
+
+```sh
+rex config check
+rex config reload
+rex block types --json
+rex block new -s work com.altar.workspace
+rex block new -s work com.altar.job '{"job":"JOB"}'
+```
+
+Little Arms 0.1.2 showed a blank pane for a directly placed custom block.
+On the Rex host, use the terminal bridge with the same session name in both
+positions. It forwards keys and size changes to a detached native block and
+displays its styled output. Ctrl+C exits the bridge and closes its block.
+
+```sh
+rex window new -s work "Altar Workspace" --shell=none -- \
+  python3 "$PWD/tools/blood_rex_terminal.py" work com.altar.workspace
+```
+
+For a nondefault server, pass the server address as the last argument to
+the Python script, reachable from the window's host. For headless testing
+with no client owning the block, send
+`rex block call -b BLOCK resize '{"columns":100,"rows":30}'` before
+`rex capture -b BLOCK`. The host integration test exercises both flavors
+and the bridge on an isolated Rex server when its Lua helper is installed.

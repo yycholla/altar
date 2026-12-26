@@ -2,7 +2,10 @@ namespace altar
 
 priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
        altar host DIR [--checks BASE] [--agents]
-       altar panel JOB
+       altar panel JOB [--json]
+       altar block EVENT_JSON
+       altar install [--system | --bin-dir DIR]
+       altar update [--from FILE] [--system | --bin-dir DIR]
        altar propose TASK [--base REF] [--repo DIR] [--json] [AGENT...]
        altar reject JOB [--json]
        altar implement JOB --approve [--criteria JSON] [--json] [AGENT...]
@@ -49,9 +52,12 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
 
   host    handle one host API request on stdin for DIR (see tools/altar-host)
   panel   watch a job in a terminal and report its state to Rex
+  block   handle one Rex workspace event
   desk    open the desktop window, optionally at a job
   web     serve the desk for Tailscale users
   flow, ops, pilot, verify  run the matching altar-* tool. Pass --help for its options.
+  install copy this CLI to ~/.local/bin (--system uses /usr/local/bin)
+  update  replace an installed CLI with this build or a trusted local --from FILE
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
   propose draft manual acceptance criteria for a new text task and wait for approval
@@ -95,6 +101,7 @@ exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that 
 
 priv struct CliArguments {
     priv setup: WebSetup = WebSetup {},
+    priv bin_dir: str = "", priv update_from: str = "", priv system: bool = false,
     priv more: Vec<str> = [],
     priv resolved: str = "", priv sync: str = "", priv publish: str = "",
     priv image_stdin: bool = false, priv image: str = "",
@@ -138,6 +145,10 @@ priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
         return .Some(a)
     }
     if !argv.is_empty() && argv[0] == "setup" { return parse_setup(argv) }
+    if argv == ["--help"] { return .Some(CliArguments { verb: "help" }) }
+    if !argv.is_empty() && (argv[0] == "install" || argv[0] == "update") {
+        return parse_install(argv)
+    }
     let a = CliArguments {}
     let positional = PositionalArgs.NoSubject
     let i: u64 = 0
