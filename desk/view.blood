@@ -263,7 +263,12 @@ priv fn steps(s: Desk, key: str, events: Vec<Event>, from: u64, to: u64, width: 
 priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Action>) {
     let j = r.job
     let detail = match r.stage {
-        .Ready => "It passed every rule of the gate.", .Ask => "Nothing failed, but you have to approve this:\n${listed(j.asks)}"
+        .Ready => "It passed every rule of the gate.",
+        .Ask => {
+            let pending = j.asks.filter { item => !approved(j,item) }
+            if pending.is_empty() { "All items approved for this round. Confirm the merge separately." }
+            else { "Review these items on Gate:\n${listed(pending)}" }
+        }
         .Refused => "The gate refused the commit:\n${listed(j.fails)}", .Merged => "${j.into} has this change now."
         .Unchanged => "The agent left the files as they were.", .Lost => "This job was interrupted. Recover it to reconcile its state."
         .Unjudged => "There is no verdict, so it can't merge.", .Stopped => "You stopped the agent. Its changes are gone."

@@ -502,7 +502,8 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             return .Some(Order { verb: "comment", job: s.open.clone(), text: s.comment.value.clone(), key: s.anchor.clone(), line: s.at_line, round: r.job.review_round })
         }
         .ApproveItem(item,round) => {
-            if !s.can_publish || s.waiting { return .None }
+            let .Some(row) = current(s) else { return .None }
+            if !can_approve(s,row) || round != row.job.review_round || !row.job.asks.contains(item) || approved(row.job,item) { return .None }
             return .Some(Order { verb: "approve", job: s.open.clone(), text: item, round })
         }
         .PasteImage => {}

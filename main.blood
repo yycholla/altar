@@ -8,7 +8,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar diff JOB [--whole]
        altar reviews JOB
        altar comment JOB TEXT --file PATH --line N --round N
-       altar approve JOB CRITERION --round N [--reason TEXT]
+       altar approve JOB ITEM --round N [--reason TEXT]
        altar pr JOB [--json]
        altar queue JOB [JOB...]
        altar merge JOB [--approve] [--reason TEXT]

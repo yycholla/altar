@@ -566,11 +566,12 @@ The mandatory offline factory check runs `tests/factory.sh`, including signed mu
 
 ## Review a candidate
 
-In Changes, select a candidate line in a changed text file to leave a comment. The Gate view has a filter for failures and approvals, per-item approval buttons and review history. The web desk reserves these decisions for owners. Comments are advisory. Each manual acceptance item and the independent review request needs its own approval before the final merge decision.
+In Changes, select a candidate line in a changed text file to leave a comment. On Gate, choose **Approve item** for each finding you want to record, including new access and programs without caps. The count updates as you approve items. Review history shows who approved each one. You can still approve remaining ordinary findings at merge time. The web desk reserves these decisions for owners. Comments are advisory. Each manual acceptance item and the independent review request needs its own approval before the final merge decision.
 
 ```sh
 altar reviews JOB
 altar comment JOB "Explain the zero case" --file lib.blood --line 8 --round 2
+altar approve JOB "pkg/graft now needs Tracer" --round 2
 altar approve JOB "acceptance: check docs" --round 2 --reason "Read the updated examples"
 altar merge JOB --approve
 ```
