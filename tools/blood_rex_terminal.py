@@ -69,8 +69,11 @@ def main(session, flavor):
         pass
     finally:
         termios.tcsetattr(0, termios.TCSANOW, settings)
-        rex("block", "close", block)
         print("\033[0m\033[?7h\033[?25h\033[?1049l", end="", flush=True)
+        try:
+            rex("block", "close", block)
+        except (OSError, subprocess.SubprocessError):
+            pass  # The server may be gone; the terminal is already restored.
 
 
 if __name__ == "__main__":
