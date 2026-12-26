@@ -11,6 +11,7 @@ pub fn Window.run_hooked<S, Msg: std.Clone + std.Storable>(
     draw: |S, mut ui.View<Msg>| -> () from { draw },
     on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
     hook: |mut S, mut ui.Scene<Msg>| -> (),
+    upload: |mut S, mut ui.Window| -> (),
 ) needs { ui.WindowHost } {
     if !sh.is_open() { return }
     let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut w, wait_ms)
@@ -20,6 +21,7 @@ pub fn Window.run_hooked<S, Msg: std.Clone + std.Storable>(
         match move pump {
             .Done => break
             .Draw => {
+                upload(mut state,mut sh)
                 draw(state, mut w.draft)
                 let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut w, wait_ms)
                 drv = move next_d

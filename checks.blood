@@ -122,16 +122,17 @@ pub fn judge_checks(p: Project, runs: Vec<Run>, mut f: Findings, package_error: 
         }
         let why = match r.code { .Some(code) => "failed with $code", .None => "was stopped. It may run for ${c.minutes} minutes" }
         if row.out.lines().contains("pkg: package errno 30") {
-            row.out.push("\nThe gate package cache is read-only. Check for missing dependencies and run blood pkg fetch in the trusted package directory on the gate host.")
+            let advice = "The gate package cache is read-only. Check for missing dependencies and run blood pkg fetch in the trusted package directory on the gate host using the gate's cache."
+            if package_error.is_empty() { why.push(". $advice") }
+            else { row.out.push("\n$advice") }
         }
         if !package_error.is_empty() && (row.out.contains("pkg:") || row.out.contains("package.lock")) {
             row.out.push("\n$package_error")
         }
-        let said = row.out.clone()
         row.state = if c.block { "fail" } else { "ask" }
         row.said = why.clone()
+        let line = if row.out.is_empty() { "${c.name} $why" } else { "${c.name} $why: ${row.out}" }
         f.rules.push(row)
-        let line = if said.is_empty() { "${c.name} $why" } else { "${c.name} $why: $said" }
         if c.block { f.fails.push(line) } else { f.asks.push(line) }
     }
 }
