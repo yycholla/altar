@@ -5,7 +5,7 @@ priv enum Action {
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
-    Stop, Rejudge, Merge, Confirm(bool), Again, List,
+    Stop, Recover, Rejudge, Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -359,6 +359,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Up(i) => if i > 0 { cmds.focus(line_id(i-1)) }
         .Down(i) => if i+1 < s.draft.len() { cmds.focus(line_id(i+1)) }
         .Submit => return submit(mut s)
+        .Recover => return .Some(Order { verb: "recover", job: s.open.clone() })
         .Rejudge => return .Some(Order { verb: "rejudge", job: s.open.clone() })
         .Stop => return .Some(Order { verb: "stop", job: s.open.clone() })
         .Confirm(on) => {

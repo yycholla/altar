@@ -1,0 +1,87 @@
+namespace foundry
+
+/// PID alone can be reused. Linux stat field 22 is the start tick since boot.
+/// The process name in parentheses may contain spaces or closing parentheses.
+pub fn owner(pid: u64) -> str needs { std.sys.Fs } {
+    let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? return ""
+    let end = stat.rfind(")") ?? return ""
+    if end + 2 >= stat.len() { return "" }
+    let fields = stat[end+2..stat.len()].clone().split(" ")
+    if fields.len() < 20 || fields[0] == "Z" { return "" }
+    let boot = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? ""
+    "${boot.trim()}-${fields[19]}"
+}
+
+pub fn Job.live(j: Job) -> bool needs { std.sys.Fs } {
+    let current = owner(j.pid)
+    !current.is_empty() && (j.owner.is_empty() || current == j.owner)
+}
+
+pub fn reserve(j: Job, state: str, cap: u64) needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+    std.sys.Fs.with_lock("$state/start.lock", .Exclusive) {
+        if cap > 0 {
+            let count: u64 = 0
+            for entry in std.sys.Fs.list("$state/jobs")? {
+                let .Ok(other) = try load_job(state, entry.name) else { continue }
+                if other.status == "running" && other.live() { count += 1 }
+            }
+            if count >= cap { fail Broken { why: "all $cap agent slots are in use" } }
+        }
+        j.save(state)?
+    }?
+}
+
+/// Restore only the state that can be established from a dead job's record.
+pub fn recover(state: str, id: str) -> Job needs { std.sys.Fs, std.sys.Clock } fails { Broken, std.sys.IoError } {
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let j = load_job(state, id)?
+        if !j.working() || j.live() { fail Broken { why: "job $id is not interrupted" } }
+        j.status = if j.status == "judging" && !j.commit.is_empty() { "committed" } else { "failed" }
+        j.clear_verdict()
+        j.ended = now()
+        j.why.push("\nInterrupted before completion.")
+        j.save(state)?
+        j
+    }?
+}
+
+pub fn Job.clear_verdict(mut j: Job) {
+    j.claims = []
+    j.base_claims = []
+    j.judged_subject = ""
+    j.outcome = ""
+    j.fails = []
+    j.asks = []
+    j.passed = []
+}
+
+test "admission counts only live jobs and recovery refuses a living owner" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-recover")?
+        defer t.close_quiet()
+        let state = t.path()
+        std.sys.Fs.make_dir_all("$state/jobs/a")?
+        std.sys.Fs.make_dir_all("$state/jobs/b")?
+        let pid = std.sys.Process.pid().to_u64()
+        let j = Job { id: "a", status: "running", task: "test", repo: "", base: "", branch: "", commit: "", why: "", cost_usd: 0.0, turns: 0, pid, owner: owner(pid) }
+        assert !j.owner.is_empty()
+        reserve(j, state, 1)?
+        let living: Option<Job> = try recover(state,"a")
+        assert living is .None
+        let second = j.clone()
+        second.id = "b"
+        let blocked: Option<bool> = try { reserve(second, state, 1)?; true }
+        assert blocked is .None
+        j.owner = "previous-boot"
+        j.save(state)?
+        reserve(second, state, 1)?
+        assert recover(state, "a")?.status == "failed"
+        j.status = "judging"
+        j.commit = "candidate"
+        j.outcome = "pass"
+        j.judged_subject = "stale"
+        j.save(state)?
+        let saved = recover(state, "a")?
+        assert saved.status == "committed" && saved.commit == "candidate" && saved.outcome.is_empty() && saved.judged_subject.is_empty()
+    }
+}

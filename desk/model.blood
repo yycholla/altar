@@ -8,7 +8,7 @@ priv struct Claim { priv function: str, priv status: str, priv detail: str }
 priv struct Job {
     priv id: str, priv repo: str, priv base: str, priv task: str, priv status: str,
     priv why: str, priv branch: str, priv commit: str, priv cost_usd: f64, priv turns: u64,
-    priv into: str = "", priv pid: u64 = 0, priv started: u64 = 0, priv ended: u64 = 0,
+    priv into: str = "", priv owner: str = "", priv pid: u64 = 0, priv started: u64 = 0, priv ended: u64 = 0,
     priv outcome: str = "", priv fails: Vec<str> = [], priv asks: Vec<str> = [],
     priv passed: Vec<str> = [], priv claims: Vec<Claim> = [],
     /// The job that this one goes on from.

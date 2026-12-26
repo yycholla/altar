@@ -543,7 +543,7 @@ priv fn rule(mut v: ui.View<Action>, key: str, tall: bool) {
 
 
 /// Whether the open job can be merged or stopped.
-priv fn has_tools(r: Row) -> bool { r.job.status == "committed" || r.stage == .Working }
+priv fn has_tools(r: Row) -> bool { r.job.status == "committed" || r.stage == .Working || r.stage == .Lost }
 
 priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
     if s.confirm {
@@ -554,6 +554,7 @@ priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
         action(mut v,s.print,"judge","Rejudge",false,.Rejudge)
         if r.stage.waiting() { action(mut v,s.print,"merge","Merge into ${r.job.into}",true,.Confirm(true)) }
     }
+    else if r.stage == .Lost { action(mut v,s.print,"recover","Recover",false,.Recover) }
     else if r.stage == .Working { action(mut v,s.print,"stop","Stop agent",false,.Stop) }
 }
 

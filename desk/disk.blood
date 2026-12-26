@@ -1,8 +1,21 @@
 namespace desk
 
-/// Whether the process is a foundry that still runs. Process numbers are reused, so its name counts too.
-priv fn alive(pid: u64) -> bool needs { std.sys.Fs } {
-    pid > 0 && (std.sys.Fs.read_text("/proc/$pid/comm") ?? "").trim() == "foundry"
+/// PID alone can be reused. Linux stat field 22 is the start tick since boot.
+/// The process name in parentheses may contain spaces or closing parentheses.
+priv fn owner(pid: u64) -> str needs { std.sys.Fs } {
+    let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? return ""
+    let end = stat.rfind(")") ?? return ""
+    if end + 2 >= stat.len() { return "" }
+    let fields = stat[end+2..stat.len()].clone().split(" ")
+    if fields.len() < 20 || fields[0] == "Z" { return "" }
+    let boot = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? ""
+    "${boot.trim()}-${fields[19]}"
+}
+
+priv fn working_here(j: Job) -> bool needs { std.sys.Fs } {
+    if j.status != "running" && j.status != "judging" { return false }
+    let current = owner(j.pid)
+    !current.is_empty() && (j.owner.is_empty() || current == j.owner)
 }
 
 /// Looks at the state folder of `foundry` for what `want` does not have yet.
@@ -11,7 +24,7 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
     for entry in std.sys.Fs.list("$state/jobs") ?? [] {
         let stored = std.sys.Fs.read_text("$state/jobs/${entry.name}/job.json") ?? ""
         let job = std.json.decode<Job>(stored) catch { std.json.Bad { .. } => continue }
-        out.jobs.push(Seen { alive: alive(job.pid), job })
+        out.jobs.push(Seen { alive: working_here(job), job })
     }
     out.prefs = std.json.decode<Prefs>(std.sys.Fs.read_text("$config/settings.json") ?? "") catch { std.json.Bad { .. } => Prefs {} }
     let agents = std.sys.Fs.read_text("$state/agents.json") ?? ""

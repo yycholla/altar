@@ -15,7 +15,7 @@ pub struct Job {
     /// The branch that the result is meant for.
     pub into: str = "",
     pub merged_at: u64 = 0, pub merged_by: str = "", pub approval_reason: str = "",
-    pub pid: u64 = 0,
+    pub owner: str = "", pub pid: u64 = 0,
     /// Seconds since 1970. `ended` is 0 until the job has.
     pub started: u64 = 0, pub ended: u64 = 0,
     /// The gate's verdict on the commit: `pass`, `fail` or `ask`.
@@ -194,6 +194,7 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     let home = make_dir_in("$state/jobs")?
     j.id = base_name(home)
     j.pid = std.sys.Process.pid().to_u64()
+    j.owner = owner(j.pid)
     j.started = now()
     j.agent = a.harness.name()
     j.model = a.model.clone()
@@ -202,7 +203,7 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     let dir = make_dir()?
     defer drop_dir(dir)
     j.dir = dir.clone()
-    j.save(state)?
+    reserve(j, state, policy(tools)?.max_agents)?
     let done = try work_on(mut j, if brief.is_empty() { prompt.clone() } else { "$prompt\n\n$brief" }, tools, a, dir, home)
     if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
     if j.status != "committed" { j.ended = now() }
@@ -217,14 +218,9 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         let current = load_job(state, j.id)?
         if current.status != "committed" || current.commit != j.commit { fail Broken { why: "job changed before judgment" } }
         j.pid = std.sys.Process.pid().to_u64()
+        j.owner = owner(j.pid)
         j.status = "judging"
-        j.claims = []
-        j.base_claims = []
-        j.judged_subject = ""
-        j.outcome = ""
-        j.fails = []
-        j.asks = []
-        j.passed = []
+        j.clear_verdict()
         j.save(state)?
     }?
     let bound = tools.clone()

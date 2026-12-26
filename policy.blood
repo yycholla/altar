@@ -7,6 +7,7 @@ pub struct Policy {
     pub assay_path: str = "",
     pub profiles: Vec<str> = [], pub bundles: Vec<Bundle> = [],
     pub checks: Vec<Check> = [], pub guard: Vec<str> = [],
+    pub max_agents: u64 = 0,
     pub max_log_mib: u64 = 64, pub max_file_mib: u64 = 0, pub max_address_mib: u64 = 0,
     pub max_minutes: u64 = 1440, pub max_budget: f64 = 1000.0,
     pub instructions: str = "",

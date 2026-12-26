@@ -70,6 +70,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
     if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
+        "recover" => .Some(["recover",o.job.clone()])
         "rejudge" => .Some(["rejudge",o.job.clone()])
         "stop" => .Some(["stop",o.job.clone()])
         "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
