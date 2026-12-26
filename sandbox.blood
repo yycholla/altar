@@ -1,7 +1,7 @@
 namespace altar
 
 /// The folders on this machine that a sandbox may read.
-pub struct Tools { pub referee: str = "", pub postgres: str = "", pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub skill: str, pub policy_path: str = "" }
+pub struct Tools { pub referee: str = "", pub postgres: str = "", pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub own_packages: str = "", pub skill: str, pub policy_path: str = "" }
 
 /// The longest one Blood command may run.
 priv const LIMIT_NS: u64 = 600_000_000_000
@@ -10,7 +10,8 @@ pub fn Tools.find() -> Option<Tools> needs { std.sys.Env, std.sys.Fs } {
     let .Some(home) = std.sys.home_dir() else { return .None }
     let packages = std.sys.Env.var("BLOOD_PKG_CACHE") ?? "$home/.cache/blood/pkgs"
     let config = std.sys.config_dir() ?? "$home/.config"
-    .Some(Tools { postgres: std.sys.Env.var("ALTAR_POSTGRES") ?? "", policy_path: "${own_folder(config)}/policy.json", home: home.clone(), blood: "$home/.blood", packages, skill: "$home/.claude/skills/blood" })
+    let cache = std.sys.cache_dir() ?? "$home/.cache"
+    .Some(Tools { own_packages: "$cache/altar/pkgs", postgres: std.sys.Env.var("ALTAR_POSTGRES") ?? "", policy_path: "${own_folder(config)}/policy.json", home: home.clone(), blood: "$home/.blood", packages, skill: "$home/.claude/skills/blood" })
 }
 
 /// What every sandbox of the gate has: no network, and only `/usr`, the toolchain and the package
