@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Install a trusted Altar bundle locally or switch back to a previously installed one."""
+import argparse
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+
+def verify(folder):
+    files = ["program", "package.blood", "runtime.txt", "provenance.json"]
+    if (folder / "package.lock").exists():
+        files.append("package.lock")
+    for name in files + ["SHA256SUMS"]:
+        path = folder / name
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f"Expected regular file {name}")
+    sums = ""
+    for name in files:
+        with (folder / name).open("rb") as source:
+            sums += f"{hashlib.file_digest(source, 'sha256').hexdigest()}  {name}\n"
+    if sums != (folder / "SHA256SUMS").read_text():
+        raise SystemExit("Bundle checksum mismatch")
+    return hashlib.sha256(sums.encode()).hexdigest(), files
+
+
+def activate(root, bundle):
+    versions = root / "versions"
+    versions.mkdir(exist_ok=True)
+    link = root / "current"
+    previous = root / "previous"
+    for path in [link, previous]:
+        if path.is_symlink():
+            if path.resolve().parent != versions.resolve():
+                raise SystemExit(f"Unmanaged symlink {path}")
+        elif path.exists():
+            raise SystemExit(f"Refusing to replace {path}")
+    if versions.is_symlink():
+        raise SystemExit("Expected local versions directory")
+    if bundle is None and not previous.is_symlink():
+        raise SystemExit("No previous installation")
+    source = bundle or previous.resolve()
+    digest, files = verify(source)
+    target = versions / digest
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        stage = Path(temp)
+        if not target.exists():
+            copy = stage / "copy"
+            copy.mkdir()
+            for name in files + ["SHA256SUMS"]:
+                shutil.copyfile(source / name, copy / name, follow_symlinks=False)
+            if verify(copy)[0] != digest:
+                raise SystemExit("Bundle changed during installation")
+            (copy / "program").chmod(0o755)
+            copy.rename(target)
+        if target.is_symlink() or verify(target)[0] != digest:
+            raise SystemExit("Invalid installation")
+        if link.is_symlink() and link.resolve() != target:
+            (stage / "old").symlink_to(link.resolve())
+            os.replace(stage / "old", previous)
+        (stage / "new").symlink_to(target)
+        os.replace(stage / "new", link)
+    print(link / "program")
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("prefix", type=Path)
+mode = parser.add_mutually_exclusive_group(required=True)
+mode.add_argument("--bundle", type=Path)
+mode.add_argument("--rollback", action="store_true")
+args = parser.parse_args()
+root = args.prefix.resolve()
+root.mkdir(parents=True, exist_ok=True)
+with (root / ".install.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    activate(root, args.bundle)
