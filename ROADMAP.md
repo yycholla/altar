@@ -36,3 +36,18 @@ Work down this list in order. Keep the human merge decision and independent eval
 9. **Release management.** Validate after integration. Produce versioned bundles, checksums, dependency inventories and provenance linking artifacts to tasks. Smoke-test installation and rollback before adding deployment adapters.
 
 Defer autonomous merging, distributed scheduling, general plugin infrastructure and additional languages until the core controls are dependable.
+
+## Second roadmap — improve factory decisions
+
+Keep human merge approval. Test each implementation through the Altar CLI and keep recommendations advisory until there is evidence for automation.
+
+| Priority | Work | Acceptance |
+| --- | --- | --- |
+| P0 | Operational rollout | Schedule notifications, retention, backups and restore drills. Report missing repositories and verify restored records. |
+| P0 | Factory evaluation | Run the versioned suite with a live agent. Preserve comparable quality, cost coverage and regression results. |
+| P1 | Agent selection | Compare project-specific agent, model and effort history. Show sample size, first-pass results and price coverage. Abstain on insufficient evidence. |
+| P1 | Failure analysis | Group recurring problems across attempts, identify affected jobs and suggest concrete corrective actions. |
+| P1 | Project health | Surface unresolved failures, unstable checks, proof coverage and changes in quality over time. |
+| P2 | Task orchestration | Model dependencies, parallel execution and coordinated integration. |
+| P2 | Continuous verification | Recheck affected projects after toolchain, dependency and policy changes. |
+| P3 | Controlled autonomy | Evaluate narrowly scoped automation against observed safety and quality thresholds. |
