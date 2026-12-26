@@ -23,6 +23,7 @@ priv struct Chat {
     priv root: str = "", priv project: str = ".", priv id: str = ""
     priv input: tui.TextInputState = tui.TextInputState.multiline()
     priv note: str = "", priv launch: str = "", priv sent: str = ""
+    priv tracking: str = ""
     priv history: Vec<Row> = [], priv scroll: u64 = 0, priv since: u64 = 0
 }
 
@@ -85,6 +86,7 @@ priv fn submit(mut c: Chat, binary: str) needs { std.sys.Fs, std.sys.Process, st
     c.since = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
     let launched = std.sys.Process.run_status(cmd)?
     if launched.status != .Code(0) { c.note = "Altar could not start"; return }
+    c.tracking = ""
     c.launch = dir
     c.sent = text
     c.input.clear()
@@ -94,26 +96,34 @@ priv fn submit(mut c: Chat, binary: str) needs { std.sys.Fs, std.sys.Process, st
 
 priv fn receipt(mut c: Chat) needs { std.sys.Fs, std.sys.Process } {
     let dir = c.launch.clone()
-    if dir.is_empty() { return }
-    let pid = (std.sys.Fs.read_text("$dir/pid") ?? "").trim().clone()
+    let pid = if dir.is_empty() { c.tracking.clone() } else { (std.sys.Fs.read_text("$dir/pid") ?? "").trim().clone() }
     if pid.is_empty() { return }
-    let jobs = std.sys.Fs.list("${c.root}/jobs") ?? []
-    for entry in jobs {
+    // Check before scanning so an exit during the scan gets one final refresh.
+    let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+    let alive = !stat.is_empty() && !stat.contains(") Z ")
+    // One CLI can publish several attempts in the same second, in any directory order.
+    let children: Map<str,str> = Map.new()
+    for entry in std.sys.Fs.list("${c.root}/jobs") ?? [] {
         if job(c.root,entry.name) is .Some(j) && "${j.pid}" == pid && j.started >= c.since {
-            c.id = j.id.clone()
-            c.note = ""
-            c.launch = ""
-            break
+            children.insert(j.after.clone(),j.id.clone())
         }
     }
-    if !c.launch.is_empty() {
-        let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
-        if !stat.is_empty() && !stat.contains(") Z ") { return }
+    let previous = c.id.clone()
+    for _ in 0..children.len() {
+        let .Some(next) = children.lookup(c.id) else { break }
+        c.id = next.clone()
+    }
+    c.tracking = if alive { pid.clone() } else { "" }
+    if c.id != previous { c.note = "" }
+    // Release the startup guard as soon as we can address a job, so tell still works.
+    if dir.is_empty() { return }
+    if c.id == previous {
+        if alive { return }
         let error = std.sys.Fs.read_text("$dir/error") ?? ""
         c.note = if error.trim().is_empty() { "Agent did not start" } else { error.trim().clone() }
         if c.input.is_empty() { c.input.set_text(c.sent.clone()) }
-        c.launch = ""
     }
+    c.launch = ""
     c.sent = ""
     let clean = std.sys.command("/usr/bin/rm")
     clean.args = ["-f","--","$dir/error","$dir/pid"]

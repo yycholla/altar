@@ -49,6 +49,21 @@ case "$1" in
   tell) printf '["%s"]' "$3" > "$XDG_STATE_HOME/altar/jobs/$2/inbox.json" ;;
   run)
     if [ "$2" = ' fail' ]; then echo "Cannot start test agent" >&2; exit 2; fi
+    if [ "$2" = ' repair' ]; then
+      started=$(date +%s)
+      attempt() {
+        d="$XDG_STATE_HOME/altar/jobs/$1"
+        mkdir -p "$d"
+        printf '{"id":"%s","pid":%s,"started":%s,"repo":"test","task":"repair","status":"%s","after":"%s","why":"%s"}' "$1" "$$" "$started" "$3" "$2" "$4" > "$d/job.json"
+      }
+      attempt initial "" committed failed
+      timeout 15 sh -c 'until test -e "$XDG_STATE_HOME/advance"; do sleep .1; done' || exit 1
+      attempt retry initial running ""
+      timeout 15 sh -c 'until test -e "$XDG_STATE_HOME/finish"; do sleep .1; done' || exit 1
+      attempt retry initial committed failed
+      attempt final retry committed repaired
+      exit 0
+    fi
     if [ "$3" = --repo ]; then id=one; after=""; else id=two; after="$4"; fi
     d="$XDG_STATE_HOME/altar/jobs/$id"
     mkdir -p "$d"
@@ -175,6 +190,21 @@ esac
         expect("Diff   second", "No changes")
         resize(130)
         expect("Jobs", "Diff   second")
+        rex("send-key", "-b", block, "n")
+        expect("New chat")
+        rex("send", "-b", block, "repair")
+        rex("send-key", "-b", block, "enter")
+        expect("Chat   initial", "failed")
+        (tmp / "advance").touch()
+        expect("Chat   retry", "running")
+        rex("send", "-b", block, "keep tests")
+        rex("send-key", "-b", block, "enter")
+        expect("Queued for", "keep tests")
+        assert (tmp / "altar/jobs/retry/inbox.json").exists()
+        (tmp / "finish").touch()
+        expect("Chat   final", "repaired")
+        rex("send-key", "-b", block, "escape")
+        expect("Jobs")
         rex("send-key", "--action", "press", "-b", block, "x")
     finally:
         server.terminate()
