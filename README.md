@@ -606,3 +606,17 @@ Run `tools/altar-verify ~/.config/altar-verify.json` with an operator-owned conf
 Each project runs on first use, on a new committed revision (including nested package locks), after an optional external input changes or when `altar status` detects missing or stale evidence including policy, verifier and Blood version. External files are triggers only and are never mounted into checks by this tool. Use `--force` to repeat unchanged checks. A cached failure stays failed. Exit codes are 0 for pass, 3 for review, 4 for failing checks and 5 for a project error. The JSON array reports every project, including ones skipped. State lives in `$XDG_STATE_HOME/altar-verification`.
 
 For a 30-minute schedule, install the executable alongside `altar` under `~/.local/bin`, install the matching user service and timer from `tools/systemd` and enable `altar-verify.timer`. Review sweep results in the service journal.
+
+## Controlled autonomy pilot
+
+The pilot has one action, running `altar retest` for an exact failed test. It cannot approve, merge, edit a candidate, rerun a paid agent or replace a gate result. Preview with `tools/altar-pilot ~/.config/altar-pilot.json` and inspect the JSON decisions before opting into `--apply`. Use the canonical project root and an exact test name.
+
+```json
+{"retests":[{"repo":"/absolute/project","test":"tiny.same"}]}
+```
+
+The initial thresholds are conservative defaults for diagnostics. Require five original judgments, at least 80% first pass, no decline across the two latest weeks with judgments and no currently failed or reverted deliveries. A missing weekly comparison alone does not block a run. Only an outstanding failed commit with no review activity and a completed gate from the last day qualifies. The sole failing test must match the allowlist and must not be new or edited.
+
+A local lock serializes sweeps. The pilot reserves at most one attempt per hour across all projects and never repeats a job, commit, review round and test combination. An interrupted reservation stays consumed. The latest decisions and attempt receipts live in `$XDG_STATE_HOME/altar-pilot`. A passing diagnostic still leaves the failed gate in place. Diagnostic failures are reported in JSON. Execution errors exit nonzero.
+
+The optional `altar-pilot` user units use the same installation layout as verification. Enabling this timer opts into hourly execution with `--apply`. Remove the allowlist or disable the timer to stop new attempts.

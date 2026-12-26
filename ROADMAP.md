@@ -51,3 +51,9 @@ Keep human merge approval. Test each implementation through the Altar CLI and ke
 | P2 | Task orchestration | Model dependencies, parallel execution and coordinated integration. |
 | P2 | Continuous verification | Recheck affected projects after toolchain, dependency and policy changes. |
 | P3 | Controlled autonomy | Evaluate narrowly scoped automation against observed safety and quality thresholds. |
+
+### P2 and P3 implementation
+
+- Task orchestration uses `tools/altar-flow` to run dependency graphs and gate a combined review branch. Target integration stays with a person.
+- Continuous verification uses `tools/altar-verify` and an optional timer for operator-selected projects and dependency inputs.
+- Controlled autonomy starts with `tools/altar-pilot`. It evaluates allowlisted diagnostic retests against project health, recent gate evidence and a durable attempt limit. The default is a preview. Automatic merge remains deferred.
