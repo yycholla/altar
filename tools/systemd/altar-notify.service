@@ -1,0 +1,7 @@
+[Unit]
+Description=Show local Altar job changes
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/altar-ops notify --desktop
+NoNewPrivileges=true

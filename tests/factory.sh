@@ -11,6 +11,7 @@ fi
 tests/dashboard.sh
 tests/review.sh
 tests/evaluate.sh
+tests/ops.sh
 tests/conventions.sh
 tests/referee.sh
 tests/governance.sh

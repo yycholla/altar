@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Local Altar notifications, snapshots and recovery exercises."""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+def folder(key, default):
+    root = Path(os.environ.get(key) or Path.home()/default)
+    old = root/"foundry"
+    return old if old.exists() and not (root/"altar").exists() else root/"altar"
+
+STATE = folder("XDG_STATE_HOME", ".local/state")
+CONFIG = folder("XDG_CONFIG_HOME", ".config")
+
+def read(path):
+    return json.loads(path.read_text())
+
+def jobs(state):
+    for path in sorted(state.glob("jobs/*/job.json")):
+        job = read(path)
+        if job["id"] != path.parent.name:
+            raise ValueError("job directory mismatch")
+        publication = path.with_name("release.json")
+        yield job, read(publication) if publication.exists() else None
+
+def lock(file):
+    fcntl.flock(file, fcntl.LOCK_EX)
+
+def notify(desktop):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE/"notify.lock").open("a") as handle:
+        lock(handle)
+        path = STATE/"notifications.json"
+        seen = read(path) if path.exists() else {}
+        for job, release in jobs(STATE):
+            key = job["id"]
+            status = job["status"]
+            if status in ("running", "merging", "judging"):
+                continue
+            latest = dict(status=status, outcome=job.get("outcome", ""),
+                          round=job.get("review_round", 0), reviews=len(job.get("reviews", [])),
+                          deliveries=len(job.get("deliveries", [])),
+                          delivery=(job.get("deliveries") or [{}])[-1].get("outcome", ""))
+            if release:
+                latest.update(version=release["version"], release="failed" if release.get("error")
+                              else "ready" if release.get("path") else "building")
+            if seen.get(key) == latest:
+                continue
+            if desktop:
+                message = " ".join(str(x) for x in (key, status, latest["outcome"],
+                    latest["delivery"], latest.get("release", ""), "reviews", latest["reviews"]) if x != "")
+                subprocess.run(["notify-send", "--", "Altar", message], check=True)
+            print(json.dumps(dict(job=key, **latest)), flush=True)
+            seen[key] = latest
+        with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as tmp:
+            json.dump(seen, tmp)
+        os.replace(tmp.name, path)
+
+def inventory(root):
+    files = {}
+    for p in root.rglob("*"):
+        if p.is_symlink() or not (p.is_file() or p.is_dir()):
+            raise ValueError(f"unsafe entry {p}")
+        if p.is_file() and p != root/"manifest.json":
+            with p.open("rb") as f:
+                files[str(p.relative_to(root))] = [hashlib.file_digest(f, "sha256").hexdigest(),
+                                                   p.stat().st_mode & 0o777]
+    return files
+
+def save(source, dest):
+    if any(p.is_symlink() for p in source.parents if p.is_relative_to(STATE) or p.is_relative_to(CONFIG)):
+        raise ValueError("linked data directory")
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"unsafe file {source}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, dest)
+    dest.chmod(source.stat().st_mode & 0o700)
+
+def write_snapshot(root):
+    if not STATE.is_dir():
+        raise ValueError("no Altar state")
+    state = root/"state/altar"
+    config = root/"config/altar"
+    state.mkdir(parents=True)
+    config.mkdir(parents=True)
+    repos = {}
+    with (STATE/"start.lock").open("a") as start, (STATE/"verdict.lock").open("a") as verdict:
+        lock(start)
+        lock(verdict)
+        for job, release in jobs(STATE):
+            if job["status"] in ("running", "merging", "judging") or (
+                    release and not release.get("path") and not release.get("error")):
+                raise ValueError("busy or interrupted job " + job["id"])
+            repo = job["repo"]
+            repos.setdefault(repo, f"repo-{len(repos)}.bundle")
+            for name in ("job.json", "gate.json", "release.json"):
+                rel = Path("jobs")/job["id"]/name
+                if (STATE/rel).exists():
+                    save(STATE/rel, state/rel)
+        for p in STATE.glob("decisions/*.json"):
+            save(p, state/"decisions"/p.name)
+        for p in STATE.glob("*-*.json"):
+            if re.fullmatch(r"[0-9a-f]+-[0-9a-f]+\.json", p.name):
+                save(p, state/p.name)
+        for name in ("settings.json", "policy.json", "policy.json.deploy.json"):
+            if (CONFIG/name).exists():
+                save(CONFIG/name, config/name)
+        if (config/"settings.json").exists():
+            for repo in read(config/"settings.json").get("projects", []):
+                repos.setdefault(repo, f"repo-{len(repos)}.bundle")
+        for provenance in STATE.glob("releases/*/*/provenance.json"):
+            for p in provenance.parent.rglob("*"):
+                if p.is_symlink() or not p.is_dir():
+                    save(p, state/p.relative_to(STATE))
+        for repo, name in repos.items():
+            subprocess.run(["git", "-C", repo, "bundle", "create", root/name, "--all"], check=True)
+    (root/"repositories.json").write_text(json.dumps(repos))
+    (root/"manifest.json").write_text(json.dumps(dict(version=1, files=inventory(root)), sort_keys=True))
+
+def verify(root):
+    manifest = read(root/"manifest.json")
+    if manifest["version"] != 1 or inventory(root) != manifest["files"]:
+        raise ValueError("snapshot integrity check failed")
+
+def publish(dest, writer):
+    dest = dest.absolute()
+    if dest.exists() or dest.is_symlink():
+        raise ValueError("destination already exists")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        root = Path(tmp)/"snapshot"
+        root.mkdir()
+        writer(root)
+        verify(root)
+        subprocess.run(["mv", "-T", "--no-clobber", "--", root, dest], check=True)
+        if root.exists():
+            raise ValueError("destination already exists")
+
+def restore(src, dest):
+    verify(src)
+    if dest.resolve().is_relative_to(src.resolve()):
+        raise ValueError("restore outside the snapshot")
+    publish(dest, lambda root: shutil.copytree(src, root, dirs_exist_ok=True, symlinks=True))
+
+def drill(src, altar):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)/"recovered"
+        restore(src, root)
+        repos = read(root/"repositories.json")
+        records = list(jobs(root/"state/altar"))
+        for i, (repo, name) in enumerate(repos.items()):
+            if not re.fullmatch(r"repo-[0-9]+\.bundle", name):
+                raise ValueError("invalid bundle path")
+            mirror = Path(tmp)/str(i)
+            subprocess.run(["git", "clone", "--quiet", "--mirror", root/name, mirror], check=True)
+            for job, _ in records:
+                if job["repo"] == repo:
+                    for oid in (job["base"], job["commit"]):
+                        if oid:
+                            subprocess.run(["git", "-C", mirror, "cat-file", "-e", "--", oid+"^{commit}"], check=True)
+        if any(j["repo"] not in repos for j, _ in records):
+            raise ValueError("missing repository")
+        env = dict(os.environ, XDG_STATE_HOME=str(root/"state"), XDG_CONFIG_HOME=str(root/"config"))
+        report = json.loads(subprocess.check_output([altar, "dashboard"], env=env))
+        if sum(row["attempts"] for row in report) != len(records):
+            raise ValueError("dashboard job count mismatch")
+        print(json.dumps(dict(snapshot=str(src), jobs=len(records), repositories=len(repos), drill="passed")))
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--altar", default="altar")
+    cmds = parser.add_subparsers(dest="cmd", required=True)
+    cmds.add_parser("notify").add_argument("--desktop", action="store_true")
+    for cmd in ["backup", "restore", "drill", "maintain"]:
+        sub = cmds.add_parser(cmd)
+        sub.add_argument("path", type=Path)
+        if cmd == "restore":
+            sub.add_argument("destination", type=Path)
+    a = parser.parse_args()
+    if a.cmd == "notify":
+        return notify(a.desktop)
+    if a.cmd == "restore":
+        return restore(a.path, a.destination)
+    if a.cmd == "drill":
+        return drill(a.path, a.altar)
+    dest = a.path.resolve()
+    if any(dest.is_relative_to(p.resolve()) for p in (STATE, CONFIG)):
+        parser.error("store backups outside Altar data")
+    if a.cmd == "maintain":
+        dest /= datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    publish(dest, write_snapshot)
+    if a.cmd == "maintain":
+        drill(dest, a.altar)
+    else:
+        print(dest)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"altar-ops: {error}")

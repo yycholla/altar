@@ -1,0 +1,8 @@
+[Unit]
+Description=Snapshot Altar and exercise recovery in isolation
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/.local/bin/altar-ops --altar %h/.local/bin/altar maintain %h/.local/share/altar-backups
+NoNewPrivileges=true

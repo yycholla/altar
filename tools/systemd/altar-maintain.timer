@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Altar backup and recovery drill
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
