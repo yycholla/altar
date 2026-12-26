@@ -79,6 +79,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
     if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
+        "deploy" => if valid_version(o.text) && valid_version(o.key) { .Some(["deploy",o.job.clone(),o.text.clone(),"--environment",o.key.clone()]) } else { .None }
         "release" => if valid_version(o.text) { .Some(["release",o.job.clone(),o.text.clone()]) } else { .None }
         "delivery" => if !o.text.trim().is_empty() && (o.key == "delivered" || o.key == "failed" || o.key == "reverted") { .Some(["delivery",o.job.clone(),o.key.clone(),"--reason",o.text.clone()]) } else { .None }
         "recover" => .Some(["recover",o.job.clone()])

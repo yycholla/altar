@@ -123,12 +123,13 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
     let c = std.sys.command(program)
     c.args = args.clone()
     c.timeout_ns = 20_000_000_000
-    if (o.verb == "merge" || o.verb == "delivery") && !operator.is_empty() {
+    if (o.verb == "merge" || o.verb == "delivery" || o.verb == "deploy") && !operator.is_empty() {
         c = std.sys.command("/usr/bin/env")
         c.args = ["ALTAR_OPERATOR=$operator",program.clone()]
         for a in args { c.args.push(a.clone()) }
         c.timeout_ns = 20_000_000_000
     }
+    if o.verb == "deploy" { c.timeout_ns = 180_000_000_000 }
     if o.verb == "agents" || o.verb == "judge" || o.verb == "release" {
         // The answer shows up in the state folder.
         c = std.sys.command("/usr/bin/setsid")

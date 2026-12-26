@@ -6,7 +6,7 @@ priv enum Action {
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     QualityReport, InspectPolicy, Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
-    Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
+    Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
     Stop, Recover, Rejudge, Judge, Merge, Confirm(bool), Again, List,
 }
 
@@ -120,6 +120,7 @@ priv struct Desk {
     priv version: ui.TextField = ui.TextField {}
     priv evidence: ui.TextField = ui.TextField {}
     priv publishing: bool = false, priv can_publish: bool = true
+    priv environment: ui.TextField = ui.TextField {}
     priv publication: str = "", priv releases: Vec<str> = []
     priv adding: ui.TextField = ui.TextField {}
     /// Whether a folder is being looked for in the settings, and where. Nothing leaves that to the disk.
@@ -217,6 +218,7 @@ priv fn open_job(mut s: Desk, id: str) {
     s.publishing = false
     s.publication = ""
     s.releases = []
+    s.environment.set("")
     s.report = GateReport {}
     s.gated = ""
     s.gating = false
@@ -418,6 +420,12 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Submit => return submit(mut s)
         .Version(change) => { let _ = s.version.apply_change(change) }
         .Evidence(change) => { let _ = s.evidence.apply_change(change) }
+        .Environment(change) => { let _ = s.environment.apply_change(change) }
+        .Deploy => {
+            let .Some(row) = current(s) else { return .None }
+            if !s.can_publish || row.stage != .Merged || s.waiting || !s.releases.contains(s.version.value) || !valid_version(s.environment.value) { return .None }
+            return .Some(Order { verb: "deploy", job: s.open.clone(), text: s.version.value.clone(), key: s.environment.value.clone() })
+        }
         .Release => {
             let .Some(row) = current(s) else { return .None }
             if !s.can_publish || row.stage != .Merged || s.publishing || !valid_version(s.version.value) { return .None }

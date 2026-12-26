@@ -275,7 +275,12 @@ priv fn release_panel(s: Desk, width: f32, mut v: ui.View<Action>) {
     }
     if !s.publishing {
         v.text_field("version","Version, e.g. 1.2.0",s.version,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.version.value.is_empty()) }) { move change => .Version(move change) }
-        if valid_version(s.version.value) {
+        if s.releases.contains(s.version.value) {
+            v.text_field("environment","Target environment",s.environment,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.environment.value.is_empty()) }) { move change => .Environment(move change) }
+            if valid_version(s.environment.value) && !s.waiting {
+                v.row("promote",ui.Box {}) { mut v => action(mut v,s.print,"deploy","Deploy ${s.version.value} to ${s.environment.value}",true,.Deploy) }
+            }
+        } else if valid_version(s.version.value) {
             v.row("publish",ui.Box {}) { mut v => action(mut v,s.print,"release","Validate and build",true,.Release) }
         } else if !s.version.value.is_empty() {
             prose(mut v,"invalidVersion","Use letters, numbers or underscores. Dots and hyphens may follow the first character. Limit 80 characters.",accent())

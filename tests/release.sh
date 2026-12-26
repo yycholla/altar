@@ -105,6 +105,35 @@ assert p['integrated_checks'] == ['adopted']
 assert p['outcome'] == 'ask' and p['validated_at'] >= p['merged_at']
 PY
 expect_code 2 release demo v1
+if [[ ${SIGNED:-0} == 1 ]]; then
+    cat > "$policy.deploy.json" <<JSON
+{"installer":"$installer","environments":{
+ "stage":{"repo":"$PWD","prefix":"$tmp/stage","signers":"$tmp/trusted","health":["/usr/bin/true"]},
+ "prod":{"from":"stage","repo":"$PWD","prefix":"$tmp/prod","signers":"$tmp/trusted","adapter":["/bin/sh","-c","echo \$ALTAR_EVENT >> events"],"health":["/usr/bin/grep","-q","v1","current/provenance.json"]}
+}}
+JSON
+    expect_code 2 deploy demo v1 --environment prod
+    test ! -e "$tmp/prod/current"
+    expect_code 0 deploy demo v1 --environment stage
+    expect_code 0 deploy demo v1 --environment prod
+    old=$(readlink "$tmp/prod/current")
+    # Emulate another signed build that fails only in prod.
+    cp -r "$bundle" "$(dirname "$bundle")/v2"
+    (
+        cd "$(dirname "$bundle")/v2"
+        sed -i 's/"version": "v1"/"version": "v2"/' provenance.json
+        sha256sum $(cut -c67- SHA256SUMS) > new && mv new SHA256SUMS
+        rm SHA256SUMS.sig
+        ssh-keygen -Y sign -f "$tmp/key" -n altar-release SHA256SUMS
+    )
+    expect_code 0 deploy demo v2 --environment stage
+    expect_code 2 deploy demo v2 --environment prod
+    test "$old" = "$(readlink "$tmp/prod/current")"
+    test "$(tail -1 "$tmp/prod/events")" = rollback
+    grep -q '"outcome":"reverted"' "$job"
+    test "$(cat "$tmp/prod/.healthy")" = "$(basename "$old")"
+    mv "$(dirname "$bundle")/v2" "$tmp/simulated"
+fi
 git commit -qm moved --allow-empty
 expect_code 2 release demo v2
 grep -q "target branch has moved" "$(dirname "$job")/release.json"

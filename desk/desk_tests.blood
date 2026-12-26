@@ -249,3 +249,10 @@ test "new tasks send structured checks and review criteria separately from chat"
     settle(mut s,o,"")
     assert s.criteria.is_empty()
 }
+
+test "deployment orders use separate environment and version arguments" {
+    let o = Order { verb: "deploy", job: "a", text: "v1", key: "staging" }
+    assert order_args(o) == .Some(["deploy","a","v1","--environment","staging"])
+    o.key = "../prod"
+    assert order_args(o) is .None
+}

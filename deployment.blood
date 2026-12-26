@@ -1,0 +1,25 @@
+namespace altar
+pub struct Target { pub version: str, pub environment: str }
+
+@derive(std.Json)
+priv struct DeploymentConfig { priv installer: str }
+
+/// The installer and environment definitions are controlled by the operator.
+pub fn deploy(tools: Tools, state: str, id: str, target: Target, operator: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+    let (version,environment) = (target.version.clone(),target.environment.clone())
+    let j = load_job(state,id)?
+    if j.id != id || j.status != "merged" || j.merge_verdict is .None || !version_ok(version) || !version_ok(environment) {
+        fail Broken { why: "expected a merged job, version and --environment NAME" }
+    }
+    let path = "${tools.policy_path}.deploy.json"
+    let raw = std.sys.Fs.read_text(path)?
+    let config = std.json.decode<DeploymentConfig>(raw) catch { std.json.Bad { .. } => fail Broken { why: "invalid deployment configuration" } }
+    if !config.installer.starts_with("/") { fail Broken { why: "expected an absolute installer path" } }
+    let cmd = std.sys.command(config.installer)
+    cmd.args = ["--deploy",path,environment.clone(),j.repo.clone(),id.clone(),version.clone(),j.commit.clone(),"--bundle","$state/releases/$id/$version"]
+    let out = std.sys.Process.run_status(cmd)?
+    let outcome = if out.status == .Code(0) { "delivered" } else if out.status == .Code(10) { "reverted" } else { "failed" }
+    let reason = "$environment · $version · ${out.stdout.trim()}"
+    delivery(state,id,Delivery { outcome: outcome.clone(), reason: reason.clone(), operator: operator.clone(), at: now() })?
+    if outcome != "delivered" { fail Broken { why: "$outcome · $reason ${out.stderr.trim()}" } }
+}
