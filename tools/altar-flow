@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Gate a task graph and prepare one integration branch without advancing the target."""
+import argparse
+import concurrent.futures
+import graphlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import uuid
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+
+def revision(repo, ref):
+    return git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+
+
+def combine(repo, commits):
+    head, *others = commits
+    for other in others:
+        if head == other:
+            continue
+        tree = git(repo, "merge-tree", "--write-tree", head, other)
+        head = git(repo, "-c", "user.name=Altar", "-c", "user.email=altar@localhost",
+                   "commit-tree", tree, "-p", head, "-p", other, "-m", "Combine gated tasks")
+    return head
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("plan", type=Path)
+    p.add_argument("--repo", type=Path, default=Path.cwd())
+    p.add_argument("--altar", default="altar")
+    p.add_argument("--workers", type=int, choices=range(1, 9), default=2)
+    p.add_argument("--run-agents", action="store_true", help="Permit billable runs using project settings")
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args()
+    repo = args.repo.resolve()
+    plan = json.loads(args.plan.read_text())
+    target = plan.get("target", "main")
+    git(repo, "check-ref-format", "--branch", target)
+    ref = "refs/heads/" + target
+    base = revision(repo, ref)
+    tasks = plan["tasks"]
+    if not isinstance(tasks, dict) or not tasks:
+        p.error("expected a nonempty tasks object")
+    deps = {}
+    for name, task in tasks.items():
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or set(task)-{"needs", "commit", "prompt", "checks"}:
+            p.error("invalid task " + name)
+        needs = task.get("needs", [])
+        if not isinstance(needs, list) or set(needs)-tasks.keys() or len(set(needs)) != len(needs):
+            p.error("invalid dependencies for " + name)
+        deps[name] = needs
+        if ("commit" in task) == ("prompt" in task):
+            p.error("choose commit or prompt for " + name)
+        if "commit" in task:
+            task["commit"] = revision(repo, task["commit"])
+        elif not args.run_agents and not args.dry_run:
+            p.error("prompts require --run-agents")
+        if not isinstance(task.get("checks", []), list) or any(not isinstance(c, dict) or not c.get("name") or not c.get("run") for c in task.get("checks", [])):
+            p.error("checks must be a list")
+    sorter = graphlib.TopologicalSorter(deps)
+    sorter.prepare()
+    if args.dry_run:
+        while sorter:
+            wave = sorter.get_ready()
+            print(json.dumps(wave))
+            sorter.done(*wave)
+        return 0
+
+    def invoke(verb, subject, parent, names):
+        checks = [dict(c, name=n+" - "+c["name"]) for n in names for c in tasks[n].get("checks", [])]
+        cmd = [args.altar, verb, subject, "--base", parent, "--repo", repo, "--json"]
+        with tempfile.TemporaryDirectory() as tmp:
+            if checks:
+                spec = Path(tmp)/"spec.json"
+                spec.write_text(json.dumps({"checks": checks}))
+                cmd.extend(["--spec", spec])
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE)
+        if proc.returncode not in (0, 1, 3, 5):
+            proc.check_returncode()
+        data = json.loads(proc.stdout)
+        job = data.get("job", {})
+        verdict = data.get("verdict", data) or {}
+        return dict(outcome=verdict.get("outcome", job.get("status", "failed")),
+                    commit=job.get("commit", subject if verb == "gate" else ""),
+                    job=job.get("id"), base=parent, asks=verdict.get("asks", []),
+                    fails=verdict.get("fails", []))
+
+    def execute(name, parents):
+        try:
+            parent = combine(repo, parents) if parents else base
+            task = tasks[name]
+            if "commit" in task:
+                commit = task["commit"]
+                # A prepared candidate must include all its dependencies.
+                for ancestor in parents or [base]:
+                    git(repo, "merge-base", "--is-ancestor", ancestor, commit)
+                return invoke("gate", commit, base, [name])
+            if len(parents) > 1:
+                joined = invoke("gate", parent, base, deps[name])
+                if joined["outcome"] != "pass":
+                    return joined
+            return invoke("run", task["prompt"], parent, [name])
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            return dict(outcome="error", error=str(exc))
+
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        active = {}
+        while sorter:
+            for name in sorter.get_ready():
+                if any(results[d]["outcome"] != "pass" for d in deps[name]):
+                    results[name] = dict(outcome="blocked")
+                    sorter.done(name)
+                else:
+                    parents = [results[d]["commit"] for d in deps[name]]
+                    active[pool.submit(execute, name, parents)] = name
+            if active:
+                done, _ = concurrent.futures.wait(active, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    name = active.pop(future)
+                    results[name] = future.result()
+                    sorter.done(name)
+    report = dict(base=base, target=target, tasks=results, outcome="blocked")
+    if all(t["outcome"] == "pass" for t in results.values()):
+        tips = sorted(tasks.keys()-{d for parents in deps.values() for d in parents})
+        try:
+            head = combine(repo, [results[n]["commit"] for n in tips])
+            verdict = invoke("gate", head, base, tasks)
+            report.update(outcome=verdict["outcome"], integration=verdict)
+            if verdict["outcome"] in ("pass", "ask"):
+                branch = "altar/integration-" + uuid.uuid4().hex[:12]
+                transaction = f"verify {ref} {base}\ncreate refs/heads/{branch} {head}\n"
+                subprocess.run(["git", "-C", repo, "update-ref", "--stdin"],
+                               input=transaction, text=True, check=True)
+                report["branch"] = branch
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            report.update(outcome="error", error=str(exc))
+    print(json.dumps(report, indent=2))
+    return {"pass": 0, "ask": 3}.get(report["outcome"], 1)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (KeyError, ValueError, TypeError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"altar-flow: {error}")

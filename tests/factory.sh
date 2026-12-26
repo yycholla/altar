@@ -9,6 +9,7 @@ if ! getent passwd "$(id -u)" >/dev/null; then
     exit
 fi
 tests/dashboard.sh
+tests/flow.sh
 tests/review.sh
 tests/retest.sh
 tests/evaluate.sh

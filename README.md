@@ -580,3 +580,17 @@ In Dashboard, open a project's Quality report. The same evidence is in `altar me
 Manual backups require idle jobs and available absolute repository paths. Scheduled maintenance records active or interrupted job IDs and unavailable or relative repository paths in `gaps.json`. It keeps the other finished records, verifies the available bundles and labels that drill `partial` in the service journal. Inspect those gaps before relying on the snapshot. A corrupt file or missing commit in an included bundle still fails the drill.
 
 A timer can use a dedicated retention policy by setting `XDG_CONFIG_HOME` in the prune service only. Put `{"log_retention_days":30}` in that directory's `altar/policy.json` for 30-day expiry. Keep the normal state directory. This leaves the policy used to validate existing verdicts unchanged.
+
+## Coordinated tasks
+
+`tools/altar-flow plan.json --repo DIR --dry-run` validates dependencies and lists runnable groups. Remove `--dry-run` to judge prepared commits. The default is two workers. Only add `--run-agents` to authorize potentially billable prompt tasks, each with its own project settings and limits. Keep plans under operator control. Checks are shell commands run by Altar in its sandbox.
+
+```json
+{"target":"main","tasks":{
+  "parser":{"commit":"candidate-parser","checks":[{"name":"parser","run":"blood test -k parser"}]},
+  "docs":{"commit":"candidate-docs"},
+  "example":{"needs":["parser","docs"],"prompt":"Add an example of the new syntax."}
+}}
+```
+
+Prepared commits must descend from their dependencies. A prompt starts on the combined dependency commits. A failed check, conflict or review request blocks dependent tasks. Independent tasks can finish. The final candidate runs the full gate and all planned acceptance checks against the original target. A pass or review request produces a new `altar/integration-*` branch only if the target still matches. Inspect the JSON for job IDs, candidate SHA, checks and review requests. The tool never updates the target or your checkout. Exit 0 means ready for human review, 3 means explicit approval required and other nonzero results mean blocked or invalid.
