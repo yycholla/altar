@@ -8,7 +8,7 @@ pub const RULES: u64 = 6
 pub struct Subject { pub spec: str = "", pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str, pub assay_sha256: str = "" }
 
 @derive(std.Json)
-pub struct Verdict { pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
+pub struct Verdict { pub observations: Vec<Observation> = [], pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
 
 /// The gate could not run, which says nothing about the commit.
 @derive(Show)
@@ -195,7 +195,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     }
     r.ended = now()
     r.save(notes)?
-    Verdict { base_claims: before, claims: candidate, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
+    Verdict { observations: observations(r), base_claims: before, claims: candidate, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
 }
 
 priv fn record_path(state: str, s: Subject) -> str { "$state/${s.commit}-${s.base}.json" }

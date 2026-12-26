@@ -322,7 +322,7 @@ After building the CLI, run `tests/merge.sh` for a disposable Git integration te
 
 ## Project metrics
 
-`altar metrics --repo DIR` returns local JSON for finished attempts. Select a project in desk settings for a summary. First-pass counts include original tasks with a recorded first verdict. Rejudging preserves that verdict. A changed verdict can also follow policy or tool changes, so it does not establish flakiness. Review seconds count from the first verdict to merge for timed merges. Proof counts cover the latest recorded claims per attempt. Reported dollars per merge divide all reported spend, including failed work, by merged jobs. Unpriced attempts are counted separately. Older records without timing or first verdicts stay out of those denominators.
+`altar metrics --repo DIR` returns local JSON for finished attempts. Select a project in desk settings for a summary. First-pass counts include original tasks with a recorded first verdict. Rejudging preserves that verdict. The `unstable` list and desk gate flag checks and tests that switched between passing and failing on consecutive judgments of one job with identical commit, base, toolchain, rules, policy, verifier and specification. Skips and approval requests are excluded. These signals warrant investigation. They do not establish a cause. Review seconds count from the first verdict to merge for timed merges. Proof counts cover the latest recorded claims per attempt. Reported dollars per merge divide all reported spend, including failed work, by merged jobs. Unpriced attempts are counted separately. Older records without timing or first verdicts stay out of those denominators.
 
 ## Coming from Foundry
 

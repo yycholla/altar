@@ -4,6 +4,7 @@ namespace altar
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
     pub first_outcome: str = "", pub first_judged_at: u64 = 0,
     pub last_outcome: str = "", pub changed_verdicts: u64 = 0,
     pub repair: bool = false,
@@ -251,6 +252,7 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
     }
     j.claims = v.claims.clone()
     j.base_claims = v.base_claims.clone()
+    j.observe(v)
     j.judged_subject = std.json.encode(v.subject)
     j.record_outcome(v.outcome, j.ended)
     j.fails = v.fails.clone()
@@ -296,6 +298,7 @@ pub fn judge_again(state: str, id: str, tools: Tools) -> Verdict needs { std.sys
     let k = load_job(state, id)?
     k.claims = v.claims.clone()
     k.base_claims = v.base_claims.clone()
+    k.observe(v)
     k.judged_subject = std.json.encode(v.subject)
     k.record_outcome(v.outcome, now())
     k.fails = v.fails.clone()

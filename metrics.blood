@@ -3,6 +3,7 @@ namespace altar
 /// A local snapshot for one repository. Missing historical observations stay out of denominators.
 @derive(std.Json)
 pub struct Metrics {
+    pub unstable: Vec<str> = [],
     pub repo: str, pub attempts: u64 = 0, pub repairs: u64 = 0, pub follow_ups: u64 = 0,
     pub initial_judgments: u64 = 0, pub first_passes: u64 = 0,
     pub merged: u64 = 0, pub approvals: u64 = 0,
@@ -24,6 +25,7 @@ priv fn Metrics.include(mut m: Metrics, j: Job) {
     if j.cost_usd > 0.0 { m.reported_usd += j.cost_usd } else { m.unpriced += 1 }
     m.tokens += j.tokens
     m.changed_verdicts += j.changed_verdicts
+    for name in j.unstable { if !m.unstable.contains(name) { m.unstable.push(name.clone()) } }
     for c in j.claims {
         m.claims += 1
         if c.status == "proved" { m.proved += 1 }
@@ -45,6 +47,7 @@ pub fn metrics(state: str, repo: str) -> Metrics needs { std.sys.Fs } fails { st
             m.include(load_job(state, entry.name)?)
         }
     }
+    m.unstable.sort()
     if m.merged > 0 { m.reported_usd_per_merge = .Some(m.reported_usd / m.merged.to_f64()) }
     m
 }
@@ -80,4 +83,57 @@ test "metrics preserve first judgment and exclude unrelated and unfinished work"
         j.save("/s")?
         assert metrics("/s", "/p")?.attempts == 1
     }
+}
+
+/// Compare only completed observations under identical judgment inputs.
+@derive(std.Json)
+pub struct Observation { pub name: str, pub passed: bool }
+
+pub fn observations(r: GateReport) -> Vec<Observation> {
+    let out: Vec<Observation> = []
+    for x in r.rules {
+        if x.run.is_empty() || !(x.state == "pass" || x.state == "fail") { continue }
+        out.push(Observation { name: "check ${x.name}", passed: x.state == "pass" })
+    }
+    for t in r.tests {
+        if t.state == "pass" || t.state == "fail" {
+            out.push(Observation { name: "test ${t.name}", passed: t.state == "pass" })
+        }
+    }
+    out
+}
+
+pub fn Job.observe(mut j: Job, v: Verdict) {
+    let subject = std.json.encode(v.subject)
+    if j.observed_subject == subject {
+        let prior: Map<str, bool> = Map.new()
+        for x in j.observed { prior.insert(x.name.clone(), x.passed) }
+        for x in v.observations {
+            if prior.get_view(x.name) is .Some(passed) && passed != x.passed && !j.unstable.contains(x.name) {
+                j.unstable.push(x.name.clone())
+            }
+        }
+    }
+    j.observed_subject = subject
+    j.observed = v.observations.clone()
+}
+
+test "only comparable reruns identify unstable checks and tests" {
+    let j = Job { id: "a", repo: "/p", base: "b", commit: "c", branch: "b", status: "committed", task: "x", why: "", turns: 1, cost_usd: 0.5 }
+    let r = GateReport { rules: [Rule { name: "build", about: "", run: "make", state: "pass" }], tests: [TestRun { name: "tiny", state: "fail" }] }
+    let v = Verdict { subject: Subject { commit: "c", base: "b", blood: "1", policy: "{}", rules: 1 }, observations: observations(r), outcome: "fail", fails: [], asks: [] }
+    j.observe(v)
+    v.subject.rules = 2
+    r.rules[0].state = "fail"
+    v.observations = observations(r)
+    j.observe(v)
+    assert j.unstable.is_empty()
+    r.rules[0].state = "pass"
+    r.tests[0].state = "pass"
+    v.observations = observations(r)
+    j.observe(v)
+    assert j.unstable == ["check build", "test tiny"]
+    r.rules[0].state = "skip"
+    r.tests[0].state = "gone"
+    assert observations(r).is_empty()
 }

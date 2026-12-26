@@ -208,6 +208,10 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 for i in 0..r.job.asks.len() { prose(mut v, "ask$i", "? ${r.job.asks[i]}", grey(249)) }
                 if !known && !r.job.commit.is_empty() { prose(mut v, "old", "This job was judged before the gate kept its details. Run the gate again to see each rule and test.", grey(150)) }
             }
+            if !busy && !r.job.unstable.is_empty() {
+                section(mut v,s.print,"unstable","Inconsistent results on rerun",width)
+                prose(mut v,"flips",listed(r.job.unstable),accent())
+            }
             if !busy && !r.job.review_report.is_empty() {
                 section(mut v, s.print, "review", "Independent review", width)
                 prose(mut v, "findings", r.job.review_report, grey(220))
