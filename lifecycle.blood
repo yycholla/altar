@@ -17,15 +17,20 @@ pub fn Job.live(j: Job) -> bool needs { std.sys.Fs } {
     !current.is_empty() && (j.owner.is_empty() || current == j.owner)
 }
 
-pub fn reserve(j: Job, state: str, cap: u64) needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+pub fn reserve(j: Job, state: str, cap: u64, ceiling: f64 = 0.0) needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
     std.sys.Fs.with_lock("$state/start.lock", .Exclusive) {
-        if cap > 0 {
+        if cap > 0 || ceiling > 0.0 {
+            let total = j.reserved_usd
             let count: u64 = 0
             for entry in std.sys.Fs.list("$state/jobs")? {
-                let .Ok(other) = try load_job(state, entry.name) else { continue }
+                if !std.sys.Fs.exists("$state/jobs/${entry.name}/job.json")? { continue }
+                let other = load_job(state, entry.name)?
+                if other.cost_usd < 0.0 || other.reserved_usd < 0.0 { fail Broken { why: "invalid job cost" } }
+                total += if other.status == "running" || other.incomplete_cost || other.cost_usd == 0.0 { other.reserved_usd } else { other.cost_usd }
                 if other.status == "running" && other.live() { count += 1 }
             }
-            if count >= cap { fail Broken { why: "all $cap agent slots are in use" } }
+            if ceiling > 0.0 && total > ceiling { fail Broken { why: "cumulative spending ceiling exceeded" } }
+            if cap > 0 && count >= cap { fail Broken { why: "all $cap agent slots are in use" } }
         }
         j.save(state)?
     }?
@@ -85,6 +90,7 @@ test "admission counts only live jobs and recovery refuses a living owner" {
         let pid = std.sys.Process.pid().to_u64()
         let j = Job { id: "a", status: "running", task: "test", repo: "", base: "", branch: "", commit: "", why: "", cost_usd: 0.0, turns: 0, pid, owner: owner(pid) }
         assert !j.owner.is_empty()
+        j.reserved_usd = 1.0
         reserve(j, state, 1)?
         let living: Option<Job> = try recover(state,"a")
         assert living is .None
@@ -92,6 +98,8 @@ test "admission counts only live jobs and recovery refuses a living owner" {
         second.id = "b"
         let blocked: Option<bool> = try { reserve(second, state, 1)?; true }
         assert blocked is .None
+        let over: Option<bool> = try { reserve(second, state, 2, 1.5)?; true }
+        assert over is .None
         j.owner = "previous-boot"
         j.save(state)?
         reserve(second, state, 1)?
@@ -104,4 +112,40 @@ test "admission counts only live jobs and recovery refuses a living owner" {
         let saved = recover(state, "a")?
         assert saved.status == "committed" && saved.commit == "candidate" && saved.outcome.is_empty() && saved.judged_subject.is_empty()
     }
+}
+
+/// Never follow a job or review link, and keep the verdict and job record intact.
+pub fn prune_logs(state: str, days: u64) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    if days == 0 || !std.sys.Fs.exists("$state/jobs")? { return 0 }
+    let stamp = now()
+    let script = r#"
+import os,sys
+flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+job=os.open(sys.argv[1],flags)
+removed=0
+for name in ['.', 'review']:
+    try: directory=os.open(name,flags,dir_fd=job)
+    except FileNotFoundError: continue
+    for file in ['agent.jsonl','agent.jsonl.err']:
+        try: os.unlink(file,dir_fd=directory)
+        except FileNotFoundError: continue
+        removed+=1
+print(removed)
+"#
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let count = 0u64
+        for entry in std.sys.Fs.list("$state/jobs")? {
+            let path = "$state/jobs/${entry.name}"
+            if !std.sys.Fs.exists("$path/job.json")? { continue }
+            let j = load_job(state, entry.name)?
+            if j.working() || j.ended == 0 || j.ended > stamp || stamp - j.ended < days * 86400 { continue }
+            let cmd = std.sys.command("/usr/bin/python3")
+            cmd.args = ["-I","-c",script.clone(),path]
+            let out = std.sys.Process.run_status(cmd)?
+            if out.status != .Code(0) { fail Broken { why: "cannot expire logs: ${out.stderr.trim()}" } }
+            let n = std.num.parse_u64(out.stdout.trim()) ?? fail Broken { why: "bad expiry result [${out.stdout}]" }
+            count += n
+        }
+        count
+    }?
 }

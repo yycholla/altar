@@ -10,6 +10,8 @@ pub struct Policy {
     pub boundaries: Vec<Boundary> = [], pub benchmarks: Vec<Benchmark> = [], pub prove_changed: bool = false,
     pub profiles: Vec<str> = [], pub bundles: Vec<Bundle> = [],
     pub checks: Vec<Check> = [], pub guard: Vec<str> = [],
+    pub max_memory_mib: u64 = 0, pub max_disk_mib: u64 = 0,
+    pub max_spend_usd: f64 = 0.0, pub log_retention_days: u64 = 0,
     pub max_agents: u64 = 0,
     pub max_log_mib: u64 = 64, pub max_file_mib: u64 = 0, pub max_address_mib: u64 = 0,
     pub max_minutes: u64 = 1440, pub max_budget: f64 = 1000.0,
@@ -29,6 +31,14 @@ pub fn policy(tools: Tools) -> Policy needs { std.sys.Fs } fails { Broken, std.s
     }
     if p.max_log_mib == 0 || p.max_log_mib > 64 || p.max_file_mib > 1_048_576 || p.max_address_mib > 1_048_576 {
         fail Broken { why: "$path: invalid resource limit" }
+    }
+    for limit in [p.max_memory_mib, p.max_disk_mib] {
+        if limit > 0 && (p.max_agents == 0 || limit < p.max_agents || limit > 1_048_576) {
+            fail Broken { why: "$path: aggregate resources require max_agents and at least one MiB per slot" }
+        }
+    }
+    if !(p.max_spend_usd >= 0.0 && p.max_spend_usd <= 1.0e9) || p.log_retention_days > 36500 {
+        fail Broken { why: "$path: invalid spend or retention limit" }
     }
     let _ = combine(p, Project {})?
     p

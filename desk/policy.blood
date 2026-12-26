@@ -9,7 +9,17 @@ priv fn select_scope(mut s: Desk, dir: str) {
 @derive(std.Json)
 priv struct PolicyCheck { priv name: str, priv run: str, priv block: bool }
 @derive(std.Json)
+priv struct Boundary { priv caller: str, priv forbidden: str }
+@derive(std.Json)
+priv struct Benchmark { priv name: str, priv tolerance_percent: u64 }
+@derive(std.Json)
 priv struct Rules {
+    priv prove_changed: bool = false, priv deny_dependencies: Vec<str> = [],
+    priv boundaries: Vec<Boundary> = [], priv benchmarks: Vec<Benchmark> = [],
+    priv max_agents: u64 = 0, priv max_memory_mib: u64 = 0, priv max_disk_mib: u64 = 0,
+    priv max_spend_usd: f64 = 0.0, priv log_retention_days: u64 = 0,
+    priv max_log_mib: u64 = 0, priv max_file_mib: u64 = 0, priv max_address_mib: u64 = 0,
+    priv referee_path: str = "",
     priv checks: Vec<PolicyCheck>, priv guard: Vec<str>, priv profiles: Vec<str>,
     priv instructions: str = "", priv max_minutes: u64 = 0, priv max_budget: f64 = 0.0,
     priv prove: Vec<str> = [],
@@ -17,9 +27,28 @@ priv struct Rules {
 @derive(std.Json)
 priv struct PolicyView { priv base: str, priv root: Rules, priv project: Rules, priv effective: Rules }
 
+priv fn policy_checks(source: str, rules: Rules, mut lines: Vec<str>) {
+    if rules.prove_changed { lines.push("$source · prove changes and callers") }
+    for name in rules.deny_dependencies { lines.push("$source · deny dependency $name") }
+    for b in rules.boundaries { lines.push("$source · forbid ${b.caller} → ${b.forbidden}") }
+    for b in rules.benchmarks { lines.push("$source benchmark · ${b.name} · ${b.tolerance_percent}% tolerance") }
+}
+
 priv fn policy_summary(raw: str) -> str {
     let .Ok(p) = try std.json.decode<PolicyView>(raw) else { return raw.clone() }
     let lines: Vec<str> = ["Base ${p.base}", "Root limits · ${p.root.max_minutes} min · ${dollars(p.root.max_budget)}"]
+    let r = p.root
+    if r.max_agents > 0 { lines.push("Root · ${r.max_agents} agent slots") }
+    if r.max_spend_usd > 0.0 { lines.push("Root cumulative budget · ${dollars(r.max_spend_usd)}") }
+    if r.log_retention_days > 0 { lines.push("Root log retention · ${r.log_retention_days} days") }
+    if r.max_memory_mib > 0 { lines.push("Root agent memory · ${r.max_memory_mib} MiB") }
+    if r.max_disk_mib > 0 { lines.push("Root agent disk · ${r.max_disk_mib} MiB") }
+    if r.max_log_mib > 0 { lines.push("Root log · ${r.max_log_mib} MiB") }
+    if r.max_file_mib > 0 { lines.push("Root file · ${r.max_file_mib} MiB") }
+    if r.max_address_mib > 0 { lines.push("Root address space · ${r.max_address_mib} MiB") }
+    if !r.referee_path.is_empty() { lines.push("Root referee · AnTT") }
+    policy_checks("Root",p.root,mut lines)
+    policy_checks("Project",p.project,mut lines)
     if !p.root.instructions.is_empty() { lines.push("Root instructions · ${p.root.instructions}") }
     for c in p.effective.checks {
         let source = if p.root.checks.any({ x => x.name == c.name }) { "Root" } else if p.project.checks.any({ x => x.name == c.name }) { "Project" } else { "Profile" }

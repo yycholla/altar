@@ -3,6 +3,8 @@ namespace altar
 /// How to start the coding agent.
 pub struct Agent {
     pub max_log_bytes: u64 = 67_108_864, pub max_file_bytes: u64 = 0, pub max_address_bytes: u64 = 0,
+    pub memory_bytes: u64 = 0, pub disk_bytes: u64 = 0, pub runtime: str = "",
+    pub prior_dir: str = "",
     pub stop_home: str = "",
     pub instructions: str = "",
     pub harness: Harness = .Claude,
@@ -74,6 +76,14 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
         for arg in c.args { limited.args.push(arg.clone()) }
         c = move limited
     }
+    if a.memory_bytes > 0 {
+        let scope = std.sys.command("/usr/bin/systemd-run")
+        env.push("XDG_RUNTIME_DIR=${a.runtime}")
+        scope.args = ["--user","--quiet","--scope","--property=MemoryMax=${a.memory_bytes}","--property=MemorySwapMax=0","--","/usr/bin/env","-u","XDG_RUNTIME_DIR",
+            if a.max_file_bytes > 0 || a.max_address_bytes > 0 { "/usr/bin/prlimit" } else { "/usr/bin/bwrap" }]
+        for arg in c.args { scope.args.push(arg.clone()) }
+        c = move scope
+    }
     c.env = .Some(env)
     c
 }
@@ -113,9 +123,30 @@ priv fn listen(mut t: Talk, log: str, from: u64) -> u64 needs { std.sys.Fs } fai
     end
 }
 
+/// Include the original work tree while a reviewer runs in a second checkout.
+priv fn disk_exceeded(dir: str, home: str, a: Agent) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let limit = a.disk_bytes
+    if limit == 0 { return .None }
+    let c = std.sys.command("/usr/bin/du")
+    c.args = ["-sb","--total","--",dir.clone(),home.clone()]
+    if !a.prior_dir.is_empty() { c.args.push(a.prior_dir.clone()) }
+    c.env = .Some(["LC_ALL=C"])
+    c.timeout_ns = 5_000_000_000
+    let out = std.sys.Process.run_status(c)?
+    if out.status != .Code(0) { return .Some("cannot measure agent disk usage: ${out.stderr.trim()}") }
+    let used = 0u64
+    for line in out.stdout.lines() {
+        let pair = line.split("\t")
+        if pair.len() == 2 && pair[1] == "total" { let n = std.num.parse_u64(pair[0]) ?? 0; used = n }
+    }
+    if used == 0 { return .Some("missing disk usage total [${out.stdout}]") }
+    if used > limit { return .Some("the agent exceeded its disk limit ($used bytes, allowed $limit)") }
+    .None
+}
+
 /// Passes `task` and then each message from the inbox to the agent. When it has answered them all
 /// its input closes, which ends it. Returns why it was cut short, if it was.
-priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str, stop_home: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn converse(dir: str, cmd: std.sys.Command, a: Agent, task: str, home: str, stop_home: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let log = "$home/agent.jsonl"
     let opts = std.sys.SpawnOptions.piped()
     opts.stdin = .Pipe
@@ -134,6 +165,7 @@ priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str, stop_home
             // The end of the log is worth a look before the program's own end is.
             let gone = child.wait_within(if sent == 0 { 20_000_000 } else { 250_000_000 })?
             if excessive(log, a.max_log_bytes)? { cut = .Some("the agent exceeded its log limit"); break }
+            if disk_exceeded(dir, stop_home, a)? is .Some(reason) { cut = .Some(reason.clone()); break }
             read = listen(mut t, log, read)?
             if gone is .Some(_) { break }
             if std.sys.Fs.exists("$stop_home/stop")? { cut = .Some("you stopped the agent"); break }
@@ -168,8 +200,10 @@ pub fn run_agent(tools: Tools, a: Agent, task: str, dir: str, home: str) -> Repl
     let name = a.host.split(":")[0].clone()
     std.sys.write_text("$dir/hosts", "127.0.0.1 localhost $name\n")?
     if !a.login.is_empty() { std.sys.write_text("$dir/login", a.login)? }
+    let stop_home = if a.stop_home.is_empty() { home.clone() } else { a.stop_home.clone() }
+    if disk_exceeded(dir, stop_home, a)? is .Some(reason) { fail Broken { why: reason.clone() } }
     let tunnel = open_tunnel(a.host, dir)?
-    let ended = try converse(agent_box(tools, a, dir), a, task, home, if a.stop_home.is_empty() { home } else { a.stop_home })
+    let ended = try converse(dir, agent_box(tools, a, dir), a, task, home, stop_home)
     tunnel.abort()
     let cut = ended?
     let log = "$home/agent.jsonl"
