@@ -439,6 +439,9 @@ test "archive actions respect busy jobs and scoped settings" {
     assert order_args(s.order) == .Some(["set","auto_archive","on","--repo","/p"])
     let p = Prefs { overrides: [Override { repo: "/p", key: "auto_archive", value: "on" }] }
     assert defaults_for(p,"/p").auto_archive && !defaults_for(p,"/q").auto_archive
+    assert std.json.decode<Prefs>("{}")?.auto_rebase
+    p.overrides = [Override { repo: "/p", key: "auto_rebase", value: "off" }]
+    assert !defaults_for(p,"/p").auto_rebase && defaults_for(p,"/q").auto_rebase
 }
 
 /// A missing final newline counts as a text edit, while binary files contribute only to file totals.

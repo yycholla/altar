@@ -58,7 +58,8 @@ echo extra >> answer
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Stub","total_cost_usd":0,"num_turns":1}'
 STUB
 chmod +x "$tmp/stub"
-bwrap --bind / / --dev /dev --proc /proc --ro-bind "$tmp/stub" /usr/bin/claude -- "$host" serve . --altar "$bin" --checks main --agents &
+# cleanup only reaches bwrap, so the server has to end with it.
+bwrap --die-with-parent --bind / / --dev /dev --proc /proc --ro-bind "$tmp/stub" /usr/bin/claude -- "$host" serve . --altar "$bin" --checks main --agents &
 server=$!
 ready "$HOME/.altar-host/default.sock"
 expect 2 "$host" local --name missing info

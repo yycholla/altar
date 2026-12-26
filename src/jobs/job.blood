@@ -710,7 +710,7 @@ priv fn replay(state: str, old: Job, after: str, base: str, resolved: str) -> Jo
     let commit = git_env(repo,altar_author(),["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
     let changes = change_counts(repo,base,commit)?
     Job {
-        forge: old.forge.clone(), id: key, repo, base: base.clone(), start: base.clone(), after: after.clone(), rebased: old.id.clone(), into: old.into.clone(),
+        forge: Forge { moved: false, note: "", ..old.forge.clone() }, id: key, repo, base: base.clone(), start: base.clone(), after: after.clone(), rebased: old.id.clone(), into: old.into.clone(),
         title: old.title.clone(), task: "Rebase and rerun gate", why: "Rebased ${old.branch} onto ${old.into}.", spec: old.spec.clone(),
         agent: old.agent.clone(), model: old.model.clone(), effort: old.effort.clone(), fast: old.fast,
         started: now(), status: "committed", branch, commit, changes: .Some(changes), cost_usd: 0.0, turns: 0,
