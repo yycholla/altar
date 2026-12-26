@@ -94,3 +94,10 @@ test "CLI help describes host, panel and the companion tools together" {
     assert USAGE.contains("web     serve the desk")
     assert USAGE.contains("flow, ops, pilot, verify  run the matching altar-* tool")
 }
+
+test "setup validates web options while web forwards them unchanged" {
+    assert parse(["setup","--user","owner","--port","0"]) is .None
+    let .Some(web) = parse(["web","--user","owner","--port","0"]) else { assert false; return }
+    assert web.more == ["--user","owner","--port","0"]
+    assert companion(web.verb) && !companion("setup")
+}
