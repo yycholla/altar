@@ -22,6 +22,13 @@ Package {
     // What the page's JavaScript calls.
     ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "desk_*"]
         // Only the programs color code. The page's module gets the colors from the server.
-        linux: Link { c_sources: ["syntax/tones.c", "syntax/src/parser.c", "syntax/src/scanner.c"], include_dirs: ["syntax/src"], libs: ["tree-sitter"] }
+        linux: Link {
+            c_sources: [
+                "syntax/tones.c", "syntax/blood/src/parser.c", "syntax/blood/src/scanner.c", "syntax/json/src/parser.c",
+                "syntax/typescript/src/parser.c", "syntax/typescript/src/scanner.c", "syntax/tsx/src/parser.c", "syntax/tsx/src/scanner.c",
+            ]
+            include_dirs: ["syntax/blood/src"]
+            libs: ["tree-sitter"]
+        }
     }
 }

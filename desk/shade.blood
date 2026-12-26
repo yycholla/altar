@@ -1,21 +1,46 @@
 namespace desk
 
-// The colors of Blood code. Tree-sitter finds them where the disk is read, which is the window
+// The colors of code. Tree-sitter finds them where the disk is read, which is the window
 // itself or the server behind the page, because the page's module has no C in it.
 
-pub extern service Grammar { fn tones(text: [u8], mut out: [u8]) = "desk_tones" }
+pub extern service Grammar { fn tones(language: [u8], text: [u8], mut out: [u8]) = "desk_tones" }
 
 /// The colors of a changed file or an edited test, a text for each line of both versions.
 @derive(std.Json)
 priv struct Shade { priv key: str, priv old: Vec<str> = [], priv new: Vec<str> = [] }
 
+/// The language of a file, by the end of its name or by the program that its first line names.
+/// Nothing if it is none that `tones.c` knows.
+priv fn language_of(path: str, first: str) -> str {
+    let parts = path.split("/")
+    let name = parts.pop() ?? ""
+    let ending = std.text.ascii_lower_str(name[name.rfind(".") ?? name.len()..name.len()].clone())
+    match ending {
+        ".blood" => return "blood"
+        ".py" | ".pyi" => return "python"
+        ".js" | ".mjs" | ".cjs" | ".jsx" => return "javascript"
+        ".ts" | ".mts" | ".cts" => return "typescript"
+        ".tsx" => return "tsx"
+        ".rs" => return "rust"
+        ".c" | ".h" => return "c"
+        ".sh" | ".bash" | ".bashrc" | ".bash_profile" | ".profile" => return "bash"
+        ".json" | ".jsonl" | ".jsonc" => return "json"
+        _ => {}
+    }
+    if !first.starts_with("#!") { return "" }
+    for (program,language) in [("python","python"),("bash","bash"),("/sh","bash"),(" sh","bash"),("node","javascript")] { if first.contains(program) { return language.clone() } }
+    ""
+}
+
 /// Says for each line which tone its stretches have, as a letter and a length: `b4h4` for
 /// `pub main`. `a` has none, and is left out at the end of a line.
-priv fn shade(lines: Vec<str>) -> Vec<str> needs { Grammar } {
-    if lines.is_empty() { return [] }
+priv fn shade(lines: Vec<str>, language: str) -> Vec<str> needs { Grammar } {
+    if lines.is_empty() || language.is_empty() { return [] }
     let text = whole(lines)
+    // Something that big was not written by hand, and would hold up everything else.
+    if text.len() > 1_000_000 { return [] }
     let tones = Vec.filled<u8>(text.len(),0)
-    Grammar.tones(std.bytes.of_str(text),mut tones)
+    Grammar.tones(std.bytes.of_str(language),std.bytes.of_str(text),mut tones)
     let out: Vec<str> = []
     let at: u64 = 0
     for l in lines {
@@ -40,12 +65,17 @@ priv fn shade(lines: Vec<str>) -> Vec<str> needs { Grammar } {
 }
 
 priv fn shade_files(patch: str) -> Vec<Shade> needs { Grammar } {
-    [Shade { key: f.path.clone(), old: shade(f.old), new: shade(f.new) } for f in split_files(patch) if f.path.ends_with(".blood")]
+    let out: Vec<Shade> = []
+    for f in split_files(patch) {
+        let (old,new) = (language_of(f.path,line_at(f.old,0)),language_of(f.path,line_at(f.new,0)))
+        if !old.is_empty() || !new.is_empty() { out.push(Shade { key: f.path.clone(), old: shade(f.old,old), new: shade(f.new,new) }) }
+    }
+    out
 }
 
 priv fn shade_tests(report: str) -> Vec<Shade> needs { Grammar } {
     let r = std.json.decode<GateReport>(report) catch { std.json.Bad { .. } => return [] }
-    [Shade { key: t.name.clone(), old: shade(t.before.lines()), new: shade(t.text.lines()) } for t in r.tests if !t.text.is_empty() || !t.before.is_empty()]
+    [Shade { key: t.name.clone(), old: shade(t.before.lines(),"blood"), new: shade(t.text.lines(),"blood") } for t in r.tests if !t.text.is_empty() || !t.before.is_empty()]
 }
 
 /// Line `n`, or nothing if there is none.
@@ -94,16 +124,39 @@ priv fn lift(n: u64, bright: bool) -> u8 { (if bright { n+(255-n)*2/5 } else { n
 
 test "Blood code gets its tones, also in a string over several lines and in half a file" {
     provide { Grammar } {
-        assert shade(["pub fn main() {}"]) == ["b7h4"]
-        assert shade(["fn f() { let s = \"one","fn two\" }","// fn"]) == ["b3h1a5b4a4e4","e7","c5"]
-        assert shade(["test \"x\" { assert 1 == 2 }"])[0].starts_with("b5e4a2b7f2a3f1")
+        assert shade(["pub fn main() {}"],"blood") == ["b7h4"]
+        assert shade(["fn f() { let s = \"one","fn two\" }","// fn"],"blood") == ["b3h1a5b4a4e4","e7","c5"]
+        assert shade(["test \"x\" { assert 1 == 2 }"],"blood")[0].starts_with("b5e4a2b7f2a3f1")
         // An agent that still works leaves such things.
-        assert shade(["fn broken( {","    let x = 12"])[1].contains("f2")
-        assert shade([]).is_empty() && shade(["",""]) == ["",""]
+        assert shade(["fn broken( {","    let x = 12"],"blood")[1].contains("f2")
+        assert shade([],"blood").is_empty() && shade(["",""],"blood") == ["",""]
     }
 }
 
-test "only Blood files are shaded, both versions of them" {
+test "each language gets its tones" {
+    provide { Grammar } {
+        // A language whose package is missing stays plain, so this also says which one to install.
+        assert shade(["def f(a): return \"x\" # é"],"python") == ["b4h1a5b7e4c4"]
+        assert shade(["const a = `x$${b.c}`; // d"],"javascript") == ["b6a4e2a6e1a2c4"]
+        assert shade(["interface A { b: number }"],"typescript") == ["b10g2a5g6"]
+        assert shade(["let a = <B c=\"d\">e</B>"],"tsx")[0].starts_with("b4a5g2d1a1e3")
+        assert shade(["fn f() -> u8 { 1 }"],"rust") == ["b3h1a6g3a2f1"]
+        assert shade(["int f(void) { return 1; }"],"c") == ["g4h1a1g4a4b7f1"]
+        assert shade(["f() { local a=1; } # b"],"bash") == ["h1a5b6a7c3"]
+        // A key looks different from a text.
+        assert shade(["{\"a\": \"b\", \"c\": 1}"],"json") == ["a1g3a2e3a2g3a2f1"]
+        assert shade(["let a = 1"],"cobol") == [""] && shade(["let a = 1"],"").is_empty()
+    }
+}
+
+test "a file's name says its language, or else its first line" {
+    for (path,language) in [("a/b.blood","blood"),("a.b/C.PY","python"),("x.test.tsx","tsx"),("a.d.ts","typescript"),(".bashrc","bash"),("a.json","json"),("a.md",""),("Makefile",""),("a.py/x",""),("",""),("a/","")] {
+        assert language_of(path,"let a = 1") == language
+    }
+    assert language_of("desk/build","#!/bin/bash") == "bash" && language_of("x","#!/usr/bin/env python3") == "python" && language_of("x","# nothing") == ""
+}
+
+test "only files in a known language are shaded, both versions of them" {
     provide { Grammar } {
         let all = shade_files("diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n-let\n+fn\ndiff --git a/y.blood b/y.blood\n--- a/y.blood\n+++ b/y.blood\n@@ -1 +1 @@\n-const A: u64 = 1\n+// gone\n")
         assert all.len() == 1 && all[0].key == "y.blood" && all[0].old[0].starts_with("b6") && all[0].new == ["c7"]
