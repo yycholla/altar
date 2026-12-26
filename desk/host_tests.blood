@@ -1,0 +1,334 @@
+namespace desk
+
+priv fn studio() -> Host { Host { server: "studio", session: "work", socket: "thing" } }
+
+/// A desk that shows a host with one job, over a local chat with the same name.
+priv fn linked(status: str, outcome: str, agents: bool, checks: str) -> Desk {
+    let s = bench("committed","pass")
+    s.now = 1000
+    s.hosts.all = [studio()]
+    show_host(mut s,.Some(studio()))
+    s.hosts.want_info = false
+    s.hosts.want_jobs = false
+    s.hosts.info = .Some(HostInfo { version: 1, repo: "/srv/thing", head: "0123456789abcdef", checks: checks.clone(), agents })
+    s.hosts.jobs = [HostJob { id: "a", title: "Remote thing", status: status.clone(), commit: "fedcba9876543210", outcome: outcome.clone(), started: 900 }]
+    s.hosts.listed = 990
+    s
+}
+
+priv fn remote_id() -> ui.Id { main_id().child("remote") }
+
+priv fn detail_of(s: Desk) -> Job { Job { id: "a", repo: "/srv/thing", commit: s.hosts.jobs[0].commit.clone(), status: s.hosts.jobs[0].status.clone(), outcome: s.hosts.jobs[0].outcome.clone(), ..s.rows[0].job.clone() } }
+
+/// Names and messages are data for altar-host. None of them may become an option of it.
+test "a call becomes the arguments of altar-host, and nonsense becomes nothing" {
+    let c = Call { host: studio(), method: "start", text: "--timeout 1" }
+    assert call_args(c) == Option.Some(["rex","--name=thing","--socket-dir=~/.altar-host","--timeout","7200","studio","work","start","--","--timeout 1"])
+    assert call_args(Call { host: studio(), method: "jobs" }) == Option.Some(["rex","--name=thing","--socket-dir=~/.altar-host","--timeout","20","studio","work","jobs"])
+    assert call_args(Call { host: studio(), method: "tell", job: "aB3", text: "x" }) == Option.Some(["rex","--name=thing","--socket-dir=~/.altar-host","--timeout","20","studio","work","tell","--","aB3","x"])
+    for bad in [
+        Call { host: studio(), method: "merge", job: "a" }
+        Call { host: studio(), method: "job", job: "../a" }
+        Call { host: studio(), method: "tell", job: "a", text: " \n" }
+        Call { host: studio(), method: "stop" }
+        Call { host: Host { server: "-S", session: "work" }, method: "info" }
+        Call { host: Host { server: "studio", session: "--help" }, method: "info" }
+        Call { host: Host { server: "studio", session: "a b" }, method: "info" }
+        Call { host: Host { server: "studio", session: "work", socket: "../x" }, method: "info" }
+        Call { host: Host { server: "studio", session: "work", socket: "" }, method: "info" }
+        Call { host: Host { server: "studio", session: "work", folder: "run/x" }, method: "info" }
+        Call { host: Host { server: "studio", session: "work", folder: "/a:/b" }, method: "info" }
+    ] { assert call_args(bad) is .None }
+    assert host_trouble(Host { server: "unix:///tmp/rex.sock", session: "1" }).is_empty()
+}
+
+/// The worst mistake would be to act here on what was meant for the other machine. The local chat
+/// has the same job name and could be merged, so any leak would produce an order.
+test "nothing done while a host is shown becomes an order for this machine" {
+    let s = linked("running","",true,"main")
+    open_host_job(mut s,"a")
+    s.tab = PR
+    s.confirm = true
+    s.draft = lay("local words",s.cols)
+    s.context_job = "a"
+    for msg in [
+        Action.Merge, .Confirm(true), .Stop, .Rejudge, .Judge, .Retest("t"), .Rebase, .Remote, .PublishRemote, .Upstream, .Sync, .Recover,
+        .Archive, .ArchiveChat("a"), .ClearWorktree, .ApprovePr, .AskChanges, .SaveRemark, .DropNow(0), .ApproveItem("package.blood changed",0),
+        .DecideCriteria(true), .Propose, .PickQueue("a"), .SubmitQueue, .Release, .Deploy, .Delivery("delivered"), .Setup, .Report("dashboard",""),
+        .ToggleDefault("auto_archive",true), .SaveInstructions, .Inherit("agent"), .Add("/p"), .Forget("/p"), .Choose(MODEL,"x"), .Choose(PROJECT,"/q"), .Menu(MODEL), .Typed,
+        .New, .Open("a"), .Again, .Submit, .Host(.Stop("a")), .Host(.Gate("HEAD")), .Host(.Refresh),
+    ] {
+        let _ = page_update(mut s,msg.clone(),ui.Cmds.new<Action>())
+        assert !s.waiting && !s.unsent && s.order.verb.is_empty() && !s.starting && !s.setup
+    }
+    assert s.open == "a" && s.confirm && s.queue.is_empty() && draft_text(s.draft) == "local words" && setting(s,PROJECT) == "/p"
+    assert [c.method.clone() for c in s.hosts.calls] == ["stop","gate"] && s.hosts.calls.all({ c => c.host == studio() })
+    // Back here, everything stands as it was left.
+    let _ = page_update(mut s,.Choose(HOSTS,""),ui.Cmds.new<Action>())
+    assert !on_host(s) && s.open == "a" && s.tab == PR
+}
+
+/// The host's grants and the job's state decide what is offered, on the smallest window too.
+test "a host offers only what it allows, and typing there stays there" {
+    provide { std.sys.Host, Grammar } {
+        for wide in [1360.0f32,960.0] {
+            for (agents,checks) in [(true,"main"),(false,"main"),(true,""),(false,"")] {
+                let s = linked("running","",agents,checks)
+                let book = ui.Scene.open<Action>(512,wide,860.0)
+                defer book.close()
+                let shell = ui.FakeShell {}
+                let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+                let send = remote_id().child("composer").child("box").child("foot").child("send")
+                let run = remote_id().child("home").child("page").child("gate").child("run")
+                assert book.rect_of(send).is_some() == agents && book.rect_of(run).is_some() == !checks.is_empty()
+                for id in [send,run] { if book.rect_of(id) is .Some(r) { assert r.x >= SIDE && r.x+r.w <= wide && r.y+r.h <= 860.0 } }
+                book.input_with(mut s,.Activate { id: ui.key("all").child("desk").child("side").child("jobs").child("joba") },draw,page_update)
+                assert s.hosts.open == "a" && s.hosts.want_job
+                s.hosts.detail = .Some(detail_of(s))
+                book.invalidate()
+                let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+                let stop = remote_id().child("bar").child("stop")
+                assert book.rect_of(stop).is_some() == agents && book.rect_of(send).is_some() == agents
+                // Another machine never offers what only its owner may do.
+                assert book.rect_of(bar().child("merge")).is_none() && book.rect_of(bar().child("judge")).is_none()
+                if !agents { continue }
+                assert host_method(s) == "tell"
+                book.input_with(mut s,.Focus { id: line_id(s,0) },draw,page_update)
+                for ch in "Use tabs".chars() { book.input_with(mut s,.Key { key: .Char { ch } },draw,page_update) }
+                assert draft_text(s.hosts.draft) == "Use tabs" && draft_text(s.draft).is_empty()
+                book.input_with(mut s,.Activate { id: send },draw,page_update)
+                assert s.hosts.calls.len() == 1 && s.hosts.calls[0].method == "tell" && s.hosts.calls[0].text == "Use tabs" && s.hosts.calls[0].job == "a"
+                assert draft_text(s.hosts.draft).is_empty() && !s.waiting
+            }
+        }
+    }
+}
+
+test "a message goes on where the job stands, and never to a job that is judged or proposed" {
+    for (status,outcome,method) in [("running","","tell"),("committed","fail","follow"),("stopped","","follow"),("merged","pass","follow"),("judging","",""),("merging","",""),("proposed","",""),("approved","","")] {
+        let s = linked(status,outcome,true,"")
+        open_host_job(mut s,"a")
+        assert host_method(s) == method
+    }
+    let s = linked("running","",true,"")
+    assert host_method(s) == "start"
+    // A job that the host does not know any more takes no message.
+    open_host_job(mut s,"b")
+    assert host_method(s).is_empty()
+}
+
+/// Work that costs money must not run twice because of a double click or a lost answer.
+test "a request is sent once, and a failed one gives its message back" {
+    let s = linked("committed","fail",true,"main")
+    open_host_job(mut s,"a")
+    s.hosts.draft = lay("Repair it",s.cols)
+    send_to_host(mut s)
+    let id = s.hosts.last
+    s.hosts.draft = lay("Repair it better",s.cols)
+    send_to_host(mut s)
+    assert s.hosts.calls.len() == 1 && s.hosts.note.contains("under way") && draft_text(s.hosts.draft) == "Repair it better"
+    // What is typed by now is not lost for it.
+    answer_call(mut s,id,"2","","altar-host: incomplete or oversized host message\n")
+    assert draft_text(s.hosts.draft) == "Repair it better" && s.hosts.calls[0].state == .Failed
+    assert s.hosts.note == s.hosts.calls[0].error
+    assert s.hosts.calls[0].error.contains("Nothing answered") && s.hosts.calls[0].error.contains("may have received")
+    s.hosts.draft = lay("",s.cols)
+    host_do(mut s,.Gate("HEAD"))
+    host_do(mut s,.Gate("HEAD"))
+    assert s.hosts.calls.len() == 2
+    send_to_host(mut s)
+    assert s.hosts.calls.len() == 2
+    s.hosts.draft = lay("Again",s.cols)
+    send_to_host(mut s)
+    // The answer comes while another machine is shown, so the message waits in its chat.
+    show_host(mut s,.None)
+    answer_call(mut s,s.hosts.last,"2","","Error: no session work\naltar-host: Rex could not open the forward")
+    let c = s.hosts.calls[s.hosts.calls.len()-1].clone()
+    assert c.error.contains("no session work") && !c.error.contains("may have received")
+    show_host(mut s,.Some(studio()))
+    open_host_job(mut s,"a")
+    assert draft_text(s.hosts.draft) == "Again"
+    // An answer that comes twice counts once.
+    answer_call(mut s,c.id,"0","{}","")
+    assert s.hosts.calls[s.hosts.calls.len()-1].state == .Failed
+}
+
+test "answers that come late or can't be read never show as another host's" {
+    let s = linked("running","",true,"main")
+    let jobs = "[{\"id\":\"b\",\"title\":\"\",\"status\":\"committed\",\"commit\":\"c\",\"outcome\":\"pass\",\"started\":5},{\"id\":\"../x\",\"title\":\"\",\"status\":\"\",\"commit\":\"\",\"outcome\":\"\",\"started\":9},{\"id\":\"n\",\"title\":\"new\",\"status\":\"running\",\"commit\":\"\",\"outcome\":\"\",\"started\":7}]"
+    assert ask_host(mut s,"jobs","","")
+    let id = s.hosts.last
+    show_host(mut s,.Some(Host { server: "other", session: "x" }))
+    answer_call(mut s,id,"0",jobs,"")
+    assert s.hosts.jobs.is_empty() && s.hosts.calls.is_empty() && s.hosts.trouble.is_empty()
+    assert ask_host(mut s,"jobs","","")
+    answer_call(mut s,s.hosts.last,"0",jobs,"")
+    assert [j.id.clone() for j in s.hosts.jobs] == ["n","b"]
+    // A failure keeps what was read before and says so.
+    assert ask_host(mut s,"jobs","","")
+    answer_call(mut s,s.hosts.last,"0","<html>","")
+    assert s.hosts.jobs.len() == 2 && !s.hosts.trouble.is_empty() && s.hosts.again == s.now+LOOK_FAILED
+    assert ask_host(mut s,"info","","")
+    answer_call(mut s,s.hosts.last,"0","{\"version\":2,\"repo\":\"/r\",\"head\":\"h\",\"checks\":\"\",\"agents\":true}","")
+    assert s.hosts.info is .None && s.hosts.trouble.contains("version 2")
+    let hint = host_error(Call { host: Host { folder: "/run/x", ..studio() }, method: "info" },"2","altar-host: [Errno 32] Broken pipe")
+    assert hint.contains("/run/x/thing.sock on studio") && !hint.contains("Errno")
+    assert host_error(Call { host: studio(), method: "info" },"127","sh: altar-host: not found").contains("checkout")
+}
+
+test "a verdict of a host is shown there and opens nothing for a merge here" {
+    provide { std.sys.Host, Grammar } {
+        let s = linked("committed","pass",true,"main")
+        host_do(mut s,.Gate("HEAD"))
+        answer_call(mut s,s.hosts.last,"1","{\"subject\":{\"commit\":\"fedcba9876543210\",\"base\":\"0123456789abcdef\",\"blood\":\"x\"},\"outcome\":\"fail\",\"fails\":[\"window tests failed\"],\"asks\":[],\"passed\":[\"lint\"]}","")
+        assert s.hosts.calls[0].state == .Done && s.hosts.calls[0].verdict.is_some() && s.hosts.want_jobs
+        assert s.rows[0].stage == .Ready && s.rows[0].job.fails.is_empty()
+        let book = ui.Scene.open<Action>(512,1360.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        let card = remote_id().child("home").child("page").child("calls").child("call1")
+        assert book.rect_of(card.child("fails")) is .Some(_) && book.rect_of(card.child("list")) is .None
+        book.input_with(mut s,.Activate { id: card.child("passed").child("toggle") },draw,page_update)
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        assert book.rect_of(card.child("list")) is .Some(_)
+        // A chat that began there goes on in the job that it became.
+        assert ask_host(mut s,"start","","New thing")
+        answer_call(mut s,s.hosts.last,"5","{\"job\":${std.json.encode(Job { id: "z", ..detail_of(s) })},\"verdict\":null}","")
+        assert s.hosts.open == "z" && s.open == "a"
+    }
+}
+
+/// The list of hosts opens from both views, and the browser has none, because its server can't reach one.
+test "hosts are chosen in the window and are absent from the page" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("committed","pass")
+        s.hosts.all = [studio()]
+        let book = ui.Scene.open<Action>(512,960.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let picker = ui.key("all").child("desk").child("side").child("host")
+        let choice = context_panel().child("list")
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        for (row,server) in [("choice1","studio"),("choice0","")] {
+            book.input_with(mut s,.Activate { id: picker },draw,page_update)
+            follow(mut s,mut book)
+            book.invalidate()
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+            assert s.menu == HOSTS && book.rect_of(choice.child("choice2")) is .Some(_)
+            book.input_with(mut s,.Activate { id: choice.child(row) },draw,page_update)
+            assert s.menu == NONE && (if s.hosts.on is .Some(h) { h.server.clone() } else { "" }) == server
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        }
+        // The form takes over until it is left, also over this machine.
+        let _ = page_update(mut s,.Choose(HOSTS,"add"),ui.Cmds.new<Action>())
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        let form = remote_id().child("form").child("page")
+        book.input_with(mut s,.Activate { id: form.child("next").child("save") },draw,page_update)
+        assert s.hosts.edit is .None && s.hosts.note.contains("Rex server")
+        book.input_with(mut s,.Activate { id: form.child("next").child("cancel") },draw,page_update)
+        assert !on_host(s) && s.open == "a"
+        let p = page_open(1360.0,860.0,true)
+        p.desk.list = true
+        let web = ui.Scene.open<Action>(512,1360.0,860.0)
+        defer web.close()
+        let _ = web.step_with(p.desk,mut shell,ui.MonoText {},draw)
+        assert web.rect_of(picker) is .None
+    }
+}
+
+test "the file of hosts keeps what others wrote, and a broken one is left alone" {
+    provide { std.sys.MemFs } {
+        let s = Desk { state: "/s", config: "/c", program: "/a/altar", settings: blank_settings("") }
+        write_host(mut s,HostEdit { now: .Some(studio()) })
+        assert s.hosts.all == [studio()] && s.hosts.on == .Some(studio()) && s.hosts.want_info
+        let other = Host { server: "other", session: "x" }
+        std.sys.write_text("/c/hosts.json",std.json.encode(HostBook { hosts: [studio(),other.clone()] }))?
+        let moved = Host { server: "studio", session: "new", socket: "thing" }
+        write_host(mut s,HostEdit { was: .Some(studio()), now: .Some(moved.clone()) })
+        assert s.hosts.all == [moved.clone(),other.clone()]
+        write_host(mut s,HostEdit { now: .Some(other.clone()) })
+        assert s.hosts.all.len() == 2
+        write_host(mut s,HostEdit { was: .Some(moved) })
+        assert s.hosts.all == [other] && !on_host(s)
+        std.sys.write_text("/c/hosts.json","{half")?
+        write_host(mut s,HostEdit { now: .Some(studio()) })
+        assert s.hosts.note.contains("can't be read") && std.sys.Fs.read_text("/c/hosts.json")? == "{half"
+    }
+}
+
+/// Waits until a program has written `path`.
+priv fn await_file(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("/bin/sh")
+    c.args = ["-c","until [ -e \"$$1\" ]; do sleep 0.02; done","await",path.clone()]
+    c.timeout_ns = 10_000_000_000
+    let _ = std.sys.Process.run_status(c)?
+}
+
+/// Lets call `id` finish and takes its answer.
+priv fn finish(mut s: Desk, id: u64) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    work_hosts(mut s)
+    await_file("${s.hosts.folder}/$id/code")?
+    work_hosts(mut s)
+}
+
+/// A real program behind it: the window goes on while the host works, and the text arrives as it was typed.
+test "calls run beside the window and bring back what the host said" {
+    provide { std.sys.Host, Grammar } {
+        let tmp = std.r#test.TempDir.with_prefix("desk-hosts")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        std.sys.Fs.make_dir_all("$dir/tools")?
+        std.sys.write_text("$dir/tools/altar-host",r#"#!/bin/sh
+here=$(dirname "$0")
+case "$*" in
+*' info') echo '{"version":1,"repo":"/srv/thing","head":"abc","checks":"main","agents":true}' ;;
+*' jobs') echo '[]' ;;
+*' start '*) for a in "$@"; do last=$a; done; printf %s "$last" > "$here/said"; while [ ! -e "$here/go" ]; do sleep 0.02; done; echo 'altar: no budget left' >&2; exit 2 ;;
+esac
+"#)?
+        let mode = std.sys.command("/bin/chmod")
+        mode.args = ["700","$dir/tools/altar-host"]
+        assert std.sys.Process.run_status(mode)?.status == .Code(0)
+        let s = Desk { state: "$dir/state", config: "$dir/config", program: "$dir/altar", settings: blank_settings("") }
+        prepare_hosts(mut s)
+        s.now = 1000
+        show_host(mut s,.Some(studio()))
+        finish(mut s,1)?
+        finish(mut s,2)?
+        assert host_agents(s) && s.hosts.listed == 1000 && s.hosts.trouble.is_empty()
+        let text = "--now \"$$(touch $dir/oops)\"\nżółw; 'x'"
+        s.hosts.draft = lay(text,s.cols)
+        send_to_host(mut s)
+        work_hosts(mut s)
+        await_file("$dir/tools/said")?
+        work_hosts(mut s)
+        assert s.hosts.calls[s.hosts.calls.len()-1].state == .Sent
+        std.sys.write_text("$dir/tools/go","")?
+        finish(mut s,3)?
+        assert std.sys.Fs.read_text("$dir/tools/said")? == text && !std.sys.Fs.exists("$dir/oops")?
+        assert s.hosts.calls[0].error == "no budget left" && draft_text(s.hosts.draft) == text
+        assert !std.sys.Fs.exists("${s.hosts.folder}/${s.hosts.calls[0].id}")?
+    }
+}
+
+test "an installed desk runs its bundled adapter without executable permissions" {
+    provide { std.sys.Host, Grammar } {
+        let tmp = std.r#test.TempDir.with_prefix("desk-bundle")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        std.sys.write_text("$dir/altar-host.py",r#"import sys
+assert sys.flags.isolated and sys.argv[1] == "rex"
+print('{"version":1,"repo":"/installed","head":"abc","checks":"","agents":false}' if sys.argv[-1] == "info" else '[]')
+"#)?
+        let s = Desk { state: "$dir/state", config: "$dir/config", program: "$dir/altar", settings: blank_settings("") }
+        prepare_hosts(mut s)
+        s.now = 1000
+        show_host(mut s,.Some(studio()))
+        finish(mut s,1)?
+        finish(mut s,2)?
+        assert s.hosts.info is .Some(info) && info.repo == "/installed"
+        assert s.hosts.listed == 1000 && s.hosts.trouble.is_empty()
+    }
+}

@@ -521,7 +521,7 @@ A verdict names the commit, the base commit, the Blood version, root policy and 
 
 | Folder | Responsibilities |
 | --- | --- |
-| `src/cli/` | Command arguments, dispatch, image input and output formatting |
+| `src/cli/` | Command arguments, host API, dispatch, image input and output formatting |
 | `src/agents/` | Provider discovery, login, preferences, harness protocols and execution |
 | `src/jobs/` | Proposals, naming, job lifecycle and archiving |
 | `src/policy/` | Project checks, acceptance criteria, conventions and governance |
@@ -735,3 +735,102 @@ The initial thresholds are conservative defaults for diagnostics. Require five o
 A local lock serializes sweeps. The pilot reserves at most one attempt per hour across all projects and never repeats a job, commit, review round and test combination. An interrupted reservation stays consumed. The latest decisions and attempt receipts live in `$XDG_STATE_HOME/altar-pilot`. A passing diagnostic still leaves the failed gate in place. Diagnostic failures are reported in JSON. Execution errors exit nonzero.
 
 The optional `altar-pilot` user units use the same installation layout as verification. Enabling this timer opts into hourly execution with `--apply`. Remove the allowlist or disable the timer to stop new attempts.
+
+## Working across hosts with Rex
+
+Each endpoint serves one existing Blood repository. The machine running it owns the
+checkout, jobs, agent credentials, limits and package cache. Use a trusted Linux
+account with Python 3 and the usual Altar prerequisites. Rex must support Unix socket
+forwarding. No TCP listener, web desk or Tailscale login header is involved.
+
+On the machine doing the work, start the foreground service from the Altar checkout.
+It prints the project and current commit when ready. Use a different name per project.
+
+```sh
+tools/altar-host serve ~/Projects/thing --altar "$PWD/altar" --name thing --checks main
+tools/altar-host local --name thing info
+```
+
+In the desktop desk, open **This machine** above the sidebar and choose
+**Add a Rex host…**. Enter the Rex server, session and project socket name
+(`thing` in this example), then choose **Save and connect**. The desktop
+saves connections in the Altar config directory under `hosts.json`. Select
+**This machine** to return to local work. The browser desk has no host picker.
+
+The host view lists remote jobs, gate results and requests from this window.
+Open a job to inspect it, message a running agent or follow up after it finishes.
+Remote chats support text. Approvals and merges stay on the machine doing the
+work. Closing the desk clears its request cards and leaves remote jobs running.
+The installed desk uses the bundled `altar-host.py` with Python 3 and the
+local Rex CLI. Run the service from a release with
+`python3 -I ./altar-host.py serve ~/Projects/thing --altar "$PWD/altar" --name thing --checks main`.
+
+From another machine, use the Rex host label and an existing session on that host.
+For example, with host `studio` and session `work`:
+
+```sh
+tools/altar-host rex studio work --name thing info
+tools/altar-host rex studio work --name thing jobs
+tools/altar-host rex studio work --name thing job JOB
+tools/altar-host rex studio work --name thing gate HEAD
+```
+
+- By default only `info`, `jobs` and `job` are available. Job details can contain private prompts and results.
+- `--checks BASE` enables standalone gates. Choose a trusted base on the server.
+  Both refs resolve there. Use a full commit ID for reproducibility. The verdict
+  includes both resolved IDs and does not replace saved merge evidence.
+- `--agents` enables `start MESSAGE`, `follow JOB MESSAGE`, `tell JOB MESSAGE` and
+  `stop JOB`. Start and follow can spend money and run the normal job gate, even
+  without standalone checks. They use the host's settings and wait for completion.
+  On GitHub-connected projects the normal agent workflow can push a branch
+  and open or update a PR, even for a failed verdict. No host method approves,
+  merges, deploys or changes settings.
+
+The service checks the connecting Unix user and creates a mode 0600 socket in
+`~/.altar-host` (mode 0700). Use `--socket-dir` on both ends for another private
+directory. Every Rex client able to forward as this account shares its permissions.
+Rex session names select where to open a temporary tunnel and do not grant roles.
+Use separate accounts for different trust levels. Stop the service with Ctrl+C.
+
+Each call opens its own Rex forward and closes it afterwards. It reuses Rex's host
+configuration and authentication. A lost connection or client timeout (default two
+hours, configurable with `--timeout` in seconds) does not retry or cancel work.
+Check `jobs` and `job` before resubmitting. There is no automatic repository sync.
+
+### Host protocol v1
+
+`altar host DIR [--checks BASE] [--agents]` handles one JSON request on stdin.
+For example, `{"version":1,"method":"gate","commit":"HEAD"}` returns a JSON
+verdict on stdout with the normal Altar exit code. Methods use the fields
+`job`, `message` and `commit` as indicated by the command operands above.
+The socket carries one newline-terminated request per connection (64 KiB maximum)
+and one JSON line with `version`, `code`, `output` and `error` (16 MiB maximum).
+The client restores stdout, stderr and the exit code. Transport failures return 2.
+
+`tests/host.sh` exercises the built CLI with disposable repositories, a stub
+agent and, when installed, an isolated Rex server.
+
+### A live job panel in Rex
+
+With the Altar CLI installed on the job's machine, open a Rex terminal block
+for a job in that account. These examples use the Rex session `work` on
+`studio`. Replace `JOB` with an ID from the host's `jobs` result.
+
+```sh
+rex -S studio window new -s work Altar -- altar panel JOB
+rex -S studio split -s work --split=right -- altar panel JOB
+```
+
+The Blood panel reads the job every two seconds and redraws on changes. It
+shows the branch, commit and reasons for failure or approval. Ctrl+C closes
+the panel without stopping the job. The panel reads the local Altar state of
+the account running the terminal, so give it the same XDG state directory
+as the host service.
+
+The panel uses Rex's built-in terminal block and reports status through
+[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status).
+Rex can show progress and approval indicators on the tab. A custom graphical
+block would additionally need Rex's plugin registration and rendering
+protocol. The public [server API](https://www.superlogical.com/rex/docs/reference/api)
+describes how to create blocks from registered flavors. The panel requires
+no plugin installation.

@@ -139,6 +139,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
             }
             v.on_click(.Report("dashboard",""))
         }
+        if !s.page { host_picker(s,mut v) }
         let visible = visible_chats(s,s.archive)
         let other = visible_chats(s,!s.archive)
         v.row("filters",ui.Box { align: .Center, pad: ui.Insets.xy(10.0,4.0) }) { mut v =>
@@ -771,6 +772,7 @@ priv fn desk_view(s: Desk, mut v: ui.View<Action>) {
     let tight = small(mut v)
     let main = if tight { v.width() } else { v.width()-SIDE-1.0 }
     v.row("desk",ui.Box { h: .Fill, style: back }) { mut v =>
+        if on_host(s) && !s.page { host_view(s,main,mut v); return }
         if !tight || s.list { sidebar(s,mut v) }
         if tight && s.list { return }
         if !tight { rule(mut v,"split",true) }

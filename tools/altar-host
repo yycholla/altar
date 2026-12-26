@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Carry one Altar host request per connection, locally or via Rex."""
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import socketserver
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+REQUEST = 65536
+RESPONSE = 16 * 1024 * 1024
+WORK_LIMIT = 16
+
+
+def read_line(stream, limit):
+    data = stream.readline(limit + 1)
+    if len(data) > limit or not data.endswith(b"\n"):
+        raise ValueError("incomplete or oversized host message")
+    return data
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        _, uid, _ = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            return
+        self.request.settimeout(10)
+        try:
+            request = read_line(self.rfile, REQUEST)
+            body = json.loads(request)
+            if not isinstance(body, dict):
+                raise ValueError("expected a host request object")
+            work = body.get("method") in ("start", "follow", "gate")
+            if work and not self.server.work_slots.acquire(blocking=False):
+                raise ValueError("host work slots are full")
+            try:
+                result = subprocess.run(self.server.command, input=request, capture_output=True)
+            finally:
+                if work:
+                    self.server.work_slots.release()
+            reply = dict(version=1, code=result.returncode, output=result.stdout.decode(),
+                         error=result.stderr.decode(errors="replace"))
+            data = json.dumps(reply, ensure_ascii=False).encode() + b"\n"
+            if len(data) > RESPONSE:
+                raise ValueError("host response too large")
+        except (OSError, ValueError) as exc:
+            data = json.dumps(dict(version=1, code=2, output="", error=str(exc))).encode() + b"\n"
+        try:
+            self.wfile.write(data)
+        except OSError:
+            pass  # Disconnection doesn't cancel or repeat a job.
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = False
+    request_queue_size = WORK_LIMIT + 4
+
+    def __init__(self, *args):
+        # Bound readers too, but leave room to inspect and stop saturated work.
+        self.slots = threading.BoundedSemaphore(self.request_queue_size)
+        self.work_slots = threading.BoundedSemaphore(WORK_LIMIT)
+        super().__init__(*args)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, address)
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
+def bind_host(path):
+    # Serialize the probe through listen so another starter cannot mistake a
+    # freshly bound socket for one left behind by a dead process.
+    directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            old = path.lstat()
+        except FileNotFoundError:
+            old = None
+        if old and stat.S_ISSOCK(old.st_mode) and old.st_uid == os.getuid():
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.setblocking(False)
+                try:
+                    probe.connect(str(path))
+                except ConnectionRefusedError:
+                    if os.path.samestat(old, path.lstat()):
+                        path.unlink()
+                else:
+                    raise ValueError("host socket already in use")
+        return Server(str(path), Handler)
+    finally:
+        os.close(directory)
+
+
+def serve(args, path):
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    folder = path.parent.lstat()
+    if path.parent.is_symlink() or folder.st_uid != os.getuid() or folder.st_mode & 0o077:
+        raise ValueError("host socket directory must be private and owned by this user")
+    command = [args.altar, "host", str(Path(args.repo).resolve())]
+    if args.checks:
+        command.extend(["--checks", args.checks])
+    if args.agents:
+        command.append("--agents")
+    probe = subprocess.run(command, input=b'{"version":1,"method":"info"}', stdout=subprocess.PIPE)
+    if probe.returncode:
+        return 2
+    with bind_host(path) as server:
+        bound = path.lstat()
+        try:
+            server.command = command
+            os.chmod(path, 0o600)
+            print(probe.stdout.decode().strip(), flush=True)
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(bound, path.lstat()):
+                    path.unlink()
+    return 0
+
+
+@contextlib.contextmanager
+def forward(args, target):
+    with tempfile.TemporaryDirectory(prefix="altar-", dir="/tmp") as folder:
+        path = Path(folder) / "client.sock"
+        command = ["rex", "--autostart=false", "-S", args.server, "forward", "new",
+                   "-s", args.session, "-L", f"{path}:{target}"]
+        with subprocess.Popen(command) as process:
+            try:
+                deadline = time.monotonic() + 15
+                while not path.exists():
+                    if process.poll() is not None:
+                        raise ValueError("Rex could not open the forward")
+                    if time.monotonic() > deadline:
+                        raise ValueError("Rex forward timed out")
+                    time.sleep(0.04)
+                yield path
+            finally:
+                if process.poll() is None:
+                    process.send_signal(signal.SIGINT)
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+
+
+def call(args, path):
+    request = {"version": 1, "method": args.method}
+    for key in ("job", "commit", "message"):
+        if hasattr(args, key):
+            request[key] = getattr(args, key)
+    data = json.dumps(request, ensure_ascii=False).encode() + b"\n"
+    if len(data) > REQUEST:
+        raise ValueError("host request too large")
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(15)
+        sock.connect(str(path))
+        sock.sendall(data)
+        sock.settimeout(args.timeout)
+        with sock.makefile("rb") as stream:
+            reply = json.loads(read_line(stream, RESPONSE))
+    if (not isinstance(reply, dict) or reply.get("version") != 1
+            or type(reply.get("code")) is not int or reply["code"] not in range(6) or not isinstance(reply.get("output"), str)
+            or not isinstance(reply.get("error"), str)):
+        raise ValueError("invalid host response")
+    sys.stdout.write(reply["output"])
+    if reply["error"]:
+        print(reply["error"].rstrip(), file=sys.stderr)
+    return reply["code"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("serve", "local", "rex"):
+        p = modes.add_parser(mode)
+        p.add_argument("--name", default="default", help="named project socket")
+        p.add_argument("--socket-dir", default="~/.altar-host", help="private directory on the serving host")
+        if mode == "serve":
+            p.add_argument("repo")
+            p.add_argument("--altar", default="altar")
+            p.add_argument("--checks", metavar="BASE", help="allow gates against this trusted base")
+            p.add_argument("--agents", action="store_true", help="allow agent work, including paid runs and automatic GitHub PRs")
+            continue
+        if mode == "rex":
+            p.add_argument("server")
+            p.add_argument("session")
+        p.add_argument("--timeout", type=float, default=7200)
+        actions = p.add_subparsers(dest="method", required=True)
+        for method, keys in {"info": (), "jobs": (), "job": ("job",), "gate": ("commit",),
+                             "start": ("message",), "follow": ("job", "message"),
+                             "tell": ("job", "message"), "stop": ("job",)}.items():
+            action = actions.add_parser(method)
+            for key in keys:
+                action.add_argument(key)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", args.name):
+        parser.error("invalid socket name")
+    if not args.socket_dir.startswith(("/", "~/")) or ":" in args.socket_dir:
+        parser.error("socket directory must start with / or ~/ and contain no colon")
+    target = f"{args.socket_dir}/{args.name}.sock"
+    if args.mode == "rex":
+        with forward(args, target) as path:
+            return call(args, path)
+    path = Path(target).expanduser()
+    return serve(args, path) if args.mode == "serve" else call(args, path)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        print(f"altar-host: {error}", file=sys.stderr)
+        sys.exit(2)

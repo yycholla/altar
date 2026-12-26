@@ -2,8 +2,13 @@ namespace altar
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let .Some(a) = parse(std.os.args()) else { std.sys.Stdio.eprintln(USAGE); return 2 }
-        try { dispatch_command(a)? } catch {
+        let argv = std.os.args()
+        try {
+            if argv.len() > 0 && argv[0] == "host" { return host_request(argv)? }
+            if argv.len() == 2 && argv[0] == "panel" { return watch_job(argv[1])? }
+            let .Some(a) = parse(argv) else { std.sys.Stdio.eprintln(USAGE); return 2 }
+            dispatch_command(a)?
+        } catch {
             GitError { why } | Broken { why } => { std.sys.Stdio.eprintln("altar: $why"); 2 },
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("altar: $path: $kind"); 2 },
             std.Malformed { .. } => { std.sys.Stdio.eprintln("altar: a file is not UTF-8 text"); 2 },

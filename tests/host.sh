@@ -1,0 +1,154 @@
+#!/bin/bash
+# Exercise the Blood API and both transports without a live account or agent.
+set -euo pipefail
+bin=$(realpath "${1:-./altar}")
+host=$(realpath tools/altar-host)
+python3 tests/host_transport.py
+tmp=$(mktemp -d)
+cleanup() {
+    if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; wait "$server" || true; fi
+    if [[ -n ${rexpid:-} ]]; then kill "$rexpid" 2>/dev/null || true; wait "$rexpid" || true; fi
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+ln -s "$HOME/.blood" "$tmp/.blood"
+export HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
+git init -q -b main "$tmp/repo"
+cd "$tmp/repo"
+git config user.name Altar
+git config user.email test@example.invalid
+git config commit.gpgsign false
+echo 'Package { name: "tiny" }' > package.blood
+printf 'namespace tiny\n\npub fn double(n: u64) -> u64 { n * 2 }\n' > lib.blood
+printf 'namespace tiny.lib_tests\n\ntest "double" { assert tiny.double(2) == 4 }\n' > lib_tests.blood
+git add .
+git commit -qm base
+git switch -qc broken
+sed -i 's/n \* 2/n * 3/' lib.blood
+git commit -qam broken
+git switch -q main
+
+expect() {
+    local expected=$1 code=0
+    shift
+    "$@" > "$tmp/result" || code=$?
+    if [[ $code != "$expected" ]]; then cat "$tmp/result"; echo "expected $expected, got $code" >&2; exit 1; fi
+}
+ready() {
+    for _ in {1..150}; do
+        if [[ -S $1 ]]; then return; fi
+        sleep .04
+    done
+    echo "no socket at $1" >&2
+    exit 1
+}
+echo '{"version":1,"method":"merge"}' | expect 2 "$bin" host . --agents --checks main
+echo '{"version":1,"method":"gate","commit":"HEAD"}' | expect 2 "$bin" host .
+echo '{"version":1,"method":"start","message":"no"}' | expect 2 "$bin" host .
+echo 'malformed' | expect 2 "$bin" host .
+mkdir -p "$XDG_CONFIG_HOME/altar"
+echo fake-token-for-local-test > "$XDG_CONFIG_HOME/altar/claude-token"
+cat > "$tmp/stub" <<'STUB'
+#!/bin/sh
+read -r request
+echo extra >> answer
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Stub","total_cost_usd":0,"num_turns":1}'
+STUB
+chmod +x "$tmp/stub"
+bwrap --bind / / --dev /dev --proc /proc --ro-bind "$tmp/stub" /usr/bin/claude -- "$host" serve . --altar "$bin" --checks main --agents &
+server=$!
+ready "$HOME/.altar-host/default.sock"
+expect 2 "$host" local --name missing info
+expect 0 "$host" local info
+grep -q "$(git rev-parse HEAD)" "$tmp/result"
+expect 0 "$host" local start 'add a line'
+first=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["job"]["id"])' < "$tmp/result")
+expect 0 "$host" local follow "$first" 'add one more'
+python3 - "$first" "$tmp/result" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[2]))["job"]["after"] == sys.argv[1]
+PY
+jobs=$XDG_STATE_HOME/altar/jobs
+mkdir -p "$jobs"/{live,other}
+python3 - "$jobs" "$first" <<'PY'
+from pathlib import Path
+import json, sys
+jobs = Path(sys.argv[1])
+j = json.loads((jobs/sys.argv[2]/"job.json").read_text())
+for name in ("live", "other"):
+    j.update(id=name,status="running")
+    if name == "other":
+        j["repo"] += "-other"
+    (jobs/name/"job.json").write_text(json.dumps(j))
+PY
+expect 2 "$host" local job other
+expect 2 "$host" local stop other
+test ! -e "$jobs/other/stop"
+expect 0 "$host" local jobs
+python3 - "$tmp/result" <<'PY'
+import json, sys
+ids = {job["id"] for job in json.load(open(sys.argv[1]))}
+assert "live" in ids and "other" not in ids
+PY
+expect 0 "$host" local tell live 'literal --merge'
+grep -q 'literal --merge' "$jobs/live/inbox.json"
+expect 0 "$host" local stop live
+test -e "$jobs/live/stop"
+client=("$host" local)
+if command -v rex >/dev/null; then
+    addr=unix://$tmp/rex.sock
+    rex server run --listen "$addr" --state-dir "$tmp/rex" --restore=false >"$tmp/rex.log" 2>&1 &
+    rexpid=$!
+    ready "$tmp/rex.sock"
+    sid=$(rex -S "$addr" --autostart=false new probe --shell=none -- sleep 300)
+    python3 - "$addr" "$sid" "$bin" "$jobs" <<'PANEL'
+import json, os, pathlib, subprocess, sys, time
+addr, session, binary, jobs = sys.argv[1:]
+def rex(*args):
+    return subprocess.check_output(["rex", "-S", addr, "--autostart=false", *args], text=True)
+
+job = pathlib.Path(jobs) / "live/job.json"
+data = json.loads(job.read_text())
+def update(status, outcome):
+    data.update(status=status, outcome=outcome, pid=os.getpid(), owner="")
+    stage = job.with_suffix(".new")
+    stage.write_text(json.dumps(data))
+    stage.replace(job)
+
+update("running", "")
+window = json.loads(rex("window", "new", "-s", session, "Altar", "--json", "--shell=none",
+                        "--env", "XDG_STATE_HOME", "--", binary, "panel", "live"))
+block = window["block_ids"][0]
+def check(expected):
+    until = time.monotonic() + 8
+    while True:
+        result = json.loads(rex("block", "call", "-b", block, "program_status"))
+        if any(r["state"] == expected and r["app"] == "altar" for r in result.get("records", [])):
+            return
+        assert time.monotonic() < until, (expected, result, rex("capture", "-b", block))
+        time.sleep(.15)
+
+check("working")
+update("committed", "ask")
+check("blocked")
+update("committed", "fail")
+check("error")
+update("committed", "pass")
+check("done")
+screen = rex("capture", "-b", block)
+assert "Passed" in screen and "live" in screen, screen
+print(screen.strip())
+PANEL
+    client=("$host" rex "$addr" "$sid" --socket-dir "$HOME/.altar-host")
+    expect 0 "${client[@]}" job "$first"
+    grep -q "$first" "$tmp/result"
+else
+    echo "Rex unavailable, testing gates on the local socket only"
+fi
+expect 0 "${client[@]}" gate main
+grep -q '"outcome":"pass"' "$tmp/result"
+expect 1 "${client[@]}" gate broken
+grep -q '"outcome":"fail"' "$tmp/result"
+grep -q "$(git rev-parse broken)" "$tmp/result"
+expect 4 "$bin" status broken --base main
+echo "host integration passed"

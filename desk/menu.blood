@@ -18,6 +18,7 @@ priv const SPEED: u64 = 7
 priv const NAMING: u64 = 8
 priv const FILTER: u64 = 9
 priv const CHAT_MENU: u64 = 10
+priv const HOSTS: u64 = 11
 
 /// The settings of a new task, with nothing chosen yet.
 priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in [project.clone(),"","2","30","","claude","",""]] }
@@ -27,6 +28,7 @@ priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in 
 /// The value of setting `i`, where the person is now.
 priv fn chosen(s: Desk, i: u64) -> str {
     if i == FILTER { return s.filter_repo.clone() }
+    if i == HOSTS { return if s.hosts.on is .Some(h) { std.json.encode(h) } else { "" } }
     if !s.setup { return setting(s,i) }
     let p = defaults_for(s.prefs,s.scope)
     let k = pick_of(p,p.agent)
@@ -95,6 +97,7 @@ priv fn all_choices(s: Desk) -> Vec<Choice> {
         }
         return list
     }
+    if s.menu == HOSTS { return host_choices(s) }
     let plain: Vec<(str,str)> = match s.menu {
         0 | 1 => return s.offers.clone()
         2 => [("1","$$1"),("2","$$2"),("5","$$5"),("10","$$10"),("20","$$20")]
@@ -162,6 +165,7 @@ priv fn setting_text(s: Desk, i: u64) -> str {
 /// Where the field of setting `i` may stand: under a new task, on a phone, or in the settings.
 priv fn field_ids(i: u64) -> Vec<ui.Id> {
     if i == FILTER { return [ui.key("all").child("desk").child("side").child("filters").child("project")] }
+    if i == HOSTS { return [ui.key("all").child("desk").child("side").child("host")] }
     let wide = main_id().child("under").child("options")
     let tall = main_id().child("welcome")
     let page = main_id().child("setup").child("page")
@@ -214,6 +218,7 @@ priv fn choose(mut s: Desk, i: u64, value: str) -> Option<Order> {
     s.menu = NONE
     s.other.set("")
     if i == FILTER { s.filter_repo = value.clone(); return .None }
+    if i == HOSTS { choose_host(mut s,value); return .None }
     if s.setup {
         if i == PROJECT { select_scope(mut s,value); return .None }
         let own = "${chosen(s,AGENT)}."
@@ -240,7 +245,7 @@ priv fn menu_view(s: Desk, mut v: ui.View<Action>) {
     let want = tall*std.num.max(1,list.len()).to_f32()
     let up = below < std.num.min(want+tall+20.0,260.0) && above > below
     let high = std.num.clamp(want,tall,std.num.max(tall,std.num.min(360.0,(if up { above } else { below })-tall-30.0)))
-    let width = std.num.min(std.num.max(s.spot.w,if s.menu == FILTER || s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
+    let width = std.num.min(std.num.max(s.spot.w,if s.menu == HOSTS { 420.0 } else if s.menu == FILTER || s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
     let left = std.num.max(8.0,std.num.min(s.spot.x,v.width()-width-8.0))
     // A typed number or folder counts on outside click. A search does not.
     let accept = s.menu == DOLLARS || s.menu == MINUTES || s.menu != FILTER && s.other.value.trim().starts_with("/")
