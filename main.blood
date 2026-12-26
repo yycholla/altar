@@ -23,6 +23,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar prune
        altar adopt COMMIT CASE [--base REF] [--repo DIR] [--spec FILE]
        altar retest JOB TEST [--json]
+       altar remote JOB [--publish TOKEN] [--json]
        altar upstream JOB [--json]
        altar rebase JOB [--resolved COMMIT | --sync TOKEN] [--no-agent] [--json] [AGENT...]
        altar judge|rejudge JOB [--json]
@@ -55,6 +56,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
   clear-worktree remove abandoned agent files for a finished job
   policy  show root rules, base rules and combined checks and guards
   retest  rerun one failed test without changing the verdict
+  remote    preview publication of a local merge. Confirm with --publish TOKEN.
   upstream  fetch and preview the target update. Use rebase --sync TOKEN to apply it first.
   rebase  replay the change on the current target and run the gate. If they conflict, an agent
           resolves it in the same chat. --no-agent stops there instead
@@ -80,7 +82,7 @@ exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that 
 
 priv struct Args {
     priv more: Vec<str> = [],
-    priv resolved: str = "", priv sync: str = "",
+    priv resolved: str = "", priv sync: str = "", priv publish: str = "",
     priv image_stdin: bool = false, priv image: str = "",
     priv spec: str = "", priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
     priv json: bool = false, priv approve: bool = false, priv no_agent: bool = false, priv whole: bool = false,
@@ -107,6 +109,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
             i += 1
             let .Some(value) = argv.get_cloned(i) else { return .None }
             match w {
+                "--publish" => { if value.is_empty() { return .None }; a.publish = value },
                 "--sync" => { if value.is_empty() { return .None }; a.sync = value },
                 "--resolved" => { a.resolved = value },
                 "--file" => { a.file = value },
@@ -136,7 +139,8 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
     }
     if (!a.resolved.is_empty() || a.no_agent) && a.verb != "rebase" { return .None }
     if !a.sync.is_empty() && (a.verb != "rebase" || !a.resolved.is_empty()) { return .None }
-    let verbs: Vec<str> = ["propose","implement","reject","approve-pr","request-changes","delete-comment","pr","queue","queue-check","upstream","retest","rebase", "archive", "restore", "clear-worktree", "comment","approve","reviews","dashboard", "compliance", "adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
+    if !a.publish.is_empty() && a.verb != "remote" { return .None }
+    let verbs: Vec<str> = ["remote","propose","implement","reject","approve-pr","request-changes","delete-comment","pr","queue","queue-check","upstream","retest","rebase", "archive", "restore", "clear-worktree", "comment","approve","reviews","dashboard", "compliance", "adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
     if a.image_stdin && a.verb != "run" && a.verb != "tell" { return .None }
     let alone = a.verb == "dashboard" || a.verb == "compliance" || a.verb == "prune" || a.verb == "metrics" || a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
     if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
@@ -363,6 +367,12 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             let t = retest(state, a.subject, a.text, tools)?
             std.sys.Stdio.write_out(if a.json { "${std.json.encode(t)}\n" } else { "${t.state}  ${t.name} (gate unchanged)\n${t.said}\n${t.out}\n" })?
             return match t.state { "pass" => 0, "fail" => 1, _ => 2 }
+        },
+        "remote" => {
+            let plan = remote_plan(state,a.subject,a.publish)?
+            let hint = if plan.token.is_empty() { "" } else { "altar remote ${a.subject} --publish ${plan.token}\n" }
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(plan)}\n" } else { "${plan.summary}\n$hint" })?
+            return 0
         },
         "upstream" => {
             let plan = upstream(state,a.subject,"")?

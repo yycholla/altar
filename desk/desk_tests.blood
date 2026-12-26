@@ -858,3 +858,32 @@ test "dashboard builds a job profile only on request and prepares the selected f
         assert o.verb == "run" && o.job == "a" && o.text.contains("800 ms") && o.text.contains("500 ms avg") && o.text.contains("300 ms slower")
     }
 }
+
+/// Confirm only the displayed plan.
+test "remote publication requires a preview after local merge" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("merged","pass")
+        s.tab = 2
+        s.page = true
+        let book = ui.Scene.open<Action>(512,wide,1800.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let page = main_id().child("gatea").child("page")
+        let check = page.child("remote").child("check")
+        let apply = page.child("publishRemote").child("apply")
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(apply) is .None
+        book.input_with(mut s,.Activate { id: check },draw,page_update)
+        assert order_args(s.order) == Option.Some(["remote","a","--json"])
+        settle(mut s,s.order.clone(),r#"{"summary":"protected","action":"Push and open PR","token":"old:new"}"#)
+        assert s.remote.token == "old:new"
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(rect) = book.rect_of(apply) else { assert false; return }
+        assert rect.x + rect.w <= wide
+        book.input_with(mut s,.Activate { id: apply },draw,page_update)
+        assert order_args(s.order) == Option.Some(["remote","a","--publish","old:new","--json"])
+        settle(mut s,s.order.clone(),"")
+        assert !s.starting && s.remote.token.is_empty()
+    }
+}

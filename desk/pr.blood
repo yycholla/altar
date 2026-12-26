@@ -179,7 +179,8 @@ priv fn need(mut v: ui.View<Action>, key: str, n: Need) {
 /// The right column begins with this: the review, the gate and the queue, and what to do next.
 priv fn merge_state(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
     let j = r.job
-    section(mut v,s.print,"merge",if r.stage == .Merged { "Merged into ${j.into}" } else { "Merge into ${j.into}" },width)
+    section(mut v,s.print,"merge",if r.stage == .Merged { "Merged locally into ${j.into}" } else { "Merge into ${j.into}" },width)
+    if r.stage == .Merged { remote_panel(s,mut v) }
     let by = if decider(j) is .Some(d) && !d.operator.is_empty() { " by ${d.operator}" } else { "" }
     let (state,said) = match decision(j) {
         "approval" => ("pass","Approved$by.")
@@ -249,5 +250,15 @@ priv fn revisions(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
             v.describe(0u8,"Revision ${at+1}, ${one.stage.name()}")
             if !here { v.on_click(.Revision(one.job.id.clone())) }
         }
+    }
+}
+
+/// A local merge does not imply that the tracked branch contains it.
+priv fn remote_panel(s: Desk, mut v: ui.View<Action>) {
+    if !s.can_publish { return }
+    v.row("remote",ui.Box {}) { mut v => action(mut v,s.print,"check","Check remote",false,.Remote) }
+    if !s.remote.summary.is_empty() { prose(s,mut v,"remotePlan",s.remote.summary,grey(190)) }
+    if !s.remote.token.is_empty() {
+        v.row("publishRemote",ui.Box {}) { mut v => action(mut v,s.print,"apply",s.remote.action,true,.PublishRemote) }
     }
 }

@@ -1,0 +1,125 @@
+namespace altar
+
+/// Keep network access separate from merge and queue locks. Every confirmation
+/// repeats discovery and binds the destination, tips and action to the preview.
+priv const REMOTE_PLAN: str = r#"
+import hashlib, json, os, re, subprocess, sys
+from urllib.parse import quote
+
+target, commit, confirmation = sys.argv[1:]
+os.environ.update(GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1', GIT_NO_REPLACE_OBJECTS='1')
+
+def run(*args, optional=False):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=40)
+    except (OSError, subprocess.TimeoutExpired):
+        p = None
+    if p and p.returncode == 0:
+        return p.stdout.strip()
+    if not optional:
+        sys.exit(f'{args[0]} {args[1]} failed. Check access and retry the preview.')
+
+def git(*args):
+    return run('git', *args)
+
+def result(summary, token='', action=''):
+    print(json.dumps(dict(summary=summary, token=token, action=action)))
+    sys.exit(0)
+
+def ancestor(a, b):
+    return git('merge-base', a, b) == a
+
+def remote_tip(ref):
+    for line in git('ls-remote', '--refs', '--', remote, ref).splitlines():
+        oid, name = line.split('\t')
+        if name == ref:
+            return oid
+    return ''
+
+local = 'refs/heads/' + target
+tip = git('rev-parse', '--verify', local)
+if git('rev-parse', '--verify', commit+'^{commit}') != commit or not ancestor(commit, tip):
+    sys.exit('The merged commit is no longer on the local target.')
+remote = git('for-each-ref', '--format=%(upstream:remotename)', local)
+ref = git('for-each-ref', '--format=%(upstream:remoteref)', local)
+if not remote or remote == '.' or not ref.startswith('refs/heads/'):
+    sys.exit(f'Set a Git remote upstream for {target} first.')
+url = git('remote', 'get-url', '--all', '--', remote)
+if len(url.splitlines()) != 1 or url != git('remote', 'get-url', '--push', '--all', '--', remote):
+    sys.exit('Publishing requires one matching fetch and push URL.')
+if git('config', '--bool', '--default=false', '--get', f'remote.{remote}.mirror') == 'true':
+    sys.exit('Cannot publish to a mirror remote.')
+branch = ref[len('refs/heads/'):]
+name = remote + '/' + branch
+git('fetch', '--refmap=', '--no-tags', '--no-prune', '--no-recurse-submodules',
+    '--no-write-fetch-head', '--', remote, ref)
+base = remote_tip(ref)
+if not base:
+    sys.exit('Remote target disappeared. Preview again.')
+match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?', url)
+repo = match[1] if match else ''
+protection = 'unknown'
+if repo:
+    protected = run('gh', 'api', '--hostname', 'github.com',
+                    f'repos/{repo}/branches/{quote(branch, safe="")}', '--jq', '.protected', optional=True)
+    protection = {'true':'protected', 'false':'unprotected'}.get(protected, 'unknown')
+summary = f'{name} (protection: {protection}). '
+if ancestor(commit, base):
+    result(summary + f'Already contains {commit[:12]}.')
+if not ancestor(base, commit):
+    sys.exit(summary + 'Remote history diverged. Sync and review the change again.')
+count = git('rev-list', '--count', base+'..'+commit)
+head = 'altar/publish-' + commit[:16]
+direct = protection == 'unprotected'
+pr = protection == 'protected'
+action = 'Push to target' if direct else 'Push and open PR' if pr else 'Push review branch'
+dest = ref if direct else 'refs/heads/' + head
+if not direct and dest == ref:
+    sys.exit('Review branch would overwrite the target.')
+summary += f'{count} new commit(s) from {base[:12]} to {commit[:12]}. '
+summary += f'Fast-forward {name}.' if direct else f'Push {remote}/{head}. '
+if pr:
+    summary += f'Open a GitHub PR into {repo}:{branch}.'
+token = hashlib.sha256(json.dumps([url, remote, ref, base, commit, dest, action]).encode()).hexdigest()
+if not confirmation:
+    result(summary, token, action)
+if token != confirmation:
+    sys.exit('Remote or plan changed. Preview again.')
+existing = remote_tip(dest)
+if direct and existing != base:
+    sys.exit('Remote target changed. Preview again.')
+if not direct and existing and existing != commit:
+    sys.exit('Review branch already exists at another commit.')
+if direct or not existing:
+    # Only a verified fast-forward or creation of an absent ref is allowed.
+    git('push', '--no-follow-tags', '--recurse-submodules=no',
+        '--force-with-lease='+dest+':'+(base if direct else ''), '--', remote, commit+':'+dest)
+if remote_tip(dest) != commit:
+    sys.exit('Could not verify the published commit. Preview again.')
+if direct:
+    result(f'Pushed {commit[:12]} to {name}.')
+published = f'Pushed {remote}/{head}. '
+if not pr:
+    result(published + f'Open a review into {name}.')
+gh = ['gh', 'pr']
+opts = ['--repo', 'github.com/'+repo, '--base', branch, '--head', head]
+link = run(*gh, 'list', *opts, '--json', 'url,isCrossRepository,headRefOid',
+           '--jq', f'[.[] | select(.isCrossRepository == false and .headRefOid == "{commit}")][0].url // empty', optional=True)
+if link == '':
+    link = run(*gh, 'create', *opts, '--title', git('log', '-1', '--format=%s', commit),
+               '--body', f'Altar local merge {commit}', optional=True)
+if not link:
+    sys.exit(published + 'Could not confirm the GitHub PR. Check gh access and preview again.')
+result(published + link)
+"#
+
+priv fn remote_plan(state: str, id: str, token: str) -> Upstream needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let j = load_job(state,id)?
+    if j.status != "merged" || j.commit.is_empty() || j.into.is_empty() { fail Broken { why: "Choose a locally merged job." } }
+    let cmd = std.sys.command("/usr/bin/python3")
+    cmd.cwd = j.repo.clone()
+    cmd.args = ["-I","-c",REMOTE_PLAN.clone(),j.into.clone(),j.commit.clone(),token.clone()]
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) { fail Broken { why: out.stderr.trim().clone() } }
+    std.json.decode<Upstream>(out.stdout) catch { std.json.Bad { .. } => fail Broken { why: "Invalid remote preview." } }
+}

@@ -245,7 +245,7 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 v.text_box("cost", "If the change conflicts with ${r.job.into}, an agent resolves it in this chat, within your budget.", .Fill, .Hug, ink(mut v, 12.0, grey(130)))
             }
             if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
-            if r.stage == .Merged { release_panel(s, width, mut v) }
+            if r.stage == .Merged { remote_panel(s,mut v); release_panel(s, width, mut v) }
             if known {
                 section(mut v, s.print, "what", "What was checked", width)
                 v.row("filter",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if s.evidence_only { "Show all checks" } else { "Show failures and approvals" },false,.ToggleEvidence) }

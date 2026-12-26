@@ -13,7 +13,7 @@ priv enum Action {
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     Report(str,str), ProfileJob(str), Investigate(str), Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
-    Revision(str), PickQueue(str), SubmitQueue, Stop, Recover, Upstream, Sync, Rebase, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
+    Revision(str), PickQueue(str), SubmitQueue, Stop, Recover, Remote, PublishRemote, Upstream, Sync, Rebase, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -88,11 +88,12 @@ priv struct Part { priv id: str, priv read: u64 = 0, priv events: Vec<Event> = [
 priv struct Kept { priv image: str = "", priv id: str, priv text: str }
 
 @derive(std.Json)
-priv struct TargetPlan { priv summary: str = "", priv token: str = "" }
+priv struct TargetPlan { priv action: str = "", priv summary: str = "", priv token: str = "" }
 
 priv struct Desk {
     priv queue: Vec<str> = []
     priv selection: Selection = Selection {}
+    priv remote: TargetPlan = TargetPlan {}
     priv upstream: TargetPlan = TargetPlan {}
     priv archive: bool = false
     priv filter_repo: str = ""
@@ -274,6 +275,7 @@ priv fn open_job(mut s: Desk, id: str) {
     s.launching_image = ""
     s.open = id.clone()
     s.upstream = TargetPlan {}
+    s.remote = TargetPlan {}
     let text = ""
     let image = ""
     for k in s.kept { if k.id == id { text = k.text.clone(); image = k.image.clone() } }
@@ -362,6 +364,10 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
     if o.verb == "queue" && note.is_empty() { s.queue.clear() }
     if o.verb == "judge" && note.is_empty() && s.open == o.job { s.asked = true }
+    if o.verb == "remote" || o.verb == "publish-remote" {
+        if s.open == o.job { s.remote = std.json.decode<TargetPlan>(note) ?? TargetPlan { summary: note.clone() } }
+        return
+    }
     if o.verb == "upstream" {
         if s.open != o.job { return }
         s.upstream = std.json.decode<TargetPlan>(note) ?? TargetPlan { summary: note.clone() }
@@ -688,6 +694,17 @@ priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) ->
             return .Some(Order { verb: "delivery", job: s.open.clone(), key: outcome, text: s.evidence.value.clone() })
         }
         .Recover => return .Some(Order { verb: "recover", job: s.open.clone() })
+        .Remote => {
+            if !s.can_publish || s.starting || s.waiting || s.gating { return .None }
+            s.remote = TargetPlan {}
+            return .Some(Order { verb: "remote", job: s.open.clone() })
+        }
+        .PublishRemote => {
+            if !s.can_publish || s.starting || s.waiting || s.gating || s.remote.token.is_empty() { return .None }
+            let token = s.remote.token.clone()
+            s.remote = TargetPlan {}
+            return .Some(Order { verb: "publish-remote", job: s.open.clone(), text: token })
+        }
         .Upstream => {
             if !s.can_publish || s.starting || s.waiting || s.gating { return .None }
             s.upstream = TargetPlan {}

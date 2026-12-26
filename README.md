@@ -85,6 +85,16 @@ The sandbox can write only the copy and temporary folders. It can read `/usr`, t
 
 Each job keeps `job.json` and the agent's log in `~/.local/state/altar/jobs/JOB`. A job that still says `running` when altar is gone was interrupted.
 
+## Publishing a local merge
+
+After a direct or queued merge, choose **Check remote** on the pull request overview or Gate tab. Web publishing requires an owner. The CLI equivalent is `altar remote JOB`. It fetches the local target’s configured Git upstream, checks whether it already contains the merged commit and previews the destination and commit range. Publishing includes earlier unpublished commits through that job and excludes later work.
+
+- For a protected GitHub.com branch, **Push and open PR** publishes a separate branch and opens or reuses a GitHub pull request. The remote target stays unchanged. GitHub still enforces its checks and reviews.
+- For a GitHub.com branch confirmed unprotected, **Push to target** fast-forwards the tracked branch.
+- For other hosts or unavailable protection data, **Push review branch** publishes only a separate branch. Open the review on the host. GitHub detection uses authenticated `gh` with standard HTTPS or SSH URLs.
+
+The CLI prints a confirmation command, `altar remote JOB --publish TOKEN`. A changed destination, remote tip or action requires a fresh preview. Altar refuses divergent history, conflicting review branches, mirror remotes and different fetch and push URLs. If PR creation fails after the branch is pushed, repeat the preview and confirmation to retry. The local merge remains intact.
+
 ## Pull requests and the merge queue
 
 Each chat opens a local pull request with its first job. Follow-ups and rebases add revisions. A follow-up after a merge starts another PR. The first job ID identifies the PR, and each revision keeps its own diff, gate result and review comments. No forge account or remote is required.

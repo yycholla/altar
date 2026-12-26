@@ -3,7 +3,7 @@ namespace altar
 /// A preview is valid only for these two tips. Fetching never moves a local branch.
 @derive(std.Json)
 priv struct Upstream {
-    priv summary: str, priv token: str = "",
+    priv summary: str, priv token: str = "", priv action: str = "",
 }
 
 priv fn upstream(state: str, id: str, sync: str) -> Upstream needs { std.sys.Fs, std.sys.Process } fails { GitError, Broken, std.sys.IoError } {
