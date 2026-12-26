@@ -58,13 +58,19 @@ priv fn is_job(id: str) -> bool {
 priv fn order_args(o: Order) -> Option<Vec<str>> {
     match o.verb {
         "agents" => return .Some(["agents"])
-        "set" => return if o.key.is_empty() || o.key.starts_with("-") { .None } else { .Some(["set",o.key.clone(),if o.text.is_empty() { "default" } else { o.text.clone() }]) }
+        "set" => {
+            if o.key.is_empty() || o.key.starts_with("-") { return .None }
+            let args: Vec<str> = ["set",o.key.clone(),if o.text.is_empty() { "default" } else { o.text.clone() }]
+            if !o.repo.is_empty() { args.push("--repo"); args.push(o.repo.clone()) }
+            return .Some(args)
+        }
         "add" | "forget" => return if o.text.starts_with("/") { .Some([o.verb.clone(),o.text.clone()]) } else { .None }
         _ => {}
     }
     if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
+        "rejudge" => .Some(["rejudge",o.job.clone()])
         "stop" => .Some(["stop",o.job.clone()])
         "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
         "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
@@ -87,6 +93,7 @@ priv fn want(s: Desk) -> Want {
 /// Which list needs the disk, and for which project.
 priv fn asked(s: Desk) -> (str,str) {
     if s.setup && s.browse { return ("folders",s.folder.clone()) }
+    if s.setup && s.menu == BRANCH { return ("branches",s.scope.clone()) }
     if s.setup && s.menu == NONE { return ("projects","") }
     match s.menu { 0 => ("projects",setting(s,PROJECT)), 1 => ("branches",setting(s,PROJECT)), _ => ("","") }
 }

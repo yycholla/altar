@@ -1,0 +1,40 @@
+namespace foundry
+
+/// A root requirement cannot be replaced by a repository setting.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Policy {
+    pub checks: Vec<Check> = [], pub guard: Vec<str> = [],
+    pub max_minutes: u64 = 1440, pub max_budget: f64 = 1000.0,
+    pub instructions: str = "",
+}
+
+pub fn policy(tools: Tools) -> Policy needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+    let path = tools.policy_path
+    if path.is_empty() || !std.sys.Fs.exists(path)? { return Policy {} }
+    let p = try { std.json.decode<Policy>(std.sys.Fs.read_text(path)?)? } catch {
+        std.json.Bad { at, .. } => fail Broken { why: "$path: invalid policy at byte $at" },
+        std.Malformed { .. } => fail Broken { why: "$path: expected UTF-8" },
+        _ => ?,
+    }
+    if p.max_minutes == 0 || p.max_minutes > 1440 || !(p.max_budget > 0.0 && p.max_budget <= 1000.0) {
+        fail Broken { why: "$path: invalid time or budget ceiling" }
+    }
+    for c in p.checks {
+        if !c.block || !c.skip.is_empty() { fail Broken { why: "$path: root checks must block and cannot be skipped" } }
+    }
+    let _ = combine(p, Project {})?
+    p
+}
+
+pub fn combine(root: Policy, local: Project) -> Project fails { Broken } {
+    let p = Project { checks: root.checks.clone(), guard: root.guard.clone() }
+    for c in local.checks { p.checks.push(c.clone()) }
+    for g in local.guard { p.guard.push(g.clone()) }
+    read_project(std.json.encode(p))?
+}
+
+pub fn Policy.limit(p: Policy, minutes: u64, budget: f64) fails { Broken } {
+    if minutes > p.max_minutes { fail Broken { why: "root policy allows at most ${p.max_minutes} minutes" } }
+    if budget > p.max_budget { fail Broken { why: "requested budget exceeds root policy" } }
+}

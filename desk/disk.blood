@@ -76,11 +76,17 @@ priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.P
 }
 
 /// Runs `foundry` for an order and returns its complaint, or nothing.
-priv fn carry_out(state: str, program: str, o: Order) -> str needs { std.sys.Fs, std.sys.Process } {
+priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
     let .Some(args) = order_args(o) else { return "foundry can't do that" }
     let c = std.sys.command(program)
     c.args = args.clone()
     c.timeout_ns = 20_000_000_000
+    if o.verb == "merge" && !operator.is_empty() {
+        c = std.sys.command("/usr/bin/env")
+        c.args = ["FOUNDRY_OPERATOR=$operator",program.clone()]
+        for a in args { c.args.push(a.clone()) }
+        c.timeout_ns = 20_000_000_000
+    }
     if o.verb == "agents" {
         // The answer shows up in the state folder.
         c = std.sys.command("/usr/bin/setsid")
@@ -88,7 +94,7 @@ priv fn carry_out(state: str, program: str, o: Order) -> str needs { std.sys.Fs,
         c.stdout = .Null
         c.stderr = .Null
     }
-    if o.verb == "run" {
+    if o.verb == "run" || o.verb == "rejudge" {
         let log = "$state/launch.log"
         std.sys.write_text(log,"") catch { std.sys.IoError { path, kind } => return "$path: $kind" }
         // A session of its own lets the job go on when this program ends.
@@ -100,7 +106,7 @@ priv fn carry_out(state: str, program: str, o: Order) -> str needs { std.sys.Fs,
     }
     let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
     if out.status == .Code(0) { return "" }
-    if o.verb == "run" { return "foundry did not start" }
+    if o.verb == "run" || o.verb == "rejudge" { return "foundry did not start" }
     let why = std.text.strip_prefix(out.stderr.trim(),"foundry: ") ?? out.stderr.trim()
     if why.is_empty() { "foundry failed" } else { why.clone() }
 }

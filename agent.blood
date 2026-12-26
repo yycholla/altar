@@ -2,6 +2,7 @@ namespace foundry
 
 /// How to start the coding agent.
 pub struct Agent {
+    pub instructions: str = "",
     pub harness: Harness = .Claude,
     pub program: str,
     /// The agent's login, which must not end up in its files. It never shows in a process list.

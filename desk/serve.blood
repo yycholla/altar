@@ -83,7 +83,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, asset
             return guarded((move r).with_header("ETag",tag).with_header("X-Now","$now").with_header("X-Build",build))
         }
         let order = std.json.decode<Order>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not an order.\n")) }
-        guarded(http.Response.text(200,carry_out(state,program,order)))
+        guarded(http.Response.text(200,carry_out(state,program,order,req.header("Tailscale-User-Login") ?? "")))
     }
 }
 

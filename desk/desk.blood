@@ -4,8 +4,8 @@ priv enum Action {
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
-    Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
-    Stop, Merge, Confirm(bool), Again, List,
+    Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
+    Stop, Rejudge, Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -105,6 +105,7 @@ priv struct Desk {
     priv browse: bool = false
     priv folder: str = ""
     /// The person's settings and what the programs can do, each with the mark of its text.
+    priv scope: str = ""
     priv prefs: Prefs = Prefs {}
     priv prefs_mark: str = ""
     priv known: Vec<AgentInfo> = []
@@ -282,7 +283,9 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
         .List => { stop_browsing(mut s); s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
+        .Scope(dir) => { s.scope = dir; s.menu = NONE }
         .Setup => {
+            s.scope = ""
             stop_browsing(mut s)
             s.setup = true
             s.list = false
@@ -356,6 +359,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Up(i) => if i > 0 { cmds.focus(line_id(i-1)) }
         .Down(i) => if i+1 < s.draft.len() { cmds.focus(line_id(i+1)) }
         .Submit => return submit(mut s)
+        .Rejudge => return .Some(Order { verb: "rejudge", job: s.open.clone() })
         .Stop => return .Some(Order { verb: "stop", job: s.open.clone() })
         .Confirm(on) => {
             s.confirm = on
@@ -408,7 +412,8 @@ priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     let own = std.sys.Process.self_path() ?? return .None
     let s = Desk { state: "$root/foundry", config: "${std.sys.config_dir() ?? ""}/foundry", settings: blank_settings(""), program: "${std.path.parent(own) ?? "."}/foundry" }
     let _ = refresh(mut s)
-    s.settings[PROJECT].set(first_project(s.rows,"${std.sys.home_dir() ?? ""}/Projects/"))
+    let initial = first_project(s.rows,"${std.sys.home_dir() ?? ""}/Projects/")
+    let _ = choose(mut s,PROJECT,initial)
     s.note = carry_out(s.state,s.program,Order { verb: "agents" })
     .Some(s)
 }

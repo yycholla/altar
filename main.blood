@@ -6,25 +6,30 @@ priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--rep
        foundry tell JOB MESSAGE
        foundry stop JOB
        foundry diff JOB [--whole]
-       foundry merge JOB [--approve]
+       foundry merge JOB [--approve] [--reason TEXT]
+       foundry rejudge JOB [--json]
        foundry agents [--json]
-       foundry settings
-       foundry set NAME VALUE
+       foundry settings [--repo DIR]
+       foundry policy [--repo DIR] [--base REF]
+       foundry set NAME VALUE [--repo DIR]
        foundry add|forget DIR
 
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
   run     let an agent do TASK on a new branch, then judge the result.
-          The base is the branch that is checked out, unless --base names one.
+          Use --base, the configured branch or the checked out branch, in that order.
           With --after, a new agent goes on from the files of a finished job
   tell    send a message to the agent while it works
   stop    end the agent; nothing is committed
   diff    show what the job has changed so far, also while the agent works.
           --whole gives the changed files from top to bottom
+  policy  show root rules, base rules and combined checks and guards
+  rejudge run the gate again without starting another agent
   merge   fast-forward the job's base branch to its commit
   agents  ask Claude Code, Codex and pi which models they have
   set     change what `run` does unless told otherwise. NAME is agent, budget, minutes,
-          or a program's own model, effort or speed, such as codex.model
+          branch, instructions or a program’s model, effort or speed, such as codex.model
+          --repo DIR changes one project. Use inherit to remove that override.
   add     list the project in DIR in the desk. `forget` takes it off the list, no more
 
 AGENT is any of --agent claude|codex|pi, --model NAME, --effort LEVEL, --speed normal|fast,
@@ -35,9 +40,9 @@ exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that 
 "#
 
 priv struct Args {
-    priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
+    priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
     priv json: bool = false, priv approve: bool = false, priv whole: bool = false,
-    priv after: str = "",
+    priv reason: str = "", priv after: str = "",
     priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
     priv budget: str = "", priv minutes: str = "",
 }
@@ -57,8 +62,9 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
             i += 1
             let .Some(value) = argv.get_cloned(i) else { return .None }
             match w {
+                "--reason" => { a.reason = value },
                 "--base" => { a.base = value },
-                "--repo" => { a.repo = value },
+                "--repo" => { a.scoped = true; a.repo = value },
                 "--after" => { a.after = value },
                 "--agent" => { a.agent = value },
                 "--model" => { a.model = value },
@@ -75,11 +81,11 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
         else { return .None }
         i += 1
     }
-    let verbs: Vec<str> = ["gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
-    let alone = a.verb == "agents" || a.verb == "settings"
+    let verbs: Vec<str> = ["policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
+    let alone = a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
     if !verbs.contains(a.verb) || takes_two(a.verb) == a.text.trim().is_empty() || alone != a.subject.trim().is_empty() { return .None }
-    if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.repo != ".") { return .None }
-    if a.base.is_empty() && a.verb != "run" { a.base = "main" }
+    if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.scoped) { return .None }
+    if a.base.is_empty() && a.verb != "run" && a.verb != "policy" { a.base = "main" }
     .Some(a)
 }
 
@@ -142,12 +148,16 @@ priv fn describe_agents(known: Vec<AgentInfo>) -> str {
 }
 
 priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
-    let p = load_prefs()?
+    let repo = if a.after.is_empty() { git(a.repo, ["rev-parse", "--show-toplevel"])?.trim().clone() } else { load_job(state, a.after)?.repo }
+    let p = load_prefs()?.for_repo(repo)?
+    let root = policy(tools)?
     let budget = budget_of(if a.budget.is_empty() { p.budget } else { a.budget })?
     let minutes = minutes_of(if a.minutes.is_empty() { p.minutes } else { a.minutes })?
+    root.limit(minutes, budget)?
     let agent = hire(pick_for(a, p, state)?, budget, minutes, tools, state)?
+    agent.instructions = "${root.instructions}\n${p.instructions}"
     let j = if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
-        else { run_job(a.repo, if a.base.is_empty() { current_branch(a.repo)? } else { a.base.clone() }, a.subject, tools, agent, state)? }
+        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !p.branch.is_empty() { p.branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state)? }
     if !a.json { std.sys.Stdio.write_out(j.describe())? }
     let verdict: Option<Verdict> = .None
     let code: u8 = 5
@@ -170,8 +180,15 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         "tell" => { tell(state, a.subject, a.text)?; return 0 },
         "stop" => { stop(state, a.subject)?; return 0 },
         "diff" => { std.sys.Stdio.write_out(diff(state, a.subject, a.whole)?)?; return 0 },
+        "rejudge" => {
+            let j = load_job(state, a.subject)?
+            if j.status != "committed" { fail Broken { why: "only a committed job can be judged again" } }
+            let v = judge_job(mut j, tools, state)?
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(v)}\n" } else { describe(v) })?
+            return exit_code(v)
+        },
         "merge" => {
-            let j = merge(state, a.subject, a.approve)?
+            let j = merge(state, a.subject, a.approve, a.reason)?
             std.sys.Stdio.write_out("${j.into} is now ${j.commit[0..12]}\n")?
             return 0
         },
@@ -180,8 +197,28 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             std.sys.Stdio.write_out(if a.json { "${std.json.encode(known)}\n" } else { describe_agents(known) })?
             return 0
         },
-        "settings" => { std.sys.Stdio.write_out("${std.json.encode(load_prefs()?)}\n")?; return 0 },
-        "set" => { change_prefs(.Put { key: a.subject.clone(), value: a.text.clone(), known: known_agents(state) })?; return 0 },
+        "policy" => {
+            let root = policy(tools)?
+            let repo = project_root(a.repo)?
+            let p = load_prefs()?.for_repo(repo)?
+            let base = if !a.base.is_empty() { a.base.clone() } else if !p.branch.is_empty() { p.branch.clone() } else { current_branch(repo)? }
+            let id = commit_id(repo, base)?
+            let project = read_project(gate_file(repo, id)? ?? "{}")?
+            let effective = combine(root, project)?
+            std.sys.Stdio.write_out("${std.json.encode(PolicyReport { base: id, root, project, effective })}\n")?
+            return 0
+        },
+        "settings" => {
+            let p = load_prefs()?
+            if a.scoped { p = p.for_repo(project_root(a.repo)?)? }
+            std.sys.Stdio.write_out("${std.json.encode(p)}\n")?
+            return 0
+        },
+        "set" => {
+            if a.scoped { change_prefs(.Local { repo: project_root(a.repo)?, key: a.subject.clone(), value: a.text.clone() })? }
+            else { change_prefs(.Put { key: a.subject.clone(), value: a.text.clone(), known: known_agents(state) })? }
+            return 0
+        },
         "add" => { change_prefs(.Add { dir: project_root(a.subject)? })?; return 0 },
         "forget" => { change_prefs(.Forget { dir: a.subject.clone() })?; return 0 },
         _ => {},
@@ -209,3 +246,7 @@ pub fn main() -> u8 {
         }
     }
 }
+
+
+@derive(std.Json)
+priv struct PolicyReport { priv base: str, priv root: Policy, priv project: Project, priv effective: Project }

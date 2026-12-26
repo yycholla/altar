@@ -1,5 +1,7 @@
 # foundry
 
+[Development roadmap](ROADMAP.md)
+
 foundry gives a task on a Blood project to Claude Code, Codex or pi and decides whether the result may merge. The two parts are separate: the gate judges any commit, whoever wrote it. Nothing merges until you say so.
 
 ```sh
@@ -40,7 +42,7 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 ./foundry add ~/Projects/thing    # offers the project in the window, and forget takes it off the list
 ```
 
-A flag counts first, then the settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/foundry/settings.json`. Fast mode costs more, and only some models have it.
+A flag takes precedence over project settings, then global settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/foundry/settings.json`. Fast mode costs more, and only some models have it.
 
 Then, with a job:
 
@@ -52,7 +54,7 @@ Then, with a job:
 ./foundry merge JOB                             # moves the base branch to the commit
 ```
 
-1. The agent gets a copy of the base commit in a sandbox. The base is the branch that is checked out, unless `--base` names one. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
+1. The agent gets a copy of the base commit in a sandbox. The base comes from `--base`, then the configured branch, then the checked out branch. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
 3. What it leaves becomes one commit on a new branch `foundry/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.
@@ -64,6 +66,52 @@ An agent reads a message at its next step. With `--after`, the new agent gets th
 The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. foundry never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
 Each job keeps `job.json` and the agent's full log in `~/.local/state/foundry/jobs/JOB`. A job that still says `running` when foundry is gone was interrupted.
+
+## Project defaults
+
+In Settings, choose a project to edit its defaults. Switch back with *Edit global defaults*. The CLI also accepts a directory inside a project. Foundry stores only the keys you set for that checkout, using the absolute Git root as its name. Other keys follow global changes.
+
+```sh
+./foundry set agent codex --repo .
+./foundry set minutes 20 --repo .
+./foundry set branch main --repo .
+./foundry set instructions "Keep the command line interface stable." --repo .
+./foundry settings --repo .
+./foundry set minutes inherit --repo .
+```
+
+Use `inherit` to remove a project setting. The value `default` for a branch selects the checked out branch. Set instructions through the CLI. Instructions guide the agent. Use a check for a requirement that must hold.
+
+## Root conventions
+
+The optional `~/.config/foundry/policy.json` applies to every project run by this user. Foundry honors `XDG_CONFIG_HOME`. A minimal example follows.
+
+```json
+{
+  "checks": [
+    { "name": "shared documentation", "run": "test -s README.md" }
+  ],
+  "guard": ["release", "scripts/publish"],
+  "max_minutes": 45,
+  "max_budget": 5,
+  "instructions": "Explain changes to public interfaces."
+}
+```
+
+Run `./foundry policy --repo .` to see the selected base commit, root rules, project rules and combined checks and guards. Use `--base REF` to inspect another base. Root checks must block and cannot be skipped. Names must be unique across both sources. The base commit adds its checks and guards. A candidate must pass the existing rules before its policy can take effect.
+
+Time and budget ceilings reject larger requests before work starts. The budget ceiling limits the requested amount. Actual spending still depends on the agent's budget support, and Codex has no dollar limit. Keep secrets out of settings and policy. Foundry sends instructions to the agent and saves the root policy with the verdict.
+
+## Refreshing a verdict
+
+Merge checks the current verdict against the job and refuses changed findings or an expired verdict. Earlier versions' jobs need a fresh judgment. Choose *Rejudge* or run the following commands.
+
+```sh
+./foundry rejudge JOB
+./foundry merge JOB --approve --reason "Reviewed the new filesystem access"
+```
+
+Rejudging runs no agent and keeps the original base. If the target branch moved, the change still needs a new base. A failed gate cannot be approved. The merged job records the time, operator and approval reason. With no reason supplied, it records the findings accepted. The web desk passes the authenticated Tailscale login. Local identity comes from the environment. These records rely on trusted local state.
 
 ## The window
 
@@ -161,7 +209,7 @@ To try the file, commit it and judge that commit against itself: `foundry gate H
 
 The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache and the unpacked files, and it starts with an empty store.
 
-A verdict names the commit, the base commit, the Blood version and the version of the gate's rules. `status` works these out again and ignores a verdict if any of them differs. Verdicts are kept in `~/.local/state/foundry`.
+A verdict names the commit, the base commit, the Blood version, root policy and version of the gate's rules. `status` works these out again and ignores a verdict if any of them differs. Verdicts are kept in `~/.local/state/foundry`.
 
 ## Limits
 
@@ -178,3 +226,5 @@ A verdict names the commit, the base commit, the Blood version and the version o
 ## Working on it
 
 `judge.blood` holds the rules and `checks.blood` reads `foundry.json`. Neither does I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `foundry.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.
+
+After building the CLI, run `tests/merge.sh` for a disposable Git integration test that checks approval, policy changes and concurrent rejudging.

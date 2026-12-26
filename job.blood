@@ -13,10 +13,12 @@ pub struct Job {
     pub agent: str = "claude", pub model: str = "", pub effort: str = "", pub fast: bool = false,
     /// The branch that the result is meant for.
     pub into: str = "",
+    pub merged_at: u64 = 0, pub merged_by: str = "", pub approval_reason: str = "",
     pub pid: u64 = 0,
     /// Seconds since 1970. `ended` is 0 until the job has.
     pub started: u64 = 0, pub ended: u64 = 0,
     /// The gate's verdict on the commit: `pass`, `fail` or `ask`.
+    pub judged_subject: str = "",
     pub outcome: str = "",
     pub fails: Vec<str> = [], pub asks: Vec<str> = [],
     /// The project's own checks that the commit passed.
@@ -36,8 +38,6 @@ priv const RULES_FOR_AGENT: str = r#"You are making one change to the Blood proj
 - Before you finish, `blood test`, `blood check` and `blood lint` must pass.
 - If there is a `foundry.json`, the checks in it judge your result too. Run those that work here. A person must approve a change to that file or to anything under its `guard`.
 - There is no network. The blood skill describes the language.
-
-The task:
 
 "#
 
@@ -144,6 +144,7 @@ pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: s
     let root = git(repo, ["rev-parse", "--show-toplevel"])?.trim().clone()
     let commit = commit_id(root, base) catch { GitError { .. } => fail Broken { why: "$root has no branch or commit \"$base\"" }, _ => ? }
     need_blood(root, commit)?
+    let _ = combine(policy(tools)?, read_project(gate_file(root, commit)? ?? "{}")?)?
     let j = Job {
         id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
@@ -167,6 +168,7 @@ pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str) -> 
     let base = if old.status == "merged" { commit_id(old.repo, old.into)? } else { old.base.clone() }
     let start = if old.status == "merged" || old.commit.is_empty() { base.clone() } else { old.commit.clone() }
     need_blood(old.repo, base)?
+    let _ = combine(policy(tools)?, read_project(gate_file(old.repo, base)? ?? "{}")?)?
     let j = Job {
         id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
@@ -208,8 +210,18 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
 /// Runs the gate on a job's commit and keeps the verdict in both places. If the gate can't run,
 /// the outcome stays empty and the job can't merge.
 pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
-    j.status = "judging"
-    j.save(state)?
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let current = load_job(state, j.id)?
+        if current.status != "committed" || current.commit != j.commit { fail Broken { why: "job changed before judgment" } }
+        j.pid = std.sys.Process.pid().to_u64()
+        j.status = "judging"
+        j.judged_subject = ""
+        j.outcome = ""
+        j.fails = []
+        j.asks = []
+        j.passed = []
+        j.save(state)?
+    }?
     let judged: Option<Verdict> = .None
     let why = try { judged = .Some(run_gate(j.repo, j.commit, j.base, tools)?); "" } catch {
         GitError { why } | Broken { why } => why,
@@ -222,12 +234,13 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         j.save(state)?
         fail Broken { why }
     }
+    j.judged_subject = std.json.encode(v.subject)
     j.outcome = v.outcome.clone()
     j.fails = v.fails.clone()
     j.asks = v.asks.clone()
     j.passed = v.passed.clone()
-    j.save(state)?
     save(state, v)?
+    j.save(state)?
     v
 }
 
@@ -260,13 +273,35 @@ pub fn stop(state: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, B
 
 /// Moves the job's target branch to its commit. This is a person's decision: a `fail` never
 /// merges, and an `ask` only when `approved`.
-pub fn merge(state: str, id: str, approved: bool) -> Job needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
-    let j = load_job(state, id)?
-    if j.status != "committed" || j.outcome.is_empty() { fail Broken { why: "job $id has nothing to merge" } }
-    if j.outcome == "fail" { fail Broken { why: "the gate failed job $id" } }
-    if j.outcome == "ask" && !approved { fail Broken { why: "job $id needs your approval: ${std.text.join(j.asks, "; ")}" } }
-    let target = "refs/heads/${j.into}"
-    if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
+pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let j = load_job(state, id)?
+        if j.status != "committed" { fail Broken { why: "job $id has nothing to merge" } }
+        let target = "refs/heads/${j.into}"
+        if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
+        let .Some(v) = recall(j.repo, j.commit, j.base, tools, state)? else {
+            fail Broken { why: "no current verdict for job $id; run foundry rejudge $id" }
+        }
+        if v.outcome == "fail" || !v.fails.is_empty() { fail Broken { why: "the gate failed job $id" } }
+        if v.outcome != "pass" && v.outcome != "ask" { fail Broken { why: "unknown gate outcome" } }
+        if j.judged_subject != std.json.encode(v.subject) || v.outcome != j.outcome || v.asks != j.asks || v.passed != j.passed || !j.fails.is_empty() || (v.outcome == "ask") != !v.asks.is_empty() {
+            fail Broken { why: "verdict changed; run foundry rejudge $id and review it again" }
+        }
+        if v.outcome == "ask" {
+            if !approved { fail Broken { why: "job $id needs your approval: ${std.text.join(v.asks, "; ")}" } }
+            j.approval_reason = if reason.trim().is_empty() { std.text.join(v.asks, "; ") } else { reason.clone() }
+        }
+        j.merged_by = std.sys.Env.var("FOUNDRY_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+        advance(j, target)?
+        j.merged_at = now()
+        j.status = "merged"
+        j.save(state)?
+        j
+    }?
+}
+
+priv fn advance(j: Job, target: str) needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let here: Option<str> = try git(j.repo, ["symbolic-ref", "-q", "HEAD"])
     if here is .Some(name) && name.trim() == target {
         let _ = git(j.repo, ["merge", "--ff-only", "-q", j.commit.clone()])?
@@ -276,9 +311,6 @@ pub fn merge(state: str, id: str, approved: bool) -> Job needs { std.sys.Fs, std
         }
         let _ = git(j.repo, ["update-ref", target.clone(), j.commit.clone(), j.base.clone()])?
     }
-    j.status = "merged"
-    j.save(state)?
-    j
 }
 
 /// Every way a job can go wrong ends as text in its record.
@@ -292,7 +324,7 @@ priv fn work_on(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
 
 priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, std.Malformed, Broken } {
     prepare(j.repo, j.start, dir)?
-    let r = run_agent(tools, a, "$RULES_FOR_AGENT$prompt\n", dir, home)?
+    let r = run_agent(tools, a, "$RULES_FOR_AGENT${a.instructions}\n\nThe task:\n\n$prompt\n", dir, home)?
     j.cost_usd = r.cost_usd
     j.turns = r.turns
     j.tokens = r.tokens

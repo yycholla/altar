@@ -7,7 +7,12 @@ namespace foundry
 pub struct Pick { pub name: str, pub model: str = "", pub effort: str = "", pub fast: bool = false }
 
 @derive(std.Json)
+pub struct Override { pub repo: str, pub key: str, pub value: str }
+
+@derive(std.Json)
 pub struct Prefs {
+    pub overrides: Vec<Override> = [],
+    pub branch: str = "", pub instructions: str = "",
     pub agent: str = "claude",
     pub budget: str = "2", pub minutes: str = "30",
     pub picks: Vec<Pick> = [],
@@ -37,6 +42,8 @@ pub fn minutes_of(text: str) -> u64 fails { Broken } {
 /// such as `codex.model`. `known` says what the programs can do, as far as anyone has asked.
 pub fn Prefs.put(mut p: Prefs, key: str, value: str, known: Vec<AgentInfo>) fails { Broken } {
     match key {
+        "branch" => { p.branch = if value == "default" { "" } else { value.clone() }; return }
+        "instructions" => { p.instructions = value.clone(); return }
         "agent" => { if harness_named(value) is .None { fail Broken { why: "there is no agent \"$value\"" } }; p.agent = value.clone(); return }
         "budget" => { let _ = budget_of(value)?; p.budget = value.clone(); return }
         "minutes" => { let _ = minutes_of(value)?; p.minutes = value.clone(); return }
@@ -84,7 +91,23 @@ pub fn load_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } fails { Broken, s
     std.json.decode<Prefs>(stored) catch { std.json.Bad { expected, .. } => fail Broken { why: "$path: expected $expected" } }
 }
 
-pub enum Change { Put { key: str, value: str, known: Vec<AgentInfo> }, Add { dir: str }, Forget { dir: str } }
+pub fn Prefs.for_repo(p: Prefs, repo: str) -> Prefs fails { Broken } {
+    let out = p.clone()
+    out.overrides = []
+    for o in p.overrides {
+        if o.repo == repo { out.put(o.key, o.value, [])?; out.overrides.push(o.clone()) }
+    }
+    out
+}
+
+pub fn Prefs.set_for(mut p: Prefs, repo: str, key: str, value: str) fails { Broken } {
+    let sample = p.for_repo(repo)?
+    if value != "inherit" { sample.put(key, value, [])? }
+    p.overrides.retain { o => o.repo != repo || o.key != key }
+    if value != "inherit" { p.overrides.push(Override { repo: repo.clone(), key: key.clone(), value: value.clone() }) }
+}
+
+pub enum Change { Local { repo: str, key: str, value: str }, Put { key: str, value: str, known: Vec<AgentInfo> }, Add { dir: str }, Forget { dir: str } }
 
 /// Changes the stored settings, one change at a time.
 pub fn change_prefs(change: Change) needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
@@ -93,6 +116,7 @@ pub fn change_prefs(change: Change) needs { std.sys.Env, std.sys.Fs } fails { Br
     std.sys.Fs.with_lock("$path.lock", .Exclusive) {
         let p = load_prefs()?
         match change {
+            .Local { repo, key, value } => p.set_for(repo, key, value)?,
             .Put { key, value, known } => p.put(key, value, known)?,
             .Add { dir } => if !p.projects.contains(dir) { p.projects.push(dir.clone()) },
             .Forget { dir } => { p.projects = p.projects.filter { x => x != dir } },

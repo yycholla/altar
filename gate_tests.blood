@@ -22,6 +22,7 @@ priv fn project(repo: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys
 
 priv fn gate(repo: str) -> foundry.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
     let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
+    tools.policy_path = ""
     foundry.run_gate(repo, "work", "main", tools)?
 }
 
@@ -115,6 +116,7 @@ test "a verdict stops counting when the base or the commit moves" {
         project(repo)?
         commit(repo, "lib.blood", "$CODE\n// more\n")?
         let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        tools.policy_path = ""
         foundry.save(state, gate(repo)?)?
         assert foundry.recall(repo, "work", "main", tools, state)? is .Some(_)
         let _ = foundry.git(repo, ["checkout", "-q", "main"])?
@@ -147,4 +149,44 @@ test "a project's checks come from the base, and see only the commit" {
         assert v.asks == ["foundry.json changed"] && v.passed == ["writes"]
         assert v.fails.len() == 2 && v.fails[0] == "limit failed with 4: too many" && v.fails[1].starts_with("walls failed with 1")
     }
+}
+
+test "root checks and guards apply and a policy change expires verdicts" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-policy")?
+        defer t.close_quiet()
+        let repo = "${t.path()}/repo"
+        std.sys.Fs.make_dir_all(repo)?
+        project(repo)?
+        commit(repo, "lib.blood", "$CODE\n// more\n")?
+        let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        tools.policy_path = "${t.path()}/policy.json"
+        std.sys.write_text(tools.policy_path, r#"{"checks":[{"name":"required","run":"test -f lib.blood"}],"guard":["lib.blood"]}"#)?
+        let v = foundry.run_gate(repo, "work", "main", tools)?
+        assert v.outcome == "ask" && v.passed == ["required"] && v.asks == ["lib.blood changed"]
+        foundry.save(t.path(), v)?
+        std.sys.write_text(tools.policy_path, "{}")?
+        assert foundry.recall(repo, "work", "main", tools, t.path())? is .None
+        std.sys.write_text(tools.policy_path, r#"{"checks":[{"name":"bad","skip":"later"}]}"#)?
+        let bad: Option<foundry.Policy> = try foundry.policy(tools)
+        assert bad is .None
+    }
+}
+
+test "project settings inherit individual keys, respect ceilings and cannot shadow checks" {
+    let p = foundry.Prefs {}
+    p.set_for("/a", "agent", "codex")?
+    p.set_for("/a", "codex.model", "small")?
+    p.set_for("/a", "branch", "work")?
+    p.put("minutes", "55", [])?
+    let a = p.for_repo("/a")?
+    assert a.agent == "codex" && a.pick("codex").model == "small" && a.minutes == "55" && a.branch == "work"
+    assert p.for_repo("/b")?.agent == "claude"
+    p.set_for("/a", "agent", "inherit")?
+    assert p.for_repo("/a")?.agent == "claude"
+    let root = foundry.Policy { max_minutes: 10, max_budget: 2.0, checks: [foundry.Check { name: "build", run: "make" }] }
+    root.limit(10, 2.0)?
+    assert (try root.limit(11, 2.0)) is .Err(_)
+    assert (try root.limit(10, 3.0)) is .Err(_)
+    assert (try foundry.combine(root, foundry.Project { checks: root.checks.clone() })) is .Err(_)
 }

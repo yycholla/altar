@@ -175,13 +175,33 @@ test "a job merges only as judged, onto the base it was judged on" {
             id: "one", repo: repo.clone(), base: ids[0].clone(), task: "x", status: "committed", why: "",
             branch: "foundry/one", commit: ids[1].clone(), cost_usd: 0.0, turns: 1, into: "main", outcome: "fail",
         }
-        for (outcome, approved, reason) in [("", true, "nothing to merge"), ("fail", true, "the gate failed"), ("ask", false, "needs your approval")] {
-            j.outcome = outcome.clone()
-            j.save(state)?
-            assert refusal(state, approved).contains(reason)
+        let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        j.outcome = "pass"
+        j.save(state)?
+        assert refusal(state, true).contains("no current verdict")
+        let v = foundry.Verdict { subject: foundry.subject(repo, j.commit, j.base, tools, t.path())?, outcome: "pass", fails: [], asks: [] }
+        v.subject.rules = 0
+        foundry.save(state, v)?
+        assert refusal(state, true).contains("no current verdict")
+        v.subject.rules = foundry.RULES
+        for (outcome, reason) in [("fail", "the gate failed"), ("other", "unknown gate"), ("ask", "verdict changed")] {
+            v.outcome = outcome.clone()
+            foundry.save(state, v)?
+            assert refusal(state, true).contains(reason)
         }
+        j.judged_subject = std.json.encode(v.subject)
+        j.outcome = "ask"
+        j.asks = ["check permissions"]
+        j.save(state)?
+        v.asks = ["changed"]
+        foundry.save(state, v)?
+        assert refusal(state, true).contains("verdict changed")
+        v.asks = j.asks.clone()
+        foundry.save(state, v)?
+        assert refusal(state, false).contains("needs your approval")
         assert foundry.commit_id(repo, "main")? == ids[0]
-        assert foundry.merge(state, "one", true)?.status == "merged"
+        let merged = foundry.merge(state, "one", true, "reviewed permissions")?
+        assert merged.status == "merged" && merged.merged_at > 0 && merged.approval_reason == "reviewed permissions"
         assert foundry.commit_id(repo, "main")? == ids[1] && std.sys.Fs.read_text("$repo/a.txt")? == "2"
         // The base has moved, so the old verdict says nothing about the result.
         j.commit = ids[2].clone()
@@ -237,7 +257,10 @@ test "a follow-up goes on from the last files, and is judged from the first base
         assert text.lines().len() == 2 && text.lines()[1].contains("First task") && text.lines()[1].contains("All done.") && text.lines()[1].contains("Second message")
         // After a merge, the branch is the new base.
         one.outcome = "pass"
+        let subject = foundry.subject(repo, one.commit, one.base, tools, t.path())?
+        one.judged_subject = std.json.encode(subject)
         one.save(state)?
+        foundry.save(state, foundry.Verdict { subject, outcome: "pass", fails: [], asks: [] })?
         let _ = foundry.merge(state, one.id, false)?
         let three = foundry.follow_job(one.id, "Third", tools, agent, state)?
         assert three.base == one.commit && three.start == one.commit
@@ -279,7 +302,7 @@ test "a working agent's changes show without touching the repository" {
     }
 }
 
-priv fn refusal(state: str, approved: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+priv fn refusal(state: str, approved: bool) -> str needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     try { let _ = foundry.merge(state, "one", approved)?; "" } catch {
         foundry.Broken { why } | foundry.GitError { why } => why,
         std.sys.IoError { path, kind } => "$path: $kind",

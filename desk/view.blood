@@ -536,14 +536,17 @@ priv fn rule(mut v: ui.View<Action>, key: str, tall: bool) {
 
 
 /// Whether the open job can be merged or stopped.
-priv fn has_tools(r: Row) -> bool { r.stage.waiting() || r.stage == .Working }
+priv fn has_tools(r: Row) -> bool { r.job.status == "committed" || r.stage == .Working }
 
 priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
     if s.confirm {
         if !small(mut v) { v.text("sure","${r.job.into} moves to this commit.",ink(mut v,13.0,grey(201))) }
         action(mut v,s.print,"cancel","Cancel",false,.Confirm(false))
         action(mut v,s.print,"merge",if r.stage == .Ask { "Approve and merge" } else { "Merge now" },true,.Merge)
-    } else if r.stage.waiting() { action(mut v,s.print,"merge","Merge into ${r.job.into}",true,.Confirm(true)) }
+    } else if r.job.status == "committed" {
+        action(mut v,s.print,"judge","Rejudge",false,.Rejudge)
+        if r.stage.waiting() { action(mut v,s.print,"merge","Merge into ${r.job.into}",true,.Confirm(true)) }
+    }
     else if r.stage == .Working { action(mut v,s.print,"stop","Stop agent",false,.Stop) }
 }
 
@@ -663,15 +666,22 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 12.0, pad: ui.Insets.xy((main-width)*0.5,0.0) }) { mut v =>
         if tight { back(mut v,s.print) }
         v.text("title","SETTINGS",heading(mut v,if tight { 17.0 } else { 20.0 }))
+        v.space()
+        action(mut v,s.print,"setting0",if s.scope.is_empty() { "Choose project" } else { cut(project_name(s.scope),16) },false,.Menu(PROJECT))
     }
     rule(mut v,"under",false)
     v.scroll("setup",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
         v.col("page",ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
+            if !s.scope.is_empty() {
+                prose(mut v,"path","Editing ${s.scope}",grey(150))
+                v.row("global",ui.Box {}) { mut v => action(mut v,s.print,"all","Edit global defaults",false,.Scope("")) }
+                setting_field(s,BRANCH,width,mut v)
+            }
             section(mut v,s.print,"who","Who writes the code",width)
             let names = ["claude","codex","pi"]
             if tight { v.col("agents",ui.Box { gap: 8.0 }) { mut v => for name in names { agent_card(s,name,width,mut v) } } }
             else { v.row("agents",ui.Box { gap: 10.0 }) { mut v => for name in names { agent_card(s,name,(width-20.0)/3.0,mut v) } } }
-            section(mut v,s.print,"with","${agent_of(s,s.prefs.agent).title} works with",width)
+            section(mut v,s.print,"with","${agent_of(s,chosen(s,AGENT)).title} works with",width)
             if tight {
                 setting_field(s,MODEL,width,mut v)
                 setting_row(s,"work",width,[(EFFORT,1.0),(SPEED,1.0)],mut v)
@@ -701,7 +711,7 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
 /// One of the programs that can write code, and whether it can now. The chosen one is lit.
 priv fn agent_card(s: Desk, name: str, width: f32, mut v: ui.View<Action>) {
     let a = agent_of(s,name)
-    let on = s.prefs.agent == name
+    let on = chosen(s,AGENT) == name
     let asked = !s.known_mark.is_empty()
     let (text,color) = if !a.trouble.is_empty() { (a.trouble.clone(),accent()) } else if !asked { ("Being asked what it can do",grey(130)) }
         else { ("Ready, ${a.models.len()} ${if a.models.len() == 1 { "model" } else { "models" }}",mint()) }

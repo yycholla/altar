@@ -53,7 +53,7 @@ priv fn page_take(mut p: Page, look: Look) {
     let before = p.desk.rows.len()
     let first = before == 0
     take(mut p.desk,look)
-    if first && p.desk.settings[0].value.is_empty() { p.desk.settings[0].set(first_project(p.desk.rows,"")) }
+    if first && p.desk.settings[0].value.is_empty() { let initial = first_project(p.desk.rows,""); let _ = choose(mut p.desk,PROJECT,initial) }
     let cmds = ui.Cmds.new<Action>()
     arrive(mut p.desk,before,look.said,mut cmds)
     line_up(mut p.desk)

@@ -29,7 +29,10 @@ priv struct AgentInfo {
 priv struct Pick { priv name: str, priv model: str = "", priv effort: str = "", priv fast: bool = false }
 /// What a new agent gets unless someone chooses something else.
 @derive(std.Json)
-priv struct Prefs { priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
+priv struct Override { priv repo: str, priv key: str, priv value: str }
+
+@derive(std.Json)
+priv struct Prefs { priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
 
 /// Where a job stands, as a person would say it.
 @derive(Copy, Eq)
