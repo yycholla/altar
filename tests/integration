@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 """Run independent shell fixtures with bounded concurrency and grouped diagnostics."""
 import concurrent.futures
+import contextlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -9,7 +11,9 @@ import time
 
 # Keep the long queue simulation busy while the other worker runs shorter gates.
 FACTORY = "queue evaluate signed-release conventions verify rebase flow review pilot retest repair referee governance ops dashboard".split()
-CLI = "release stores acceptance host merge install recover".split()
+CLI = "release stores acceptance host merge install recover github remote companions desk-cache".split()
+# The slowest takes about a minute, so a stuck one must not use up the whole check.
+LIMIT = float(os.environ.get("ALTAR_FIXTURE_SECONDS", 600))
 
 
 def run(name):
@@ -24,12 +28,25 @@ def run(name):
     with tempfile.TemporaryDirectory() as tmp:
         env.update(XDG_CACHE_HOME=tmp + "/cache", XDG_STATE_HOME=tmp + "/state",
                    XDG_CONFIG_HOME=tmp + "/config")
-        try:
-            result = subprocess.run(["tests/" + script + ".sh"], env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        except OSError as error:
-            return name, 127, (time.monotonic_ns() - start) // 1_000_000, str(error).encode()
-    return name, result.returncode, (time.monotonic_ns() - start) // 1_000_000, result.stdout
+        # Output goes to a file: a process that outlives its fixture would hold a pipe open.
+        with open(tmp + "/output", "w+b") as output:
+            try:
+                process = subprocess.Popen(["tests/" + script + ".sh"], env=env, stdout=output,
+                                           stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as error:
+                return name, 127, (time.monotonic_ns() - start) // 1_000_000, str(error).encode()
+            try:
+                status = process.wait(LIMIT)
+            except subprocess.TimeoutExpired:
+                status = 124
+                output.write(f"\nstopped after {LIMIT:g} seconds\n".encode())
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            output.seek(0)
+            said = output.read()
+    return name, status, (time.monotonic_ns() - start) // 1_000_000, said
 
 
 def main():
