@@ -106,7 +106,7 @@ pub fn impact(tools: Tools, dir: str, e: Evidence) -> Impact needs { std.sys.Pro
     std.json.decode<Impact>(out.stdout) catch { std.json.Bad { .. } => fail Broken { why: "invalid compiler impact report" } }
 }
 
-pub fn compare_performance(tools: Tools, dir: str, p: Project, mut f: Findings) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+pub fn compare_performance(tools: Tools, dir: str, p: Project, mut f: Findings, mut report: GateReport) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
     for b in p.benchmarks {
         let check = Check { name: b.name.clone(), run: b.run.clone() }
         let values: Vec<f64> = []
@@ -114,6 +114,7 @@ pub fn compare_performance(tools: Tools, dir: str, p: Project, mut f: Findings) 
             let out = std.sys.Process.run_status(check_box(tools,"$dir/$rev",check))?
             let n = std.num.parse_f64(out.stdout.trim()) ?? 0.0
             if out.status != .Code(0) || !(n > 0.0 && n < 1.0e100) { fail Broken { why: "benchmark ${b.name} must return one positive measurement on $rev" } }
+            report.timings.push(GateTime { name: "Benchmark · ${b.name} · $rev", ms: out.elapsed_ms })
             values.push(n)
         }
         let bad = values[1] > values[0] * (1.0 + b.tolerance_percent.to_f64()/100.0)

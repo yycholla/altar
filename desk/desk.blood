@@ -11,7 +11,7 @@ priv enum Action {
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit, PasteImage, RemoveImage,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
-    Report(str,str), Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
+    Report(str,str), ProfileJob(str), Investigate(str), Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
     Revision(str), PickQueue(str), SubmitQueue, Stop, Recover, Upstream, Sync, Rebase, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
 }
@@ -345,7 +345,7 @@ priv fn submit(mut s: Desk) -> Option<Order> {
 /// Shows what came of an order. `note` is the complaint, or nothing when it was carried out.
 priv fn settle(mut s: Desk, o: Order, note: str) {
     s.waiting = false
-    if o.verb == "dashboard" || o.verb == "policy" || o.verb == "metrics" || o.verb == "compliance" {
+    if o.verb == "runtimes" || o.verb == "dashboard" || o.verb == "policy" || o.verb == "metrics" || o.verb == "compliance" {
         receive_report(mut s.board,o,note)
         return
     }
@@ -487,6 +487,18 @@ priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) ->
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1); settle_soon(mut cmds) }
         .List => { s.board = Board {}; stop_browsing(mut s); s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
+        .ProfileJob(id) => if s.board.runtimes is .Some(times) {
+            s.board.profile = if s.board.profile.id == id { Profile {} } else { profile_job(times,id) }
+        }
+        .Investigate(id) => {
+            if s.board.profile.id != id || id.is_empty() || !can_investigate(s,id) { return .None }
+            let message = s.board.profile.message.clone()
+            open_job(mut s,id)
+            s.tab = CHAT
+            let previous = draft_text(s.draft)
+            let text = if previous.is_empty() { message } else { "$previous\n\n$message" }
+            rewrite(mut s,text,text.len(),mut cmds)
+        }
         .Report(verb,repo) => {
             if s.waiting { return .None }
             stop_browsing(mut s)

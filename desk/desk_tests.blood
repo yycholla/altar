@@ -796,3 +796,65 @@ test "criteria decisions appear in chat and the dashboard before any implementat
         assert book.rect_of(link) is .Some(_)
     }
 }
+
+test "runtime report isolates projects and handles missing and legacy gates" {
+    provide { std.sys.MemFs } {
+        let j = bench("merged","pass").rows[0].job.clone()
+        for id in ["a","b","c","d"] {
+            let dir = "/s/jobs/$id"
+            std.sys.Fs.make_dir_all(dir)?
+            j.id = id.clone()
+            if id == "d" { j.repo = "/other" }
+            std.sys.write_text("$dir/job.json",std.json.encode(j))?
+        }
+        std.sys.write_text("/s/jobs/a/gate.json",r#"{"began":10,"ended":12,"tests":[{"text":"private"}]}"#)?
+        std.sys.write_text("/s/jobs/b/gate.json",r#"{"began":20,"ended":21,"wall_ms":900,"timings":[{"name":"test","ms":800},{"name":"lint","ms":250}]}"#)?
+        let rows = read_times("/s","/p/thing")
+        assert rows.len() == 3 && rows[0].id == "b" && !std.json.encode(rows).contains("private")
+        let times = summarize_times(rows)
+        assert times.total == 2900 && times.longest == 2000 && times.count == 2
+        assert times.slow[0].name == "test" && times.slow[1].ms == 250
+        assert read_times("/s","/other")[0].id == "d"
+        assert duration_text(250) == "250 ms" && duration_text(2001) == "2.001 s"
+        let b = Board { verb: "runtimes", repo: "/other" }
+        receive_report(mut b,Order { verb: "runtimes", repo: "/p/thing" },std.json.encode(rows))
+        assert b.runtimes is .None
+    }
+}
+
+test "dashboard builds a job profile only on request and prepares the selected follow-up" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("merged","pass")
+        s.page = true
+        s.rows[0].job.commit = "abc"
+        s.board = Board { verb: "metrics", repo: "/p/thing" }
+        let book = ui.Scene.open<Action>(512,wide,1000.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let tab = main_id().child("context").child("tabs").child("runtimes")
+        let .Some(rect) = book.rect_of(tab) else { assert false; return }
+        assert rect.x+rect.w <= wide
+        book.input_with(mut s,.Activate { id: tab },draw,page_update)
+        assert s.order == Order { verb: "runtimes", repo: "/p/thing" }
+        settle(mut s,s.order.clone(),r#"[{"repo":"/p/thing","id":"a","title":"Build","commit":"abc","report":{"wall_ms":900,"timings":[{"name":"lint","ms":400},{"name":"test","ms":800}]}},{"repo":"/p/thing","id":"b","title":"Older","commit":"bbb","report":{"wall_ms":600,"timings":[{"name":"test","ms":500}]}},{"repo":"/other","id":"c","title":"Other","commit":"ccc","report":{"wall_ms":10000,"timings":[{"name":"test","ms":9000}]}}]"#)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let board = main_id().child("boardruntimes:/p/thing")
+        let job = board.child("job0")
+        assert book.rect_of(board.child("job2")) is .None
+        assert book.rect_of(job.child("gate1")) is .Some(_) && book.rect_of(job.child("bar0")) is .None
+        book.input_with(mut s,.Activate { id: job.child("tools").child("profile") },draw,page_update)
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(job.child("bar0").child("average").child("fill")) is .Some(_)
+        assert book.rect_of(job.child("bar1").child("average")) is .None
+        let track = job.child("bar1").child("track")
+        let .Some(fill) = book.rect_of(track.child("fill")) else { assert false; return }
+        let .Some(bg) = book.rect_of(track) else { assert false; return }
+        assert fill.w*2.0 == bg.w && bg.x+bg.w <= wide
+        book.input_with(mut s,.Activate { id: job.child("tools").child("agent") },draw,page_update)
+        assert s.open == "a" && s.tab == CHAT && s.board.verb.is_empty()
+        let .Some(o) = submit(mut s) else { assert false; return }
+        assert o.verb == "run" && o.job == "a" && o.text.contains("800 ms") && o.text.contains("500 ms avg") && o.text.contains("300 ms slower")
+    }
+}

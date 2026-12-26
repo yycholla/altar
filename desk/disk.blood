@@ -135,6 +135,7 @@ priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.P
 
 /// Runs `altar` for an order and returns its complaint, or nothing.
 priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
+    if o.verb == "runtimes" && o.repo.starts_with("/") { return std.json.encode(read_times(state,o.repo)) }
     let .Some(args) = order_args(o) else { return "altar can't do that" }
     if !o.image.is_empty() && o.verb != "run" && o.verb != "tell" { return "Images require a message." }
     let c = std.sys.command(program)

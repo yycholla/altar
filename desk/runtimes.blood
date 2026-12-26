@@ -1,0 +1,174 @@
+namespace desk
+
+/// Only the timing fields cross the wire. A full report can contain thousands of test bodies.
+@derive(std.Json)
+priv struct GateTime { priv name: str, priv ms: u64 }
+
+@derive(std.Json)
+priv struct TimingReport {
+    priv commit: str = "", priv began: u64 = 0, priv ended: u64 = 0,
+    priv wall_ms: Option<u64> = .None, priv timings: Vec<GateTime> = [],
+}
+
+@derive(std.Json)
+priv struct TimedJob {
+    priv repo: str, priv id: str, priv title: str, priv commit: str,
+    priv report: TimingReport = TimingReport {},
+}
+
+priv fn read_times(state: str, repo: str) -> Vec<TimedJob> needs { std.sys.Fs } {
+    let rows: Vec<TimedJob> = []
+    for entry in std.sys.Fs.list("$state/jobs") ?? [] {
+        let dir = "$state/jobs/${entry.name}"
+        let j = std.json.decode<Job>(std.sys.Fs.read_text("$dir/job.json") ?? "") catch { std.json.Bad { .. } => continue }
+        if j.repo != repo || j.id != entry.name || j.planning { continue }
+        let report = std.json.decode<TimingReport>(std.sys.Fs.read_text("$dir/gate.json") ?? "") catch { std.json.Bad { .. } => TimingReport {} }
+        if !report.commit.is_empty() && report.commit != j.commit { report = TimingReport {} }
+        let title = if j.title.is_empty() { cut(j.task.trim().lines().get(0) ?? "",120) } else { j.title.clone() }
+        rows.push(TimedJob { repo: repo.clone(), id: j.id.clone(), title, commit: j.commit.clone(), report })
+    }
+    rows.sort_by() { a,b => if a.report.began > b.report.began { .Less } else if a.report.began < b.report.began { .Greater } else { std.text.cmp(a.id,b.id) } }
+    rows
+}
+
+priv struct Runtimes {
+    priv jobs: Vec<TimedJob>, priv slow: Vec<GateTime>, priv count: u64, priv total: u64, priv longest: u64,
+    priv sums: Map<str,(u64,u64)>,
+}
+
+priv fn wall_time(r: TimingReport) -> Option<u64> {
+    if r.wall_ms is .Some(_) { return r.wall_ms }
+    if r.began > 0 && r.ended >= r.began && r.ended-r.began <= std.u64.MAX/1000 { return .Some((r.ended-r.began)*1000) }
+    .None
+}
+
+priv fn by_duration(mut rows: Vec<GateTime>) {
+    rows.sort_by() { a,b => if a.ms > b.ms { .Less } else if a.ms < b.ms { .Greater } else { std.text.cmp(a.name,b.name) } }
+}
+
+priv fn summarize_times(jobs: Vec<TimedJob>) -> Runtimes {
+    let (count,total,longest) = (0u64,0u64,0u64)
+    let sums: Map<str,(u64,u64)> = Map.new()
+    for j in jobs {
+        let .Some(ms) = wall_time(j.report) else { continue }
+        count += 1
+        total += ms
+        longest = std.num.max(longest,ms)
+        for t in j.report.timings {
+            let (sum,n) = sums.get(t.name) ?? (0u64,0u64)
+            sums.insert(t.name.clone(),(sum+t.ms,n+1))
+        }
+    }
+    let slow: Vec<GateTime> = []
+    for name in sums.keys_view() {
+        let (sum,n) = sums.get(name) ?? (0u64,1u64)
+        slow.push(GateTime { name: name.clone(), ms: sum/n })
+    }
+    by_duration(mut slow)
+    Runtimes { jobs: jobs.clone(), count, total, longest, slow, sums }
+}
+
+priv fn duration_text(ms: u64) -> str {
+    if ms < 1000 { return "$ms ms" }
+    let fraction = "${1000+ms%1000}"
+    "${ms/1000}.${fraction[1..4]} s"
+}
+
+priv struct Profile {
+    priv id: str = "", priv message: str = "", priv rows: Vec<GateTime> = [],
+    priv notes: Vec<str> = [], priv peers: Vec<Option<u64>> = [], priv scale: u64 = 0,
+}
+
+/// Compare only with other completed runs of the same gate. Work shares include parallel time.
+priv fn profile_job(times: Runtimes, id: str) -> Profile {
+    for j in times.jobs {
+        if j.id != id { continue }
+        let .Some(ms) = wall_time(j.report) else { break }
+        let p = Profile { id: id.clone(), rows: j.report.timings.clone() }
+        by_duration(mut p.rows)
+        let work = 0u64
+        for t in p.rows { work += t.ms; p.scale = std.num.max(p.scale,t.ms) }
+        p.message = "Investigate gate performance for job $id in ${j.repo} at ${j.commit}. Identify bottlenecks and suggest measurable improvements while preserving all checks. Wall time was ${duration_text(ms)}. Checks may overlap. Shares are of measured work."
+        for t in p.rows {
+            let peer = "No other runs"
+            // The project totals include this job. Leave it out of its own comparison.
+            if times.sums.get_view(t.name) is .Some(sample) && sample.1 > 1 {
+                let avg = (sample.0-t.ms)/(sample.1-1)
+                p.scale = std.num.max(p.scale,avg)
+                p.peers.push(.Some(avg))
+                let delta = if t.ms > avg { "${duration_text(t.ms-avg)} slower" } else if t.ms < avg { "${duration_text(avg-t.ms)} faster" } else { "Same time" }
+                peer = "$delta · ${duration_text(avg)} avg · ${plural(sample.1-1,"other run")}"
+            } else { p.peers.push(.None) }
+            let note = "${percent(t.ms,work)} of work · $peer"
+            p.notes.push(note.clone())
+            p.message.push("\n${t.name} — ${duration_text(t.ms)} · $note")
+        }
+        return p
+    }
+    Profile {}
+}
+
+priv fn time_bar(mut v: ui.View<Action>, key: str, t: GateTime, scale: u64, width: f32, note: str, color: ui.Color, peer: Option<u64> = .None) {
+    v.col(key,ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets.xy(0.0,8.0) }) { mut v =>
+        v.row("head",ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("name",t.name,.Fill,.Hug,ink(mut v,14.0,grey(220)))
+            v.text("time",duration_text(t.ms),ink(mut v,14.0,color))
+        }
+        meter(mut v,"track",t.ms,scale,width,color)
+        if peer is .Some(avg) { meter(mut v,"average",avg,scale,width,grey(125)) }
+        if !note.is_empty() { v.text_box("note",note,.Fill,.Hug,ink(mut v,12.0,grey(155))) }
+    }
+}
+
+priv fn can_investigate(s: Desk, id: str) -> bool {
+    s.rows.any { r => r.job.id == id && r.job.repo == s.board.repo && !r.stage.busy() && r.stage != .Lost }
+}
+
+priv fn runtimes_view(s: Desk, times: Runtimes, width: f32, mut v: ui.View<Action>) {
+    if times.jobs.is_empty() { prose(s,mut v,"empty","No jobs for this project yet.",grey(195)); return }
+    let n = times.count
+    figures(mut v,[
+        Fact { name: "Timed jobs", value: "$n", note: "of ${plural(times.jobs.len(),"job")}" },
+        Fact { name: "Average gate", value: if n == 0 { "—" } else { duration_text(times.total/n) }, note: "Wall time" },
+        Fact { name: "Longest gate", value: if n == 0 { "—" } else { duration_text(times.longest) }, note: "Wall time" },
+    ],width)
+    if !times.slow.is_empty() {
+        part(mut v,"slow","Slowest gates","Average time")
+        for i in 0..std.num.min(5u64,times.slow.len()) {
+            time_bar(mut v,"slow$i",times.slow[i],times.slow[0].ms,width,"",if i == 0 { accent() } else { wax() })
+        }
+    }
+    part(mut v,"jobs","Jobs","Latest gate per job")
+    prose(s,mut v,"hint","Checks can run in parallel. Their durations can add up to more than the wall time.",grey(155))
+    for i in 0..times.jobs.len() {
+        let j = times.jobs[i]
+        let r = j.report
+        let detailed = s.board.profile.id == j.id
+        v.col("job$i",ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(0.0,16.0) }) { mut v =>
+            label(mut v,"id",if j.commit.is_empty() { j.id } else { "${j.id} · ${short(j.commit)}" })
+            v.row("head",ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                v.text_box("title",j.title,.Fill,.Hug,heading(mut v,16.0))
+                let value = if r.wall_ms is .Some(ms) { duration_text(ms) } else if wall_time(r) is .Some(ms) { if ms == 0 { "<1 s" } else { "~${ms/1000} s" } } else if r.began > 0 { "Unfinished" } else { "No gate" }
+                v.text("wall",value,heading(mut v,16.0))
+            }
+            if r.timings.is_empty() || wall_time(r) is .None {
+                if wall_time(r) is .Some(_) { label(mut v,"missing","Individual timings unavailable") }
+                return
+            }
+            v.row("tools",ui.Box { gap: 10.0 }) { mut v =>
+                action(mut v,s.print,"profile",if detailed { "Hide profile" } else { "Profile job" },false,.ProfileJob(j.id.clone()))
+                if detailed && can_investigate(s,j.id) { action(mut v,s.print,"agent","Ask agent",false,.Investigate(j.id.clone())) }
+            }
+            if detailed {
+                label(mut v,"legend","Job time in color · Other runs in gray")
+                let p = s.board.profile
+                for k in 0..p.rows.len() {
+                    time_bar(mut v,"bar$k",p.rows[k],p.scale,width,p.notes[k],if k == 0 { accent() } else { wax() },p.peers[k])
+                }
+            } else {
+                for k in 0..r.timings.len() { datum(mut v,"gate$k",r.timings[k].name,duration_text(r.timings[k].ms),wax()) }
+            }
+        }
+        hairline(mut v,"below$i")
+    }
+}

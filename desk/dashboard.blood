@@ -2,6 +2,7 @@ namespace desk
 
 /// A snapshot for the selected route. Only the matching order can fill it.
 priv struct Board {
+    priv runtimes: Option<Runtimes> = .None, priv profile: Profile = Profile {},
     priv verb: str = "", priv repo: str = "", priv error: str = "",
     priv projects: Vec<Comparison> = [], priv quality: Option<Quality> = .None,
     priv policy: Option<PolicyView> = .None, priv audit: Option<AuditReport> = .None,
@@ -15,6 +16,11 @@ priv fn receive_report(mut b: Board, o: Order, raw: str) {
             b.projects = rows
             // The busiest project is the one that somebody looks for.
             b.projects.sort_by() { x,y => if x.attempts > y.attempts { .Less } else if x.attempts < y.attempts { .Greater } else { std.text.cmp(x.repo,y.repo) } }
+            return
+        }
+        "runtimes" => if (try std.json.decode<Vec<TimedJob>>(raw)) is .Ok(rows) {
+            b.profile = Profile {}
+            b.runtimes = .Some(summarize_times(rows.filter { j => j.repo == b.repo }))
             return
         }
         "metrics" => if (try std.json.decode<Quality>(raw)) is .Ok(q) { b.quality = .Some(q); return }
@@ -49,14 +55,16 @@ priv fn board_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     }
     if !home {
         v.col("context",ui.Box { w: .Fill, pad: ui.Insets.xy(pad,0.0) }) { mut v =>
-            let views = [("metrics","Quality"),("policy","Policy"),("compliance","History")]
+            let views = [("metrics","Quality"),("policy","Policy"),("compliance","History"),("runtimes","Gate runtimes")]
+            let gap: f32 = if width < 380.0 { 10.0 } else { 24.0 }
+            let size: f32 = if width < 340.0 { 12.0 } else { 15.0 }
             let (left,wide,picked): (f32,f32,bool) = (0.0,0.0,false)
-            v.row("tabs",ui.Box { w: .Hug, gap: 24.0 }) { mut v =>
+            v.row("tabs",ui.Box { w: .Hug, gap }) { mut v =>
                 for (verb,name) in views {
                     let active = verb == b.verb
-                    let n = v.measure_text(name,ui.Font.sized(15.0,ui.FACE_USER))
-                    if active { wide = n; picked = true } else if !picked { left += n+24.0 }
-                    v.col(verb,ui.Box { w: .Hug, pad: ui.Insets.xy(0.0,if tight { 12.0 } else { 7.0 }) }) { mut v => tab_label(mut v,"name",name,active,15.0) }
+                    let n = v.measure_text(name,ui.Font.sized(size,ui.FACE_USER))
+                    if active { wide = n; picked = true } else if !picked { left += n+gap }
+                    v.col(verb,ui.Box { w: .Hug, pad: ui.Insets.xy(0.0,if tight { 12.0 } else { 7.0 }) }) { mut v => tab_label(mut v,"name",name,active,size) }
                     v.on_click(.Report(verb.clone(),b.repo.clone()))
                 }
             }
@@ -67,6 +75,7 @@ priv fn board_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     v.scroll("board${b.verb}:${b.repo}",ui.Box { h: .Fill, pad: ui.Insets { left: pad, right: pad, top: 22.0, bottom: 48.0 } }) { mut v =>
         if !b.error.is_empty() { prose(s,mut v,"error",b.error,accent()); return }
         if home { if !s.waiting || !b.projects.is_empty() { overview(s,width,mut v) } }
+        else if b.runtimes is .Some(times) { runtimes_view(s,times,width,mut v) }
         else if b.quality is .Some(q) { quality_view(s,q,width,mut v) }
         else if b.policy is .Some(p) { policy_view(s,p,width,mut v) }
         else if b.audit is .Some(a) { audit_view(s,a,width,mut v) }

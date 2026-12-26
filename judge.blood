@@ -1,7 +1,7 @@
 namespace altar
 
 /// What one command answered.
-pub struct Run { pub code: Option<u8>, pub out: str, pub err: str }
+pub struct Run { pub elapsed_ms: Option<u64> = .None, pub code: Option<u8>, pub out: str, pub err: str }
 
 /// Everything the verdict depends on. `judge` reads nothing else.
 pub struct Evidence {

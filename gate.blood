@@ -20,7 +20,7 @@ priv fn run_all(cmds: Vec<std.sys.Command>) -> Vec<Run> needs { std.sys.Process 
     let runs: Vec<Run> = []
     for o in std.sys.run_batch(cmds, 3)? {
         let code: Option<u8> = match o.status { .Code { code } => .Some(code), _ => .None }
-        runs.push(Run { code, out: o.stdout.clone(), err: o.stderr.clone() })
+        runs.push(Run { elapsed_ms: .Some(o.elapsed_ms), code, out: o.stdout.clone(), err: o.stderr.clone() })
     }
     runs
 }
@@ -117,6 +117,7 @@ priv fn blood_files(repo: str, id: str, files: Vec<str>) -> Vec<(str, str)> need
 pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = "") -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let dir = make_dir()?
     defer drop_dir(dir)
+    let began = std.sys.Clock.now()
     let r = GateReport { pid: std.sys.Process.pid().to_u64(), began: now(), rules: own_rules() }
     for x in mut r.rules { x.state = "run" }
     r.save(notes)?
@@ -124,24 +125,35 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     r.commit = s.commit.clone()
     r.base = s.base.clone()
     r.blood = s.blood.clone()
-    if git(repo, ["merge-base", s.base.clone(), s.commit.clone()])?.trim() != s.base {
+    let built = git(repo, ["merge-base", s.base.clone(), s.commit.clone()])?.trim() == s.base
+    r.phase("Prepare candidate", began)
+    if !built {
         let f = Findings { fails: ["the commit does not contain the base; rebase it first"], asks: [] }
         f.close(BUILT_ON, 0, 0, "", "")
         f.skip_rest("Not judged, because the commit has to be rebased first.")
         r.rules = f.rules
-        r.ended = now()
+        r.finish(began)
         r.save(notes)?
         return Verdict { subject: s, outcome: "fail", fails: ["the commit does not contain the base; rebase it first"], asks: [] }
     }
     r.rules[0].state = "pass"
     r.save(notes)?
+    let preparing = std.sys.Clock.now()
     let (ready, trouble) = with_packages(repo, s.commit, s.base, tools)?
     export_commit(repo, s.base, "$dir/base")?
     let warm = if !ready.stores.is_empty() && trouble.is_empty() && (blood_version(ready, "$dir/base") ?? "") == s.blood {
         seeded(ready, BaseStore { repo: s.repo.clone(), base: s.base.clone(), source: "$dir/base", version: s.blood.clone() })
     } else { ready.clone() }
     defer release_store(warm)
+    r.phase("Prepare base and packages", preparing)
     let e = gather(repo, warm, s, dir)?
+    r.record("blood check", e.check)
+    r.record("blood lint", e.lint)
+    r.record("blood test", e.tests)
+    r.record("Access · candidate", e.map)
+    r.record("Test inventory · base", e.base_tests)
+    r.record("Access · base", e.base_map)
+    let judging = std.sys.Clock.now()
     if !trouble.is_empty() && e.check.said().contains("package.lock") { e.check.err = "${start_of(e.check.said(), 280)}\n$trouble" }
     let f = judge(e)
     let criteria = acceptance(s.spec)?
@@ -166,16 +178,19 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     if !changes.asks.is_empty() || !changes.fails.is_empty() {
         f.rules.push(Rule { name: "Contracts and boundaries", about: "Compare changed contracts and call edges.", state: if changes.fails.is_empty() { "ask" } else { "fail" } })
     }
-    if f.fails.is_empty() { compare_performance(ready, dir, e.project, mut f)? }
+    r.phase("Rules and impact", judging)
+    if f.fails.is_empty() { compare_performance(ready, dir, e.project, mut f, mut r)? }
     let before: Vec<Claim> = []
     let candidate: Vec<Claim> = []
     if f.fails.is_empty() && (!e.project.prove.is_empty() || !changes.before.is_empty() || !changes.after.is_empty()) {
+        let proving = std.sys.Clock.now()
         let verifier = ready.clone()
         if !s.referee_sha256.is_empty() { verifier.referee = "$dir/referee" }
         before = verify_targets(verifier, "$dir/base", "$dir/assay", e.project.prove, changes.before)?
         candidate = verify_targets(verifier, "$dir/head", "$dir/assay", e.project.prove, changes.after)?
         let prior = f.asks.len()
         judge_proofs(before, candidate, mut f)
+        r.phase("Assay", proving)
         f.rules.push(Rule { name: "Assay", about: "Compare verified claims and dependencies with the base.", state: if !f.fails.is_empty() { "fail" } else if f.asks.len() > prior { "ask" } else { "pass" } })
     }
     if f.fails.is_empty() && e.project.min_proof_percent > 0 {
@@ -186,6 +201,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
         let start = f.rules.len()
         if e.check.ok() {
             let results = project_runs(ready, "$dir/head", required)?
+            r.check_times("Acceptance", required, results)
             judge_checks(required, results, mut f, trouble)
         } else {
             for c in required.checks {
@@ -212,11 +228,12 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
         let runs = project_runs(warm, "$dir/head", e.project)?
+        r.check_times("Project", e.project, runs)
         judge_checks(e.project, runs, mut f, trouble)
         r.rules.truncate(own)
         for x in f.rules[judged..f.rules.len()] { r.rules.push(x.clone()) }
     }
-    r.ended = now()
+    r.finish(began)
     r.save(notes)?
     Verdict { criteria: evidence, regressions: regression_tests(candidate), observations: observations(r), base_claims: before, claims: candidate, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
 }
@@ -243,4 +260,44 @@ pub fn recall(repo: str, commit: str, base: str, tools: Tools, state: str) -> Op
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
     }
     if v.subject == s { .Some(v) } else { .None }
+}
+
+priv fn GateReport.phase(mut r: GateReport, name: str, start: u64) needs { std.sys.Clock } {
+    r.timings.push(GateTime { name: name.clone(), ms: (std.sys.Clock.now()-start)/1_000_000 })
+}
+
+priv fn GateReport.finish(mut r: GateReport, start: u64) needs { std.sys.Clock } {
+    r.ended = now()
+    r.wall_ms = .Some((std.sys.Clock.now()-start)/1_000_000)
+}
+
+priv fn GateReport.record(mut r: GateReport, name: str, run: Run) {
+    if run.elapsed_ms is .Some(ms) { r.timings.push(GateTime { name: name.clone(), ms }) }
+}
+
+priv fn GateReport.check_times(mut r: GateReport, group: str, project: Project, runs: Vec<Run>) {
+    let i = 0u64
+    for c in project.checks {
+        if !c.skip.is_empty() { continue }
+        if runs.get_view(i) is .Some(run) { r.record("$group · ${c.name}", run) }
+        i += 1
+    }
+}
+
+test "gate timings follow executed checks including failures and omit skipped checks" {
+    let r = GateReport {}
+    let p = Project { checks: [Check { name: "manual", skip: "offline" }, Check { name: "build" }] }
+    r.check_times("Project", p, [Run { code: .Some(1), out: "", err: "", elapsed_ms: .Some(123) }])
+    let saved = std.json.decode<GateReport>(std.json.encode(r))?
+    assert saved.timings.len() == 1 && saved.timings[0].name == "Project · build" && saved.timings[0].ms == 123
+    assert std.json.decode<GateReport>("{}")?.wall_ms is .None
+}
+
+test "batch keeps measured wall milliseconds for each command" {
+    provide { std.sys.Host } {
+        let c = std.sys.command("/usr/bin/sleep")
+        c.args = ["0.03"]
+        let runs = run_all([c])?
+        assert (runs[0].elapsed_ms ?? 0) >= 20
+    }
 }

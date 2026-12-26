@@ -32,7 +32,12 @@ pub struct TestRun {
 }
 
 @derive(std.Json)
+pub struct GateTime { pub name: str, pub ms: u64 }
+
+@derive(std.Json)
 pub struct GateReport {
+    /// Parallel commands overlap, so their times need not add up to the gate wall time.
+    pub wall_ms: Option<u64> = .None, pub timings: Vec<GateTime> = [],
     pub commit: str = "", pub base: str = "", pub blood: str = "",
     /// The process that works on it, and when that began and ended, in seconds since 1970.
     pub pid: u64 = 0, pub began: u64 = 0, pub ended: u64 = 0,
