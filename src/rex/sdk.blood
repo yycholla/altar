@@ -11,8 +11,13 @@ pub struct Event {
     pub options: str = "{}"
 }
 
+/// Text in colors of its own, each `#rrggbb` or empty for the terminal's.
 @derive(std.Json)
-pub struct Row { pub text: str, pub style: str = "" }
+pub struct Span { pub text: str, pub fg: str = "", pub bg: str = "" }
+
+/// The spans are drawn over the text, after `skip` columns.
+@derive(std.Json)
+pub struct Row { pub text: str, pub style: str = "", pub skip: u64 = 0, pub spans: Vec<Span> = [] }
 
 @derive(std.Json)
 pub struct Frame { pub version: u64 = 1, pub state: str, pub rows: Vec<Row> = [] }
@@ -36,6 +41,26 @@ pub fn line(mut frame: Frame, e: Event, text: str, style: str = "") {
         n += 1
     }
     frame.rows.push(Row { text: out, style: style.clone() })
+}
+
+/// Lay a drawn picture over the frame, `row` rows down and `skip` columns in. It adds the rows that
+/// are missing and cuts what is outside. A row holds one picture.
+pub fn place(mut frame: Frame, e: Event, cells: Cells, row: u64, skip: u64 = 0) {
+    if skip >= e.width || row >= e.height { return }
+    let shown = std.num.min(cells.rows,e.height-row)
+    if shown == 0 { return }
+    for _ in frame.rows.len()..std.num.max(frame.rows.len(),row+shown) { frame.rows.push(Row { text: "" }) }
+    for y in 0..shown {
+        frame.rows[row+y].skip = skip
+        frame.rows[row+y].spans = [Span { text: r.text.clone(), fg: hex(r.fg), bg: hex(r.bg) } for r in cells.runs(y,e.width-skip)]
+    }
+}
+
+priv fn hex(ink: Option<Ink>) -> str {
+    let .Some(i) = ink else { return "" }
+    let out = "#"
+    for n in [i.r,i.g,i.b] { for d in [n/16,n%16] { out.push_char(std.text.Char("0123456789abcdef".byte(d.to_u64()).to_u32())) } }
+    out
 }
 
 /// Move a cursor or scroll offset, including after the content shrinks.
@@ -79,4 +104,19 @@ test "frame bounds and terminal controls" {
     assert event("{}").is_none()
     assert wrap("αβγδ",3)[1] == "δ"
     assert event("{\"version\":2,\"width\":80,\"height\":24}").is_none()
+}
+
+test "a placed picture stays inside the frame and joins equal cells" {
+    let e = Event { version: 1, width: 5, height: 3 }
+    let cells = draw(plain(4,8,BLOOD,255),.Blocks,4,4)
+    let f = Frame { state: "" }
+    line(mut f,e,"job")
+    place(mut f,e,cells,1,3)
+    assert f.rows.len() == 3 && f.rows[0].spans.is_empty()
+    assert f.rows[2].skip == 3 && f.rows[2].spans.len() == 1
+    let s = f.rows[2].spans[0].clone()
+    assert s.text == "▀▀" && s.fg == "#f62e49" && s.bg == "#f62e49"
+    place(mut f,e,cells,0,5)
+    place(mut f,e,cells,3)
+    assert f.rows.len() == 3 && f.rows[0].spans.is_empty()
 }

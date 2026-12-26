@@ -1,0 +1,217 @@
+namespace altar.rex
+
+// Draws a picture in terminal cells. Nothing here knows Rex: the SDK turns the cells into spans,
+// and any other Blood TUI can copy them into its own grid.
+
+/// Straight-alpha RGBA, four bytes a pixel, rows from the top.
+pub struct Picture { pub w: u64, pub h: u64, pub pixels: Vec<u8> }
+
+@derive(Copy, Eq, std.Json)
+pub enum Mode { Ascii, Braille, Blocks }
+
+pub fn Mode.next(m: Mode) -> Mode { match m { .Ascii => .Braille, .Braille => .Blocks, .Blocks => .Ascii } }
+
+pub fn Mode.name(m: Mode) -> str { match m { .Ascii => "ascii", .Braille => "braille", .Blocks => "blocks" } }
+
+/// The mode with that name, for options and arguments.
+pub fn mode_named(name: str) -> Option<Mode> {
+    match name { "ascii" => .Some(.Ascii), "braille" => .Some(.Braille), "blocks" => .Some(.Blocks), _ => .None }
+}
+
+@derive(Copy, Eq)
+pub struct Ink { pub r: u8, pub g: u8, pub b: u8 }
+
+/// One cell. Without an ink it takes the terminal's own color.
+@derive(Copy, Eq)
+pub struct Cell { pub glyph: u32 = 32, pub fg: Option<Ink> = .None, pub bg: Option<Ink> = .None }
+
+/// `cells` holds `cols * rows` of them, rows from the top.
+pub struct Cells { pub cols: u64 = 0, pub rows: u64 = 0, pub cells: Vec<Cell> = [] }
+
+/// Neighbouring cells that share their colors.
+pub struct Run { pub text: str, pub fg: Option<Ink>, pub bg: Option<Ink> }
+
+/// What clear pixels lie on in block mode, and the red of ASCII and Braille.
+pub const PAPER: Ink = Ink { r: 8, g: 7, b: 7 }
+pub const BLOOD: Ink = Ink { r: 246, g: 46, b: 73 }
+
+/// From dark to light. Only printable ASCII.
+priv const RAMP: [u8; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@']
+/// The order in which the dots of a 4 x 4 tile light up.
+priv const BAYER: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+/// The bit of each dot in U+2800, by row and then column.
+priv const DOTS: [u32; 8] = [1, 8, 2, 16, 4, 32, 64, 128]
+
+/// The largest cell box with the picture's shape inside `cols` by `rows`. A cell is taken to be
+/// twice as high as wide. Nothing fits if any side is zero.
+pub fn fit(w: u64, h: u64, cols: u64, rows: u64) -> (u64, u64) {
+    if w == 0 || h == 0 || cols == 0 || rows == 0 { return (0,0) }
+    let c = std.num.max(1,std.num.min(cols,rows*2*w/h))
+    (c,std.num.max(1,std.num.min(rows,(c*h+w)/(2*w))))
+}
+
+/// The average color of each of `cols` by `rows` areas, over the paper.
+priv fn sample(p: Picture, cols: u64, rows: u64) -> Vec<Ink> {
+    let out = Vec.with_capacity<Ink>(cols*rows)
+    for y in 0..rows {
+        let (top,low) = (y*p.h/rows,std.num.max(y*p.h/rows+1,(y+1)*p.h/rows))
+        for x in 0..cols {
+            let (left,right) = (x*p.w/cols,std.num.max(x*p.w/cols+1,(x+1)*p.w/cols))
+            let (r,g,b) = (0u64,0u64,0u64)
+            for j in top..low {
+                for i in left..right {
+                    let at = (j*p.w+i)*4
+                    let a = p.pixels[at+3].to_u64()
+                    r += p.pixels[at].to_u64()*a+PAPER.r.to_u64()*(255-a)
+                    g += p.pixels[at+1].to_u64()*a+PAPER.g.to_u64()*(255-a)
+                    b += p.pixels[at+2].to_u64()*a+PAPER.b.to_u64()*(255-a)
+                }
+            }
+            let n = (low-top)*(right-left)*255
+            out.push(Ink { r: (r/n).to_u8(), g: (g/n).to_u8(), b: (b/n).to_u8() })
+        }
+    }
+    out
+}
+
+/// How light an ink is, from 0 to 1. The strongest channel counts, because the usual weights
+/// would make red ink almost as dark as the paper.
+priv fn light(c: Ink) -> f32 {
+    let top = std.num.max(c.r,std.num.max(c.g,c.b))
+    std.num.max(0.0,top.to_f32()-PAPER.r.to_f32())/(255.0-PAPER.r.to_f32())
+}
+
+/// Lights as parts of the strongest one, because a picture is mostly dark and glyphs have few steps.
+priv fn spread(inks: Vec<Ink>) -> Vec<f32> {
+    let peak: f32 = 0.05
+    for c in inks { peak = std.num.max(peak,light(c)) }
+    [light(c)/peak for c in inks]
+}
+
+/// The color of a glyph: red ink stays red, and the rest takes the terminal's own color so that it
+/// can be read on a light background too.
+priv fn accent_of(inks: Vec<Ink>, cols: u64, x: u64, y: u64, w: u64, h: u64) -> Option<Ink> {
+    let (r,g) = (0u64,0u64)
+    for j in 0..h { for i in 0..w { let c = inks[(y*h+j)*cols*w+x*w+i]; r += c.r.to_u64(); g += c.g.to_u64() } }
+    if r > g*2 && r > 24*w*h { .Some(BLOOD) } else { .None }
+}
+
+/// Draws the picture as large as it fits into `max_cols` by `max_rows` cells, in its own proportions.
+/// There are no cells if there is no room or the pixels do not match the size.
+pub fn draw(p: Picture, mode: Mode, max_cols: u64, max_rows: u64) -> Cells {
+    let (cols,rows) = fit(p.w,p.h,max_cols,max_rows)
+    if cols == 0 || p.pixels.len() != p.w*p.h*4 { return Cells {} }
+    let cells = Vec.with_capacity<Cell>(cols*rows)
+    match mode {
+        .Ascii => {
+            let inks = sample(p,cols,rows)
+            let lights = spread(inks)
+            for y in 0..rows { for x in 0..cols {
+                let glyph = RAMP[(std.f32.sqrt(lights[y*cols+x])*9.0+0.5).to_u64()].to_u32()
+                cells.push(Cell { glyph, fg: if glyph == 32 { .None } else { accent_of(inks,cols,x,y,1,1) } })
+            } }
+        }
+        .Braille => {
+            let inks = sample(p,cols*2,rows*4)
+            let lights = spread(inks)
+            for y in 0..rows { for x in 0..cols {
+                let bits: u32 = 0
+                for j in 0..4 { for i in 0..2 {
+                    let level = (BAYER[j*4+(x*2+i)%4].to_f32()+0.5)/16.0
+                    if lights[(y*4+j)*cols*2+x*2+i] > level*0.8 { bits += DOTS[j*2+i] }
+                } }
+                cells.push(if bits == 0 { Cell {} } else { Cell { glyph: 0x2800+bits, fg: accent_of(inks,cols,x,y,2,4) } })
+            } }
+        }
+        .Blocks => {
+            let inks = sample(p,cols,rows*2)
+            for y in 0..rows { for x in 0..cols {
+                cells.push(Cell { glyph: 0x2580, fg: .Some(inks[y*2*cols+x]), bg: .Some(inks[(y*2+1)*cols+x]) })
+            } }
+        }
+    }
+    Cells { cols, rows, cells }
+}
+
+/// Row `y` with as few color changes as it needs, cut after `limit` cells.
+pub fn Cells.runs(c: Cells, y: u64, limit: u64 = 512) -> Vec<Run> {
+    let out: Vec<Run> = []
+    if y >= c.rows { return out }
+    let text = ""
+    let last = Cell {}
+    for x in 0..std.num.min(c.cols,limit) {
+        let cell = c.cells[y*c.cols+x]
+        if !text.is_empty() && (cell.fg != last.fg || cell.bg != last.bg) {
+            out.push(Run { text, fg: last.fg, bg: last.bg })
+            text = ""
+        }
+        std.text.push_scalar(mut text,cell.glyph)
+        last = cell
+    }
+    if !text.is_empty() { out.push(Run { text, fg: last.fg, bg: last.bg }) }
+    out
+}
+
+/// A picture of one color, for the tests.
+priv fn plain(w: u64, h: u64, c: Ink, a: u8) -> Picture {
+    let pixels: Vec<u8> = []
+    for _ in 0..w*h { pixels.push(c.r); pixels.push(c.g); pixels.push(c.b); pixels.push(a) }
+    Picture { w, h, pixels }
+}
+
+test "a picture keeps its shape and never leaves its box" {
+    for (w,h) in [(224u64,160u64),(630,220),(1,500),(500,1)] {
+        for cols in 0..12 { for rows in 0..12 {
+            let (c,r) = fit(w,h,cols,rows)
+            assert c <= cols && r <= rows
+            assert (c == 0) == (cols == 0 || rows == 0) && (r == 0) == (c == 0)
+            for m in [Mode.Ascii,Mode.Braille,Mode.Blocks] {
+                let d = draw(plain(w,h,BLOOD,255),m,cols,rows)
+                assert d.cols == c && d.rows == r && d.cells.len() == c*r
+            }
+        } }
+    }
+    assert fit(224,160,80,24) == (67,24)
+    assert fit(0,5,9,9) == (0,0)
+    assert draw(Picture { w: 9, h: 9, pixels: [] },.Blocks,9,9).cells.is_empty()
+}
+
+test "blocks print the upper pixel in front and the lower one behind" {
+    let p = plain(1,2,Ink { r: 200, g: 100, b: 50 },255)
+    p.pixels[4] = 10
+    p.pixels[7] = 0
+    let c = draw(p,.Blocks,1,1).cells[0]
+    assert c == Cell { glyph: 0x2580, fg: .Some(Ink { r: 200, g: 100, b: 50 }), bg: .Some(PAPER) }
+}
+
+test "Braille puts every pixel on its own dot" {
+    let bits = [1u32,8,2,16,4,32,64,128]
+    for i in 0..8 {
+        let p = plain(2,4,Ink { r: 255, g: 255, b: 255 },0)
+        p.pixels[i*4+3] = 255
+        assert draw(p,.Braille,1,1).cells[0].glyph == 0x2800+bits[i]
+    }
+    assert draw(plain(2,4,BLOOD,0),.Braille,1,1).cells[0] == Cell {}
+    assert draw(plain(2,4,BLOOD,255),.Braille,1,1).cells[0] == Cell { glyph: 0x28ff, fg: .Some(BLOOD) }
+}
+
+test "ASCII gets denser with the light and keeps red ink red" {
+    let p = plain(10,2,Ink { r: 0, g: 0, b: 0 },255)
+    for y in 0..2 { for x in 0..10 { for k in 0..3 { p.pixels[(y*10+x)*4+k] = (x*28).to_u8() } } }
+    let runs = draw(p,.Ascii,10,1).runs(0)
+    assert runs.len() == 1 && runs[0].fg.is_none() && runs[0].text.starts_with(" ") && runs[0].text.ends_with("@")
+    let last: u64 = 0
+    for c in runs[0].text.chars() {
+        let step: u64 = 0
+        for i in 0..RAMP.len() { if RAMP[i].to_u32() == c { step = i } }
+        assert step >= last
+        last = step
+    }
+    assert draw(plain(1,2,BLOOD,255),.Ascii,1,1).cells[0] == Cell { glyph: 64, fg: .Some(BLOOD) }
+}
+
+test "modes have names and follow each other" {
+    let m = Mode.Ascii
+    for _ in 0..3 { assert mode_named(m.name()) == .Some(m); m = m.next() }
+    assert m == .Ascii && mode_named("sixel").is_none()
+}

@@ -1,7 +1,25 @@
 namespace altar
 
 @derive(std.Json)
-priv struct Browser { priv id: str = "", priv tab: str = "Jobs", priv offset: u64 = 0 }
+priv struct Browser { priv id: str = "", priv tab: str = "Jobs", priv offset: u64 = 0, priv mode: str = "" }
+
+/// `art` is the mode a new block starts with.
+@derive(std.Json)
+priv struct BlockOptions { priv art: str = "" }
+
+/// More cells than this show nothing new, because Braille then has a dot for every pixel of a plate.
+priv const ART_COLS: u64 = 112
+
+/// Draws a picture in the middle of a box of the frame.
+priv fn hang(mut f: altar.rex.Frame, e: altar.rex.Event, n: u64, mode: altar.rex.Mode, row: u64, skip: u64, cols: u64, rows: u64) {
+    let p = desk.proof(n)
+    let cells = altar.rex.draw(altar.rex.Picture { w: p.w, h: p.h, pixels: p.pixels },mode,std.num.min(cols,ART_COLS),rows)
+    altar.rex.place(mut f,e,cells,row+(rows-cells.rows)/2,skip+(cols-cells.cols)/2)
+}
+
+priv fn plate_for(j: Job) -> u64 needs { std.sys.Fs } {
+    desk.plate_index(desk.plate_of(desk.stage_from(j.status,j.outcome,j.live())))
+}
 
 priv fn details(state: str, j: Job, tab: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if tab == "Diff" {
@@ -27,19 +45,35 @@ priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sy
         "enter" | "r" => "Report",
         "g" => "Gate",
         "d" => "Diff",
+        _ if m.tab == "Art" => "Jobs",
         "escape" | "backspace" | "q" => "Jobs",
         _ => m.tab.clone(),
     }
+    let options = std.json.decode<BlockOptions>(e.options) ?? BlockOptions {}
+    let mode = altar.rex.mode_named(m.mode) ?? altar.rex.mode_named(options.art) ?? altar.rex.Mode.Blocks
+    // An illustration request is stateless and never changes the browser selection.
+    if e.key == "illustration" {
+        let n = if m.id.is_empty() { desk.SHRINE } else {
+            let j = load_job(state,m.id) catch { Broken { .. } => return f }
+            plate_for(j)
+        }
+        hang(mut f,e,n,mode,0,0,e.width,e.height)
+        return f
+    }
     if tab != m.tab { m.offset = 0; m.tab = tab }
+    if e.key == "m" && m.tab == "Gate" { mode = mode.next(); m.mode = mode.name() }
     // A detail view only needs one record, even on a host with years of jobs.
     if m.tab != "Jobs" && !m.id.is_empty() {
         let j = load_job(state,m.id) catch {
             Broken { .. } => {
                 altar.rex.line(mut f,e,"Job unavailable. Returning to Jobs.","hint")
+                f.state = std.json.encode(Browser { mode: m.mode.clone() })
                 return f
             },
         }
-        let lines = altar.rex.wrap(details(state,j,m.tab),e.width)
+        let gate = m.tab == "Gate" && e.width >= 56 && e.height >= 12
+        let cols = if gate { std.num.min(38,e.width/3) } else { 0u64 }
+        let lines = altar.rex.wrap(details(state,j,m.tab),if gate { e.width-cols-2 } else { e.width })
         let last = std.num.max(page,lines.len())-page
         m.offset = altar.rex.move_by_key(e.key,m.offset,last,page)
         altar.rex.line(mut f,e,"ALTAR   ${m.tab}   ${j.id}   ${m.offset+1}/${lines.len()}","title")
@@ -49,7 +83,16 @@ priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sy
                 else if s.starts_with("-") || s.starts_with("FAIL ") { "bad" } else { "" }
             altar.rex.line(mut f,e,s,style)
         }
-        altar.rex.line(mut f,e,"q jobs   j/k scroll   r report   g gate   d diff","hint")
+        if gate {
+            let plate = match j.outcome {
+                "pass" => desk.Plate.Chalice, "fail" => desk.Plate.Broken,
+                "ask" => desk.Plate.Ajar, _ => desk.Plate.Sealed,
+            }
+            hang(mut f,e,desk.plate_index(plate),mode,1,e.width-cols,cols,std.num.min(page,14))
+        }
+        let hint = if gate { "m ${mode.name()}   q jobs   j/k scroll   r report   d diff" }
+            else { "q jobs   j/k scroll   r report   g gate   d diff" }
+        altar.rex.line(mut f,e,hint,"hint")
         f.state = std.json.encode(m)
         return f
     }
@@ -65,11 +108,11 @@ priv fn browse(state: str, e: altar.rex.Event) -> altar.rex.Frame needs { std.sy
     if jobs.is_empty() {
         altar.rex.line(mut f,e,"ALTAR   Jobs","title")
         altar.rex.line(mut f,e,"No active jobs on this host.")
+        f.state = std.json.encode(Browser { mode: m.mode.clone() })
         return f
     }
     let index: u64 = 0
     for i in 0..jobs.len() { if jobs[i].id == m.id { index = i; break } }
-    if jobs[index].id != m.id { m = Browser {} }
     index = altar.rex.move_by_key(e.key,index,jobs.len()-1,page)
     let first = index / page * page
     altar.rex.line(mut f,e,"ALTAR   Jobs   ${index+1}/${jobs.len()}","title")
@@ -101,5 +144,24 @@ test "the report view shows the whole agent report" {
         let j = Job { id: "a", repo: "/r", base: "", task: "t", status: "committed", why: why.clone(), branch: "", commit: "", cost_usd: 0.0, turns: 0 }
         assert details("/none",j,"Report").contains(why)
         assert !details("/none",j,"Gate").contains("The last detail")
+    }
+}
+
+test "the blank chat illustration fits its bounds and stays off the job list" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("altar-art")?
+        defer { dir.close_quiet() }
+        for (width,height) in [(1u64,1u64),(24,10),(80,24),(512,256)] {
+            let e = altar.rex.Event { version: 1, width, height }
+            assert browse(dir.path(),e)?.rows.all({ row => row.spans.is_empty() })
+            e.key = "illustration"
+            let f = browse(dir.path(),e)?
+            assert f.rows.len() <= height
+            for r in f.rows {
+                let used = r.skip
+                for s in r.spans { for _ in s.text.chars() { used += 1 } }
+                assert used <= width
+            }
+        }
     }
 }

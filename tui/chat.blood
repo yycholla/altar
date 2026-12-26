@@ -1,0 +1,328 @@
+namespace workspace
+
+@derive(std.Json)
+priv struct Job {
+    priv id: str, priv repo: str, priv task: str, priv status: str
+    priv why: str = "", priv agent: str = "agent", priv after: str = ""
+    priv title: str = "", priv archived: bool = false
+    priv model: str = "", priv effort: str = ""
+    priv outcome: str = "", priv rebased: str = "", priv turns: u64 = 0
+    priv planning: bool = false, priv pid: u64 = 0, priv started: u64 = 0
+}
+
+priv struct Reply { priv first: u64, priv end: u64, priv icon: Vec<Row> }
+
+priv struct Chat {
+    priv choice: u64 = 0
+    priv models: Map<str,str> = Map.new()
+    priv speaker: str = ""
+    priv illustration: Vec<Row> = []
+    priv scene: str = ""
+    priv plates: Map<str,Vec<Row>> = Map.new()
+    priv blocks: Vec<Reply> = []
+    priv root: str = "", priv project: str = ".", priv id: str = ""
+    priv input: tui.TextInputState = tui.TextInputState.multiline()
+    priv note: str = "", priv launch: str = "", priv sent: str = ""
+    priv tracking: str = ""
+    priv history: Vec<Row> = [], priv scroll: u64 = 0, priv since: u64 = 0
+}
+
+priv fn folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(root) = std.sys.state_dir() else { return "" }
+    if !(std.sys.Fs.exists("$root/altar") ?? false) && (std.sys.Fs.exists("$root/foundry") ?? false) { return "$root/foundry" }
+    "$root/altar"
+}
+
+priv fn job(root: str, id: str) -> Option<Job> needs { std.sys.Fs } {
+    if id.is_empty() || id.starts_with(".") || id.contains("/") { return .None }
+    let raw = std.sys.Fs.read_text("$root/jobs/$id/job.json") ?? ""
+    let j = std.json.decode<Job>(raw) catch { std.json.Bad { .. } => return .None }
+    if j.id != id { return .None }
+    .Some(j)
+}
+
+priv fn submit(mut c: Chat, binary: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let draft = c.input.text().trim().clone()
+    let text = if draft.starts_with("//") { draft[1..draft.len()].clone() } else { draft.clone() }
+    if text.is_empty() { return }
+    if !c.launch.is_empty() { c.note = "Starting agent… Press Enter again when ready."; return }
+    if text.len() > 64000 { c.note = "Message too long (64 KB maximum)"; return }
+    if c.root.is_empty() { c.note = "No Altar state directory"; return }
+    let args: Vec<str> = ["run"," $text"]
+    if c.id.is_empty() {
+        args.push("--repo")
+        args.push(c.project.clone())
+    } else {
+        let .Some(j) = job(c.root,c.id) else { c.note = "Job unavailable. Use /new to start a chat."; return }
+        if j.planning || j.status == "judging" || j.status == "merging" {
+            c.note = "Cannot send during ${j.status}. Your draft is saved here."
+            return
+        }
+        if j.status == "running" {
+            let cmd = std.sys.command("/usr/bin/env")
+            cmd.args = ["--",binary.clone(),"tell",c.id.clone()," $text"]
+            let result = std.sys.Process.run_status(cmd)?
+            if result.status != .Code(0) { c.note = result.stderr.trim().clone(); return }
+            c.note = "Queued for ${j.agent}"
+            c.input.clear()
+            return
+        }
+        args.push("--after")
+        args.push(c.id.clone())
+    }
+    // Like Desk, detach the CLI so a long run cannot block editing or die with the window.
+    // Each launch gets a private receipt. The shell only sees a fixed program and positional args.
+    std.sys.Fs.make_dir_all(c.root)?
+    let temp = std.sys.command("/usr/bin/mktemp")
+    temp.args = ["-d","-p",c.root.clone(),"tui.XXXXXXXX"]
+    let made = std.sys.Process.run_status(temp)?
+    let dir = made.stdout.trim().clone()
+    if made.status != .Code(0) || dir.is_empty() { c.note = "Cannot create launch directory"; return }
+    let cmd = std.sys.command("/usr/bin/setsid")
+    cmd.args = ["-f","/bin/sh","-c",r#"echo $$ > "$0/pid"; exec "$@""#,dir.clone(),binary.clone()]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.stdout = .Null
+    cmd.stderr = .File { path: "$dir/error" }
+    c.since = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let launched = std.sys.Process.run_status(cmd)?
+    if launched.status != .Code(0) { c.note = "Altar could not start"; return }
+    c.tracking = ""
+    c.launch = dir
+    c.sent = text
+    c.input.clear()
+    c.note = "Starting agent…"
+    c.scroll = 0
+}
+
+priv fn receipt(mut c: Chat) needs { std.sys.Fs, std.sys.Process } {
+    let dir = c.launch.clone()
+    let pid = if dir.is_empty() { c.tracking.clone() } else { (std.sys.Fs.read_text("$dir/pid") ?? "").trim().clone() }
+    if pid.is_empty() { return }
+    // Check before scanning so an exit during the scan gets one final refresh.
+    let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+    let alive = !stat.is_empty() && !stat.contains(") Z ")
+    // One CLI can publish several attempts in the same second, in any directory order.
+    let children: Map<str,str> = Map.new()
+    for entry in std.sys.Fs.list("${c.root}/jobs") ?? [] {
+        if job(c.root,entry.name) is .Some(j) && "${j.pid}" == pid && j.started >= c.since {
+            children.insert(j.after.clone(),j.id.clone())
+        }
+    }
+    let previous = c.id.clone()
+    for _ in 0..children.len() {
+        let .Some(next) = children.lookup(c.id) else { break }
+        c.id = next.clone()
+    }
+    c.tracking = if alive { pid.clone() } else { "" }
+    if c.id != previous { c.note = "" }
+    // Release the startup guard as soon as we can address a job, so tell still works.
+    if dir.is_empty() { return }
+    if c.id == previous {
+        if alive { return }
+        let error = std.sys.Fs.read_text("$dir/error") ?? ""
+        c.note = if error.trim().is_empty() { "Agent did not start" } else { error.trim().clone() }
+        if c.input.is_empty() { c.input.set_text(c.sent.clone()) }
+    }
+    c.launch = ""
+    c.sent = ""
+    let clean = std.sys.command("/usr/bin/rm")
+    clean.args = ["-f","--","$dir/error","$dir/pid"]
+    cleanup(mut c,clean)
+    let empty = std.sys.command("/usr/bin/rmdir")
+    empty.args = ["--",dir]
+    cleanup(mut c,empty)
+}
+
+priv fn cleanup(mut c: Chat, command: std.sys.Command) needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { path, kind } => { c.note.push("  Cleanup failed at $path ($kind)"); return },
+    }
+    if out.status != .Code(0) { c.note.push("  Could not remove launch receipt.") }
+}
+
+priv fn illustration(binary: str, id: str, width: u64, height: u64) -> Vec<Row> needs { std.sys.Process } {
+    let e = Event { width, height, key: "illustration", state: std.json.encode(Selection { id: id.clone() }) }
+    if request(binary,e) is .Some(frame) && frame.rows.any({ row => !row.spans.is_empty() }) {
+        return frame.rows.clone()
+    }
+    []
+}
+
+priv fn transcript(mut c: Chat, width: u64, height: u64 = 0, binary: str = "") needs { std.sys.Fs, std.sys.Process } {
+    let chain: Vec<Job> = []
+    let id = c.id.clone()
+    while !id.is_empty() && chain.len() < 64 {
+        let .Some(j) = job(c.root,id) else { break }
+        if chain.any({ old => old.id == j.id }) { break }
+        id = j.after.clone()
+        chain.push(j)
+    }
+    c.history.clear()
+    c.speaker = ""
+    c.blocks.clear()
+    if chain.is_empty() && c.sent.is_empty() && width >= 36 && height >= 16 {
+        let scene = "$width/$height"
+        if scene != c.scene {
+            c.illustration = illustration(binary,"",std.num.min(width,96),std.num.min(23,height-10))
+            c.scene = scene
+        }
+    }
+    for i in 0..chain.len() {
+        let j = chain[chain.len()-1-i]
+        c.project = j.repo.clone()
+        message(mut c,"You",j.task.trim(),width)
+        let saved = std.sys.Fs.read_text("${c.root}/jobs/${j.id}/inbox.json") ?? "[]"
+        let inbox = std.json.decode<Vec<str>>(saved) ?? []
+        for text in inbox { message(mut c,"You",text.trim(),width) }
+        let path = "${c.root}/jobs/${j.id}/agent.jsonl"
+        let busy = j.status == "running"
+        let actual = c.models.get(j.id) ?? ""
+        if !c.models.contains(j.id) {
+            actual = recorded_model(records(path,false) ?? "")
+            if !busy || !actual.is_empty() { c.models.insert(j.id.clone(),actual.clone()) }
+        }
+        let automatic = !j.rebased.is_empty() && j.turns == 0 && actual.is_empty()
+        if !automatic { c.speaker = identity(j,actual) }
+        let author = if automatic { "Altar · rebase" } else { c.speaker.clone() }
+        let reply = if busy { latest_reply(records(path,true) ?? "") } else { "" }
+        let body = if !reply.is_empty() { reply } else { j.why.clone() }
+        let first = c.history.len()
+        let icon: Vec<Row> = []
+        if width >= 72 && height >= 20 {
+            let stage = "${j.status}/${j.outcome}"
+            if !c.plates.contains(stage) {
+                c.plates.insert(stage.clone(),illustration(binary,j.id,16,6))
+            }
+            icon = c.plates.get(stage) ?? []
+        }
+        c.history.push(Row { text: "$author · ${j.status}", style: "response" })
+        markdown(mut c.history,body,if icon.is_empty() { width } else { width-18 })
+        if !icon.is_empty() {
+            while c.history.len()-first < icon.len() { c.history.push(Row { text: "" }) }
+            c.blocks.push(Reply { first, end: c.history.len(), icon })
+        }
+        c.history.push(Row { text: "" })
+    }
+    if !c.sent.is_empty() { message(mut c,"You",c.sent,width) }
+}
+
+priv fn message(mut c: Chat, label: str, body: str, width: u64) {
+    c.history.push(Row { text: label.clone(), style: "title" })
+    for line in body.lines() {
+        wrap_parts(mut c.history,[Span { text: terminal.sanitize(line) }],width,"prose")
+    }
+    c.history.push(Row { text: "" })
+}
+
+priv fn chat_view(mut c: Chat, mut v: tui.View<u8>) {
+    let h = v.height().to_u64()
+    let w = v.width().to_u64()
+    let reserved = if c.note.is_empty() { 6u64 } else { 7u64 }
+    let draft = c.input.text()
+    let showing = command_entry(draft)
+    let extra = if showing { std.num.min(std.num.max(1,matches(draft).len())+2,h) } else { 0u64 }
+    let room = std.num.max(reserved+extra+1,h)-reserved-extra
+    let n = c.history.len()
+    c.scroll = std.num.min(c.scroll,std.num.max(n,room)-room)
+    let end = n-c.scroll
+    let start = std.num.max(room,end)-room
+    let label = if c.id.is_empty() { "New chat   ${c.project}" } else { "Chat   ${c.id}   ${c.speaker}   ${c.project}" }
+    v.col(tui.Box { width: .fill(), height: .fill(), clip: true }) { mut v =>
+        v.text_untrusted("ALTAR   $label",.{ bold: true, foreground: tui.Color.rgb(244,184,119), height: .fixed(1) })
+        v.col(tui.Box { height: .fill(), width: .fill(), clip: true }) { mut v =>
+            if n == 0 && !showing && w >= 36 && h >= 16 && !c.illustration.is_empty() {
+                let size = std.num.min(w,96)
+                v.spacer(.fill(),.fill())
+                for row in c.illustration {
+                    let centered = row.clone()
+                    centered.skip += (w-size)/2
+                    picture(centered,w.to_u16(),mut v)
+                }
+                v.spacer(.fill(),.fill())
+            }
+            let k = 0u64
+            for i in start..end {
+                while k < c.blocks.len() && i >= c.blocks[k].end { k += 1 }
+                if k < c.blocks.len() && i >= c.blocks[k].first {
+                    let offset = i-c.blocks[k].first
+                    v.row(tui.Box { width: .fill(), height: .fixed(1), gap: 2, background: tui.Color.rgb(22,26,32) }) { mut v =>
+                        v.col(tui.Box { width: .fixed(16), height: .fixed(1) }) { mut v =>
+                            if offset < c.blocks[k].icon.len() { picture(c.blocks[k].icon[offset],16,mut v) }
+                        }
+                        output_row(c.history[i],mut v)
+                    }
+                } else { output_row(c.history[i],mut v) }
+            }
+        }
+        if !c.note.is_empty() { v.text_untrusted(c.note,.{ height: .fixed(1), bold: true }) }
+        if showing { menu(c,mut v) }
+        tui.text_input_themed(mut v,"prompt",mut c.input,"Ask the agent…",tui.TextInputOptions { height: .fixed(if h < 8 { 1 } else { 4 }), border: if h < 8 { .None } else { .Rounded } })
+        v.text(if showing { "↑↓ select   Enter run   Tab complete   Esc cancel" } else { "Enter send   / commands   /chats resume   Esc jobs   PgUp/PgDn scroll" },.{ dim: true, height: .fixed(1) })
+    }
+}
+
+priv fn chat_key(mut s: State, ev: terminal.Event, bytes: [u8]) -> tui.Action needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if ev is .Paste { span } {
+        s.chat.choice = 0
+        let off = span.off.to_u64()
+        let end = off+span.len.to_u64()
+        if end <= bytes.len() {
+            let raw = std.bytes.Bytes.new()
+            raw.push_bytes(bytes[off..end])
+            let _ = s.chat.input.paste(raw.to_str() ?? "")
+        }
+        return .Redraw
+    }
+    let .Key { code, mods, kind, .. } = ev else { return .None }
+    if kind == terminal.KEY_RELEASE { return .None }
+    if code == 'c' && mods == terminal.MOD_CTRL { return .Quit }
+    if code == terminal.KEY_PAGE_UP { s.chat.scroll += 10; return .Redraw }
+    if code == terminal.KEY_PAGE_DOWN { s.chat.scroll -= std.num.min(10,s.chat.scroll); return .Redraw }
+    let draft = s.chat.input.text()
+    if command_entry(draft) && mods == 0 {
+        let items = matches(draft)
+        let n = items.len()
+        if code == terminal.KEY_ESCAPE { s.chat.input.clear(); s.chat.choice = 0; return .Redraw }
+        if code == terminal.KEY_DOWN || code == terminal.KEY_UP {
+            if n > 0 { s.chat.choice = (s.chat.choice + if code == terminal.KEY_DOWN { 1 } else { n-1 }) % n }
+            return .Redraw
+        }
+        if code == terminal.KEY_TAB || code == terminal.KEY_ENTER {
+            if n == 0 { return .Redraw }
+            s.chat.input.set_text(items[s.chat.choice].name.clone())
+            s.chat.choice = 0
+            if code == terminal.KEY_TAB { return .Redraw }
+        }
+    }
+    let action = s.chat.input.handle_key(tui.KeyEvent { code, mods, kind })
+    if action == .Changed { s.chat.choice = 0 }
+    if action == .Cancel {
+        if !s.chat.id.is_empty() { s.model = std.json.encode(Selection { id: s.chat.id.clone() }) }
+        s.composing = false
+        s.pending.push("q")
+        return .Redraw
+    }
+    if action == .Submit {
+        let text = s.chat.input.text().trim().clone()
+        if text == "/chats" {
+            if !s.chat.launch.is_empty() { s.chat.note = "Waiting for the agent to start"; return .Redraw }
+            s.chat.input.clear()
+            s.picker = Picker { preview: Chat { root: s.chat.root.clone(), id: s.chat.id.clone() } }
+            s.picking = true
+            return .Redraw
+        }
+        if text == "/quit" { return .Quit }
+        if text == "/new" && !s.chat.launch.is_empty() { s.chat.note = "Waiting for the agent to start"; return .Redraw }
+        if text == "/jobs" {
+            s.chat.input.clear()
+            s.composing = false
+            s.pending.push("q")
+        } else if text == "/new" && s.chat.launch.is_empty() {
+            s.chat = Chat { root: s.chat.root.clone(), project: s.project.clone() }
+        } else {
+            submit(mut s.chat,s.binary) catch { std.sys.IoError { path, kind } => s.chat.note = "$path: $kind" }
+        }
+        s.last = 0
+    }
+    .Redraw
+}

@@ -394,7 +394,7 @@ The desk previews non-interlaced 8-bit RGB and grayscale PNGs with optional alph
 
 Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 
-The window reads the job folder and runs `altar` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`, and Tree-sitter with its command line program, which on Arch are `tree-sitter` and `tree-sitter-cli`. `desk/build` makes the parsers of Blood, TypeScript and JSON from the grammars in `desk/syntax`, which takes a minute or two the first time. The other parsers are the packages `tree-sitter-python`, `-javascript`, `-rust`, `-c` and `-bash`. A language whose package is missing stays plain, but the tests need them all. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look comes from Bloodpath and Graft. Every picture is computed when the window opens: `mesh.blood` turns low-poly solids into dots, and `art.blood` holds the altar, the gate and the rest. `web/icon.svg` repeats the shapes of `mark_cuts`.
+The window reads the job folder and runs `altar` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`, and Tree-sitter with its command line program, which on Arch are `tree-sitter` and `tree-sitter-cli`. `desk/build` makes the parsers of Blood, TypeScript and JSON from the grammars in `desk/syntax`, which takes a minute or two the first time. The other parsers are the packages `tree-sitter-python`, `-javascript`, `-rust`, `-c` and `-bash`. A language whose package is missing stays plain, but the tests need them all. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look comes from Bloodpath and Graft. Every picture is computed when the window opens: `src/art/mesh.blood` turns low-poly solids into dots, `src/art/scenes.blood` holds the altar, the gate and the rest, and `desk/art.blood` the logo and what moves. `desk/build` copies `src/art` into the desk, and the [Rex workspace](#blood-rex-block-sdk-and-altar-workspace-experimental) draws the same scenes in a terminal. `web/icon.svg` repeats the shapes of `mark_cuts`.
 
 ## In a browser
 
@@ -565,7 +565,7 @@ A verdict names the commit, the base commit, the Blood version, root policy and 
 
 ## Working on it
 
-`main.blood` starts the CLI. The files under `src/` share the `altar` namespace. Unit tests live beside the code they exercise.
+`main.blood` starts the CLI. The files under `src/` share the `altar` namespace, except `src/art/` and `src/rex/`. Unit tests live beside the code they exercise.
 
 | Folder | Responsibilities |
 | --- | --- |
@@ -577,6 +577,8 @@ A verdict names the commit, the base commit, the Blood version, root policy and 
 | `src/sandbox/` | Isolation, package caches, build stores and check services |
 | `src/integration/` | Git operations, reviews, merge queue, rebases and remotes |
 | `src/delivery/` | Releases, publication, deployment and delivery records |
+| `src/art/` | The scenes that the desk and the Rex workspace share, in the `desk` namespace and without `ui` code |
+| `src/rex/` | The Rex block SDK and the terminal picture renderer |
 | `src/metrics/` | Job statistics, project health and candidate selection |
 
 `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `altar.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.
@@ -887,6 +889,13 @@ protocol. The public [server API](https://www.superlogical.com/rex/docs/referenc
 describes how to create blocks from registered flavors. The panel requires
 no plugin installation.
 
+### Chat in a terminal
+
+[Altar TUI](tui/README.md) opens directly at a prompt in the current project.
+Type a task and press Enter. Escape opens the job browser. Select a job
+and press i to continue it. This works in a Rex shell or Little Arms without
+installing a plugin. Agent runs use your Altar settings and can incur charges.
+
 ### Blood Rex Block SDK and Altar workspace (experimental)
 
 The [SDK](src/rex/README.md) lets Blood apps handle keys, keep state and
@@ -896,6 +905,18 @@ or r for the report, g for the gate verdict and findings, and d for the
 diff. Scroll with j/k or Page Up/Down. Press q to return to the list.
 This workspace is read-only. Use a private session because it can show
 tasks, reports and source changes across **all projects** for the account.
+
+The gate view shows an illustration of the verdict when there is room.
+Press m there to change the rendering mode. The job list stays text-only.
+
+* `blocks` prints two pixels in each cell with `▀`, one in the foreground
+  and one in the background color. It needs truecolor and is the default.
+* `braille` has 2 × 4 dots in each cell, and needs a font with Braille.
+* `ascii` shades with ten printable characters. It works everywhere.
+
+The last two use the terminal's own text color and add only the red.
+Start a block in another mode with
+`rex block new -s work com.altar.workspace '{"art":"ascii"}'`.
 
 For a single job, choose `com.altar.job`.
 

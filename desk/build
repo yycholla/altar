@@ -40,7 +40,7 @@ done < <(awk -F'"' '/hash: / {sub("blake3:", "", $2); hash=$2} /path: / {print h
   sed -n '/^    grants: \[/,/^    \]/p' package.blood
   echo '}'
 } > "$root/workspace.blood"
-rsync -a --delete --exclude=ui_hook.blood --include='*.blood' --exclude='*' ./ "$root/app/"
+rsync -a --delete --exclude=ui_hook.blood --include='*.blood' --exclude='*' ./ ../src/art/ "$root/app/"
 # The parsers are 30 MB of C, so they are made here, and only again when a grammar changes.
 rsync -rc syntax/ "$root/app/syntax/"
 grammar() {
@@ -134,8 +134,8 @@ case "${1:-}" in
     # A build that fails leaves the last good one in place.
     last=
     while true; do
-      now=$(cat build ./*.blood package.lock web/* assets/* | sha256sum)
-      if [[ $now != "$last" ]]; then last=$now; "$here/build" page || true; echo "waiting for changes in desk/"; fi
+      now=$(cat build ./*.blood ../src/art/*.blood package.lock web/* assets/* | sha256sum)
+      if [[ $now != "$last" ]]; then last=$now; "$here/build" page || true; echo "waiting for changes in desk/ and src/art/"; fi
       sleep 0.5
     done ;;
   *) window "$@" & window_pid=$!; page; wait "$window_pid" ;;

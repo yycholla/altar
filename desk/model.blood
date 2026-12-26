@@ -86,25 +86,7 @@ priv struct GateReport {
     priv rules: Vec<Rule> = [], priv tests: Vec<TestRun> = [],
 }
 
-/// Where a job stands, as a person would say it.
-@derive(Copy, Eq)
-pub enum Stage { Proposed, Approved, Rejected, Working, Judging, Ready, Ask, Refused, Merged, Failed, Stopped, Unchanged, Lost, Unjudged }
-
-/// `alive` says whether the job's process still runs.
-priv fn stage_of(j: Job, alive: bool) -> Stage {
-    match j.status {
-        "proposed" => .Proposed
-        "approved" => .Approved
-        "rejected" => .Rejected
-        "running" => if alive { .Working } else { .Lost }
-        "merging" | "judging" => if alive { .Judging } else { .Lost }
-        "committed" => match j.outcome { "pass" => .Ready, "ask" => .Ask, "fail" => .Refused, _ => .Unjudged }
-        "merged" => .Merged
-        "stopped" => .Stopped
-        "unchanged" => .Unchanged
-        _ => .Failed
-    }
-}
+priv fn stage_of(j: Job, alive: bool) -> Stage { stage_from(j.status,j.outcome,alive) }
 
 pub fn Stage.name(s: Stage) -> str {
     match s {
