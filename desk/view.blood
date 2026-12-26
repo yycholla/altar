@@ -1,6 +1,9 @@
 namespace desk
 
-priv fn mint() -> ui.Color { ui.Color.srgb(116,220,163,1.0) }
+/// What went well, in the color of a candle.
+priv fn wax() -> ui.Color { ui.Color.srgb(220,199,155,1.0) }
+/// Only for lines that were added.
+priv fn moss() -> ui.Color { ui.Color.srgb(143,196,140,1.0) }
 
 /// Whether the window is a phone's, or as small as one. It shows one column then, and its
 /// buttons are big enough for a finger.
@@ -20,10 +23,10 @@ priv fn action(mut v: ui.View<Action>, kit: PrintKit, key: str, title: str, hot:
 }
 
 priv fn tone(s: Stage) -> ui.Color {
-    if s == .Merged || s == .Ready { mint() } else if s.busy() || s.halted() || s == .Ask { accent() } else { grey(170) }
+    if s == .Merged || s == .Ready { wax() } else if s.busy() || s.halted() || s == .Ask { accent() } else { grey(170) }
 }
 
-/// Five stars from task to merge. The beacon is where the job is now.
+/// Five steps from task to merge. The flame is where the job is now.
 priv fn track(mut v: ui.View<Action>, kit: PrintKit, stage: Stage, pitch: f32, names: bool) {
     let at = stage.reached()
     v.stack("track",ui.Box { w: .Fixed(pitch*5.0), h: .Fixed(if names { 46.0 } else { 28.0 }) }) { mut v =>
@@ -138,7 +141,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
     v.col("side",ui.Box { w: .Fixed(wide), h: .Fill, style: back }) { mut v =>
         v.row("brand",ui.Box { h: .Fixed(64.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0,0.0) }) { mut v =>
             if !s.print.logo.is_none() { v.image("mark",ui.Size { w: 40.0, h: 32.0 },s.print.logo) }
-            v.text("logo","Foundry",heading(mut v,22.0))
+            if s.print.word.is_none() { v.text("logo","ALTAR",heading(mut v,22.0)) } else { v.image("logo",ui.Size { w: WORD_W.to_f32()*0.5, h: WORD_H.to_f32()*0.5 },s.print.word) }
             v.space()
             action(mut v,s.print,"new","+ New",!s.open.is_empty() || s.setup || small(mut v),.New)
         }
@@ -167,7 +170,7 @@ priv fn chat_name(s: Desk, id: str) -> str {
 priv fn entry(s: Desk, r: Row, most: u64, mut v: ui.View<Action>) {
     let key = "chat${r.job.id}"
     let picked = r.job.id == s.open && !s.setup
-    let style = v.style(ui.Style { bg: .Some(if picked { grey(31) } else { grey(12) }), hover_bg: .Some(grey(if picked { 31 } else { 21 })), radius: 6.0 })
+    let style = v.style(ui.Style { bg: .Some(if picked { grey(31) } else { grey(12) }), hover_bg: .Some(grey(if picked { 31 } else { 21 })) })
     v.row(key,ui.Box { h: .Fixed(if small(mut v) { 62.0 } else { 54.0 }), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         let star = if r.stage.busy() { s.print.beacon } else if r.stage.waiting() { s.print.point } else { s.print.faint }
         let size: f32 = if r.stage.busy() { 27.0 } else if r.stage.waiting() { 21.0 } else { 15.0 }
@@ -191,7 +194,7 @@ priv fn bubble(mut v: ui.View<Action>, key: str, text: str, width: f32, waiting:
     let font = ui.Font.sized(14.0,ui.FACE_USER)
     let wide: f32 = 40.0
     for l in text.lines() { wide = std.num.max(wide,v.measure_text(l,font)+30.0) }
-    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(44,14,21,1.0)), radius: 8.0, pad: ui.Insets.xy(14.0,10.0) })
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(44,14,21,1.0)), pad: ui.Insets.xy(14.0,10.0) })
     v.col(key,ui.Box { align: .End, gap: 5.0 }) { mut v =>
         v.col("bubble",ui.Box { w: .Fixed(std.num.min(wide,width*0.78)), style }) { mut v => prose(mut v,"text",text,grey(244)) }
         if waiting { v.text("wait","Not read yet",ink(mut v,12.0,grey(130))) }
@@ -214,7 +217,7 @@ priv fn steps(s: Desk, key: str, events: Vec<Event>, from: u64, to: u64, width: 
     let n = to-from-failed
     let left = inset(width)
     v.col(key,ui.Box { gap: 6.0, pad: ui.Insets { left, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(20)), radius: 5.0, pad: ui.Insets.xy(8.0,if small(mut v) { 11.0 } else { 5.0 }) })
+        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(20)), pad: ui.Insets.xy(8.0,if small(mut v) { 11.0 } else { 5.0 }) })
         v.row("fold",ui.Box { gap: 9.0, align: .Center, style }) { mut v =>
             v.text("sign",if out { "−" } else { "+" },ink(mut v,13.0,accent()))
             v.text("count","$n ${if n == 1 { "step" } else { "steps" }}",ink(mut v,13.0,grey(170)))
@@ -248,7 +251,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
         .Unjudged => "There is no verdict, so it can't merge.", .Stopped => "You stopped the agent. Its changes are gone."
         _ => head(plain(j.why),6)
     }
-    let style = v.style(ui.Style { bg: .Some(grey(13)), border: .Some(if last && r.stage.waiting() { accent() } else { grey(38) }), border_w: 1.0, radius: 6.0 })
+    let style = v.style(ui.Style { bg: .Some(grey(13)), border: .Some(if last && r.stage.waiting() { accent() } else { grey(38) }), border_w: 1.0 })
     let plate = plate_index(plate_of(r.stage))
     v.row("result",ui.Box { pad: ui.Insets { left: inset(width), right: 0.0, top: 2.0, bottom: 0.0 } }) { mut v =>
         v.row("card",ui.Box { w: .Fill, style, pad: ui.Insets { left: 18.0, right: 1.0, top: 1.0, bottom: 1.0 } }) { mut v =>
@@ -278,7 +281,7 @@ priv fn diff_size(files: Vec<FileDiff>) -> str {
     "${files.len()} ${if files.len() == 1 { "file" } else { "files" }} changed, $more ${if more == 1 { "line" } else { "lines" }} added, $less removed"
 }
 
-/// Three embers that take turns while something is at work.
+/// Three drops that take turns while something is at work.
 priv fn busy_line(s: Desk, text: str, mut v: ui.View<Action>) {
     let beat = s.beat
     v.row("busy",ui.Box { gap: 14.0, align: .Center }) { mut v =>
@@ -324,7 +327,7 @@ priv fn chat(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             for i in 0..s.sent.len() { bubble(mut v,"sent$i",s.sent[i],width,true) }
             if r.stage == .Working { busy_line(s,"Working, ${age(s,r.job)}",mut v) }
             else if r.stage == .Judging { busy_line(s,"The gate is testing the commit",mut v) }
-            else if s.starting { busy_line(s,"Starting an agent",mut v) }
+            else if s.starting { busy_line(s,"Summoning an agent",mut v) }
         }
     }
 }
@@ -343,15 +346,15 @@ priv const CODE: f32 = 7.8
 /// One side of a row: the number and the line, with the changed words lit.
 priv fn half(mut v: ui.View<Action>, key: str, line: str, other: str, n: u64, changed: bool, red: bool, width: f32) {
     let there = n != NONE
-    let back = if !there { grey(12) } else if !changed { paper() } else if red { ui.Color.srgb(34,11,16,1.0) } else { ui.Color.srgb(10,24,17,1.0) }
-    let color = if !changed { grey(180) } else if red { ui.Color.srgb(244,170,180,1.0) } else { ui.Color.srgb(170,226,192,1.0) }
+    let back = if !there { grey(12) } else if !changed { paper() } else if red { ui.Color.srgb(34,11,16,1.0) } else { ui.Color.srgb(17,23,14,1.0) }
+    let color = if !changed { grey(180) } else if red { ui.Color.srgb(244,170,180,1.0) } else { ui.Color.srgb(190,217,184,1.0) }
     let style = v.style(ui.Style { bg: .Some(back), pad: ui.Insets { left: 0.0, right: 6.0, top: 1.0, bottom: 1.0 } })
     v.row(key,ui.Box { w: .Fixed(width), h: .Fill, style, gap: 10.0 }) { mut v =>
         v.row("no",ui.Box { w: .Fixed(36.0), justify: .End }) { mut v => v.text("n",if there { "${n+1}" } else { " " },ink(mut v,12.0,grey(if changed { 130 } else { 90 }))) }
         if !there { return }
         let room = width-54.0
         if changed && !other.is_empty() && !line.is_empty() {
-            let mark = v.style(ui.Style { bg: .Some(if red { ui.Color.srgb(112,24,40,1.0) } else { ui.Color.srgb(24,84,54,1.0) }), color: .Some(grey(250)), font: ui.Font.sized(13.0,ui.FACE_USER) })
+            let mark = v.style(ui.Style { bg: .Some(if red { ui.Color.srgb(112,24,40,1.0) } else { ui.Color.srgb(48,78,42,1.0) }), color: .Some(grey(250)), font: ui.Font.sized(13.0,ui.FACE_USER) })
             let lines = wrap(pieces(line,other),std.num.max(8,(room/CODE).to_u64()))
             v.col("words",ui.Box { w: .Fill }) { mut v =>
                 for k in 0..lines.len() {
@@ -398,13 +401,13 @@ priv fn path_end(path: str, room: u64) -> str {
 priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Action>) -> u64 {
     let shut = "shut${f.path}"
     let closed = s.unfolded.contains(shut)
-    let bar = v.style(ui.Style { bg: .Some(grey(22)), hover_bg: .Some(grey(30)), radius: 5.0, pad: ui.Insets.xy(10.0,7.0) })
+    let bar = v.style(ui.Style { bg: .Some(grey(22)), hover_bg: .Some(grey(30)), pad: ui.Insets.xy(10.0,7.0) })
     v.row("name",ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
         v.text("sign",if closed { "+" } else { "−" },ink(mut v,13.0,accent()))
         v.text("path",path_end(f.path,(std.num.max(width-140.0,80.0)/8.4).to_u64()),ink(mut v,14.0,grey(249)))
         v.space()
         if !f.note.is_empty() && f.rows.is_empty() { v.text("note",f.note,ink(mut v,13.0,grey(150))) }
-        if f.added > 0 { v.text("added","+${f.added}",ink(mut v,13.0,mint())) }
+        if f.added > 0 { v.text("added","+${f.added}",ink(mut v,13.0,moss())) }
         if f.removed > 0 { v.text("removed","−${f.removed}",ink(mut v,13.0,accent())) }
     }
     v.on_click(.Fold(shut.clone()))
@@ -443,9 +446,9 @@ priv fn file_rows(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Ac
 
 priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     let live = r.stage == .Working
-    if !s.trouble.is_empty() && s.files.is_empty() { picture(mut v,s.print,"none",.Adrift,cut(s.trouble,90)); return }
-    if live && s.files.is_empty() { picture(mut v,s.print,"none",.Forge,"The agent has not changed a file yet."); return }
-    if !live && r.job.commit.is_empty() { picture(mut v,s.print,"none",.Adrift,"This agent left no commit."); return }
+    if !s.trouble.is_empty() && s.files.is_empty() { picture(mut v,s.print,"none",.Snuffed,cut(s.trouble,90)); return }
+    if live && s.files.is_empty() { picture(mut v,s.print,"none",.Altar,"The agent has not changed a file yet."); return }
+    if !live && r.job.commit.is_empty() { picture(mut v,s.print,"none",.Snuffed,"This agent left no commit."); return }
     let side: f32 = if small(mut v) { 8.0 } else { 24.0 }
     if live { v.row("live",ui.Box { pad: ui.Insets { left: side, right: side, top: 12.0, bottom: 0.0 } }) { mut v => busy_line(s,if small(mut v) { "Live, ${s.files.len()} changed so far" } else { "Live. ${diff_size(s.files)} so far" },mut v) } }
     v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(side,14.0) }) { mut v =>
@@ -469,34 +472,18 @@ priv fn worker(s: Desk, j: Job) -> str {
 
 priv fn thousands(n: u64) -> str { if n < 1000 { "$n" } else { "${n/1000}k" } }
 
-/// Where the work is: the forge while the agent works, then the airlock of the gate.
+/// Where the work is: on the altar while the agent works, then before the gate.
 priv fn stage_scene(s: Desk, r: Row, width: f32, height: f32, mut v: ui.View<Action>) {
     let z = std.num.min(width/HALL_W.to_f32(),height/HALL_H.to_f32())
     let size = ui.Size { w: HALL_W.to_f32()*z, h: HALL_H.to_f32()*z }
     let working = r.stage.reached() == 1
-    let plate = if working { s.print.hall } else if r.stage.reached() == 4 { s.print.outside } else { s.print.inside }
+    // The gate stands ajar while a person has to decide.
+    let plate = if working { s.print.hall } else if r.stage == .Merged { s.print.wide } else if r.stage.waiting() { s.print.ajar } else { s.print.shut }
     let (beat,stage) = (s.beat,r.stage)
     v.row("scene",ui.Box { h: .Fixed(height), align: .Center, justify: .Center }) { mut v =>
         v.stack("stage",ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
             if !plate.is_none() { v.image("plate",size,plate) }
-            v.canvas("life",size) { mut c, _ =>
-                if stage == .Working { sparks(mut c,beat) }
-                if !working {
-                    let through = stage.reached() == 4
-                    hatch(mut c,196.0,if through { 1.0 } else { 0.0 })
-                    // The outer door stands half open while the gate wants a person.
-                    hatch(mut c,425.0,if stage == .Ask { 0.45 } else if through { 1.0 } else { 0.0 })
-                    if stage == .Judging {
-                        // The scanner sweeps over the crate.
-                        let x = 352.0+30.0*std.f32.sin(beat.to_f32()*0.16)
-                        beam(mut c,x,72.0,x,166.0,2.0,accent())
-                    }
-                    if stage == .Refused {
-                        beam(mut c,322.0,92.0,382.0,152.0,4.0,accent())
-                        beam(mut c,382.0,92.0,322.0,152.0,4.0,accent())
-                    }
-                }
-            }
+            v.canvas("life",size) { mut c, _ => if stage == .Working { ritual(mut c,beat,HALL_H.to_f32()) } else if !working { omen(mut c,beat,stage) } }
         }
     }
 }
@@ -531,7 +518,7 @@ priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
 /// Where the message is typed. It stands under a chat and in the middle of a new one.
 priv fn composer(s: Desk, main: f32, hint: str, mut v: ui.View<Action>) {
     if s.page { page_composer(s,main,mut v); return }
-    let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0, radius: 8.0 })
+    let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0 })
     let dim = s.draft.len() == 1 && s.draft[0].field.value.is_empty()
     let field = v.style(ui.Style { font: ui.Font.sized(15.0,ui.FACE_USER), bg: .Some(grey(15)), color: .Some(grey(if dim { 110 } else { 240 })), caret_ink: .Some(accent()), pressed_bg: .Some(grey(15)), hover_bg: .Some(grey(15)), pad: ui.Insets.xy(8.0,2.0) })
     v.row("composer",ui.Box { justify: .Center, pad: ui.Insets { left: 24.0, right: 24.0, top: 6.0, bottom: 16.0 } }) { mut v =>
@@ -558,7 +545,7 @@ priv fn composer(s: Desk, main: f32, hint: str, mut v: ui.View<Action>) {
 /// The page leaves room for a message field of the browser, because only that has a phone's
 /// keyboard, dictation and corrections. `web/desk.js` puts it there and says how high it is.
 priv fn page_composer(s: Desk, main: f32, mut v: ui.View<Action>) {
-    let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0, radius: 8.0 })
+    let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0 })
     let side = margin(main)
     let tight = small(mut v)
     v.row("composer",ui.Box { justify: .Center, pad: ui.Insets { left: side, right: side, top: 6.0, bottom: if tight { 10.0 } else { 16.0 } } }) { mut v =>
@@ -692,8 +679,8 @@ priv fn agent_card(s: Desk, name: str, width: f32, mut v: ui.View<Action>) {
     let on = chosen(s,AGENT) == name
     let asked = !s.known_mark.is_empty()
     let (text,color) = if !a.trouble.is_empty() { (a.trouble.clone(),accent()) } else if !asked { ("Being asked what it can do",grey(130)) }
-        else { ("Ready, ${a.models.len()} ${if a.models.len() == 1 { "model" } else { "models" }}",mint()) }
-    let style = v.style(ui.Style { bg: .Some(grey(if on { 24 } else { 13 })), hover_bg: .Some(grey(28)), border: .Some(if on { accent() } else { grey(38) }), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(14.0,12.0) })
+        else { ("Ready, ${a.models.len()} ${if a.models.len() == 1 { "model" } else { "models" }}",wax()) }
+    let style = v.style(ui.Style { bg: .Some(grey(if on { 24 } else { 13 })), hover_bg: .Some(grey(28)), border: .Some(if on { accent() } else { grey(38) }), border_w: 1.0, pad: ui.Insets.xy(14.0,12.0) })
     v.col("agent$name",ui.Box { w: .Fixed(width), h: if small(mut v) { .Hug } else { .Fill }, gap: 7.0, style }) { mut v =>
         v.text("title",a.title,ink(mut v,15.0,grey(if on { 249 } else { 214 })))
         v.text_box("state",text,.Fill,.Hug,ink(mut v,12.0,color))
@@ -721,15 +708,15 @@ priv fn small_new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     let z = width/HALL_W.to_f32()
     v.row("bar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(margin(main),0.0) }) { mut v =>
         back(mut v,s.print)
-        v.text("title",if s.starting { "STARTING AN AGENT" } else { "WHAT SHOULD BE MADE?" },heading(mut v,17.0))
+        v.text("title",if s.starting { "SUMMONING AN AGENT" } else { "WHAT WILL YOU OFFER?" },heading(mut v,17.0))
     }
     v.scroll("welcome",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(margin(main),4.0) }) { mut v =>
-        if !s.print.hall.is_none() && v.height() > 560.0 {
-            let size = ui.Size { w: HALL_W.to_f32()*z, h: HALL_H.to_f32()*z }
+        if !s.print.shrine.is_none() && v.height() > 560.0 {
+            let size = ui.Size { w: HALL_W.to_f32()*z, h: SHRINE_H.to_f32()*z }
             let (beat,on) = (s.beat,s.starting)
-            v.stack("hall",ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
-                v.image("plate",size,s.print.hall)
-                v.canvas("life",size) { mut c, _ => if on { sparks(mut c,beat) } }
+            v.stack("shrine",ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+                v.image("plate",size,s.print.shrine)
+                v.canvas("life",size) { mut c, _ => if on { ritual(mut c,beat,SHRINE_H.to_f32()) } }
             }
         }
         setting_field(s,PROJECT,width,mut v)
@@ -762,17 +749,17 @@ priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     if small(mut v) { small_new_view(s,main,mut v); return }
     let width = measure(main)
     // Everything but the picture takes about 395 points.
-    let z = std.num.clamp(std.num.min(width/HALL_W.to_f32(),(v.height()-395.0)/HALL_H.to_f32()),0.0,1.4)
+    let z = std.num.clamp(std.num.min(width/HALL_W.to_f32(),(v.height()-395.0)/SHRINE_H.to_f32()),0.0,1.4)
     v.col("welcome",ui.Box { h: .Fill, align: .Center, justify: .End, gap: 20.0, pad: ui.Insets.xy(24.0,14.0) }) { mut v =>
-        if !s.print.hall.is_none() && z > 0.4 {
-            let size = ui.Size { w: HALL_W.to_f32()*z, h: HALL_H.to_f32()*z }
+        if !s.print.shrine.is_none() && z > 0.4 {
+            let size = ui.Size { w: HALL_W.to_f32()*z, h: SHRINE_H.to_f32()*z }
             let (beat,on) = (s.beat,s.starting)
-            v.stack("hall",ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
-                v.image("plate",size,s.print.hall)
-                v.canvas("life",size) { mut c, _ => if on { sparks(mut c,beat) } }
+            v.stack("shrine",ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+                v.image("plate",size,s.print.shrine)
+                v.canvas("life",size) { mut c, _ => if on { ritual(mut c,beat,SHRINE_H.to_f32()) } }
             }
         }
-        v.text("title",if s.starting { "STARTING AN AGENT" } else { "WHAT SHOULD BE MADE?" },heading(mut v,24.0))
+        v.text("title",if s.starting { "SUMMONING AN AGENT" } else { "WHAT WILL YOU OFFER?" },heading(mut v,24.0))
     }
     complaint(s,main,mut v)
     composer(s,main,"Describe the change, and how you will know that it works",mut v)
@@ -785,7 +772,7 @@ priv fn new_view(s: Desk, main: f32, mut v: ui.View<Action>) {
             }
         }
     }
-    v.rect("foot",ui.Box { h: .Fixed(std.num.max(10.0,(v.height()-375.0-HALL_H.to_f32()*z)*0.42)) })
+    v.rect("foot",ui.Box { h: .Fixed(std.num.max(10.0,(v.height()-375.0-SHRINE_H.to_f32()*z)*0.42)) })
 }
 
 /// The projects of the last jobs, at most five.

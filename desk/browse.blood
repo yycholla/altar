@@ -60,7 +60,7 @@ priv fn stop_browsing(mut s: Desk) {
 /// Adds a Blood project, or says that it was added.
 priv fn add_button(s: Desk, c: Choice, hot: bool, mut v: ui.View<Action>) {
     if c.note != BLOOD { return }
-    if s.prefs.projects.contains(c.value) { v.text("added","Added",ink(mut v,13.0,mint())) } else { action(mut v,s.print,"keep","Add",hot,.Add(c.value.clone())) }
+    if s.prefs.projects.contains(c.value) { v.text("added","Added",ink(mut v,13.0,wax())) } else { action(mut v,s.print,"keep","Add",hot,.Add(c.value.clone())) }
 }
 
 priv fn browse_view(s: Desk, main: f32, mut v: ui.View<Action>) {
@@ -101,7 +101,7 @@ priv fn browse_view(s: Desk, main: f32, mut v: ui.View<Action>) {
 /// A folder to walk into. A project can be added from here too.
 priv fn folder_line(s: Desk, c: Choice, width: f32, tall: f32, mut v: ui.View<Action>) {
     v.row("folder${c.value}",ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: 8.0 }) { mut v =>
-        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(28)), radius: 5.0, pad: ui.Insets.xy(8.0,0.0) })
+        let style = v.style(ui.Style { bg: .Some(paper()), hover_bg: .Some(grey(28)), pad: ui.Insets.xy(8.0,0.0) })
         v.row("open",ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, style }) { mut v =>
             v.text("name",cut(c.title,((width-120.0)/9.0).to_u64()),ink(mut v,15.0,grey(if c.note == BLOOD { 249 } else { 190 })))
             v.space()

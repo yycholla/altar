@@ -223,7 +223,7 @@ priv fn menu_view(s: Desk, mut v: ui.View<Action>) {
             v.spacer("top",.Fixed(0.0),if up { .Fill } else { .Fixed(s.spot.y+s.spot.h+4.0) })
             v.row("across",ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 v.spacer("left",.Fixed(left),.Fixed(0.0))
-                let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(grey(19)), border: .Some(grey(58)), border_w: 1.0, radius: 7.0, corners: .Rounded, shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.5, pad: ui.Insets.all(5.0) })
+                let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(grey(19)), border: .Some(grey(58)), border_w: 1.0, shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.5, pad: ui.Insets.all(5.0) })
                 v.col("panel",ui.Box { w: .Fixed(width), h: .Hug, gap: 5.0, style: panel }) { mut v => menu_rows(s,list,tall,high,mut v) }
             }
             if up { v.spacer("bottom",.Fixed(0.0),.Fixed(v.height()-s.spot.y+4.0)) }
@@ -243,7 +243,7 @@ priv fn menu_rows(s: Desk, list: Vec<Choice>, tall: f32, high: f32, mut v: ui.Vi
         for k in 0..list.len() {
             let c = list[k]
             let on = c.value == now
-            let style = v.style(ui.Style { bg: .Some(grey(if on { 34 } else { 19 })), hover_bg: .Some(grey(42)), radius: 5.0, pad: ui.Insets.xy(9.0,0.0) })
+            let style = v.style(ui.Style { bg: .Some(grey(if on { 34 } else { 19 })), hover_bg: .Some(grey(42)), pad: ui.Insets.xy(9.0,0.0) })
             v.row("choice$k",ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, gap: 12.0, style }) { mut v =>
                 v.text("title",c.title,ink(mut v,14.0,if on { accent() } else { grey(236) }))
                 v.space()

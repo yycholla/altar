@@ -1,319 +1,513 @@
 namespace desk
 
-// foundry's own pictures, on Bloodpath's dot screen: a furnace, an anvil, a robot arm and the
-// gate's vault door. The rest of the plates reuse Bloodpath's shapes.
+// The desk's pictures: an altar where the work is offered, and the gate that judges it.
 priv const ART_W: u64 = 224
 priv const ART_H: u64 = 160
 priv const HALL_W: u64 = 630
 priv const HALL_H: u64 = 220
+priv const SHRINE_H: u64 = 300
 
 @derive(Copy, Eq)
-priv enum Plate { Forge, Vault, Ajar, Claw, Cracked, Adrift, Landing }
+priv enum Plate { Altar, Sealed, Ajar, Chalice, Broken, Snuffed, Moonrise }
 
-priv const PLATES: [Plate; 7] = [.Forge, .Vault, .Ajar, .Claw, .Cracked, .Adrift, .Landing]
+priv const PLATES: [Plate; 7] = [.Altar, .Sealed, .Ajar, .Chalice, .Broken, .Snuffed, .Moonrise]
 
 priv fn plate_of(s: Stage) -> Plate {
     match s {
-        .Working => .Forge, .Judging => .Vault, .Ask | .Unjudged => .Ajar, .Ready => .Claw,
-        .Refused | .Failed => .Cracked, .Stopped | .Lost | .Unchanged => .Adrift, .Merged => .Landing,
+        .Working => .Altar, .Judging => .Sealed, .Ask | .Unjudged => .Ajar, .Ready => .Chalice,
+        .Refused | .Failed => .Broken, .Stopped | .Lost | .Unchanged => .Snuffed, .Merged => .Moonrise,
     }
 }
 
 priv fn plate_index(p: Plate) -> u64 {
-    match p { .Forge => 0, .Vault => 1, .Ajar => 2, .Claw => 3, .Cracked => 4, .Adrift => 5, .Landing => 6 }
+    match p { .Altar => 0, .Sealed => 1, .Ajar => 2, .Chalice => 3, .Broken => 4, .Snuffed => 5, .Moonrise => 6 }
 }
 
-/// The anvil's face is at y = 0, with a hot bar on it. The horn points left.
-priv fn anvil(x: f32, y: f32) -> Ink {
-    if y >= -8.0 && y < 0.0 && x > -15.0 && x < 17.0 { return hot(if y < -6.0 { 1.0 } else { 0.8+0.2*bell(x/9.0) }) }
-    if y >= 0.0 && y < 10.0 && x > -34.0 && x < 28.0 { return lit(if y < 2.0 { 0.98 } else { 0.62-0.03*y-0.003*x }) }
-    if y >= 0.0 && x <= -34.0 && x > -56.0 && y < 9.0*std.f32.sqrt((x+56.0)/22.0) { return lit(if y < 1.6 { 0.98 } else { 0.7-0.05*y }) }
-    let u = std.f32.abs(x+3.0)
-    let waist = 12.0+std.f32.abs(y-20.0)*0.55+(if y > 26.0 { (y-26.0)*1.4 } else { 0.0 })
-    if y >= 10.0 && y < 34.0 && u < waist { return lit(std.num.clamp(0.5-0.02*(x+3.0)-(if y < 14.0 { 0.25 } else { 0.0 }),0.06,0.95)) }
-    if y >= 34.0 && y < 41.0 && u < 27.0 { return lit(if y < 36.0 { 0.9 } else { 0.3-0.004*x }) }
-    Ink {}
+priv fn stone() -> Stuff { Stuff { tone: 0.85 } }
+priv fn gore(glow: f32) -> Stuff { Stuff { tone: 0.5, glow, red: true } }
+
+/// A candle whose foot is at `at`, burning unless it was snuffed.
+priv fn candle(mut s: Slate, at: Spot, high: f32, lit: bool) {
+    let r = 2.3
+    lathe(mut s,at,[(0.0,r*1.5),(1.5,r),(high,r*0.9)],6,Shape { rough: 0.25, seed: high.to_u64()+3 },Stuff { tone: 0.8, glow: if lit { 0.22 } else { 0.03 } })
+    let top = spot(at.x,at.y+high,at.z)
+    if lit { lathe(mut s,top,[(0.8,0.1),(3.6,1.9),(10.5,0.05)],5,Shape { lean: 0.05 },Stuff { glow: 1.0 }) }
+    else { lathe(mut s,top,[(0.0,0.4),(3.0,0.3)],4,Shape { lean: 0.3 },Stuff { glow: 0.3 }) }
 }
 
-/// A brick furnace whose foot is at y = 0, with its fire showing.
-priv fn furnace(x: f32, y: f32) -> Ink {
-    let u = std.f32.abs(x)
-    // The mouth is an arch with a bright rim.
-    let mouth = if y > -26.0 { u } else { std.f32.sqrt(x*x+(y+26.0)*(y+26.0)) }
-    if y < -5.0 && mouth < 21.0 {
-        let flame = 0.5+0.5*std.f32.sin(x*0.55+3.0*std.f32.sin(x*0.21))
-        let top = -18.0-19.0*flame*bell(x/15.0)
-        return if y > top { hot(0.72+0.3*bell((y+8.0)/14.0)) } else { hot(0.2) }
-    }
-    if y < 0.0 && mouth < 25.0 { return lit(0.97) }
-    if u < 46.0 && y < 0.0 && y > -86.0 {
-        if y < -80.0 { return lit(0.92) }
-        let course = (-y/9.0).to_u64()
-        let seam = std.f32.rem_euclid(x+(if course%2 == 0 { 0.0f32 } else { 9.0 }),18.0)
-        if std.f32.rem_euclid(-y,9.0) < 1.4 || seam < 1.4 { return lit(0.05) }
-        return lit(std.num.clamp(0.5-0.009*x+0.12*bell((mouth-25.0)/9.0),0.1,0.95))
-    }
-    if x > 8.0 && x < 32.0 && y <= -86.0 && y > -134.0 {
-        if y < -128.0 { return lit(0.95) }
-        return lit(std.num.clamp(0.75-0.032*(x-8.0),0.08,0.95))
-    }
-    // Smoke leaves in three puffs, each thinner than the last.
-    for i in 0..3 {
-        let k = i.to_f32()
-        let a = (x-22.0-9.0*k-3.0*k*k)/(10.0+4.0*k)
-        let b = (y+146.0+13.0*k)/(7.0+2.0*k)
-        if a*a+b*b < 1.0 { return lit((0.42-0.1*k)*(1.0-0.6*(a*a+b*b))) }
-    }
-    Ink {}
+/// A dagger that stands on its point at `at`, `z` times as large as one of 48 points.
+priv fn dagger(mut s: Slate, at: Spot, z: f32) {
+    lathe(mut s,at,[(0.0,0.3*z),(8.0*z,3.2*z),(30.0*z,3.8*z)],4,Shape { deep: 0.45 },Stuff { tone: 1.0, glow: 0.16 })
+    brick(mut s,spot(at.x,at.y+30.0*z,at.z),17.0*z,3.0*z,5.0*z,0.9,Shape {},Stuff { tone: 1.0, glow: 0.1 })
+    lathe(mut s,spot(at.x,at.y+33.0*z,at.z),[(0.0,1.7*z),(6.0*z,2.1*z),(11.0*z,1.5*z)],5,Shape {},gore(0.3))
+    lathe(mut s,spot(at.x,at.y+43.0*z,at.z),[(0.0,0.4*z),(2.8*z,2.9*z),(5.6*z,0.3*z)],5,Shape {},Stuff { tone: 1.0, glow: 0.15 })
 }
 
-/// An arm from a round base at the origin. It reaches up to the left and holds a tool.
-priv fn robot(x: f32, y: f32) -> Ink {
-    if strut(x,y,-72.0,-34.0,-72.0,-18.0) < 2.6 { return hot(1.0) }
-    if y > -12.0 && y < 0.0 && std.f32.abs(x) < 22.0+y*0.5+4.0 { return lit(if y < -10.0 { 0.95 } else { 0.42-0.008*x }) }
-    for (a,b,r) in [(0.0f32,-16.0f32,9.0f32),(14.0,-66.0,8.0),(-42.0,-80.0,7.0),(-72.0,-46.0,5.0)] {
-        let d = strut(x,y,a,b,a,b)
-        if d < r { return lit(if d < 2.4 { 0.05 } else if d < 4.0 { 0.98 } else { 0.62-0.03*(x-a) }) }
+/// Someone in a robe and a hood, turned to the right by `face`, or to the left if it is negative.
+priv fn cultist(mut s: Slate, at: Spot, z: f32, face: f32, seed: u64) {
+    let cloth = Stuff { tone: 0.62 }
+    lathe(mut s,at,[(0.0,12.0*z),(12.0*z,9.4*z),(30.0*z,7.8*z),(39.0*z,8.2*z),(44.0*z,3.6*z)],7,Shape { rough: 1.1*z, seed, lean: face*0.03 },cloth)
+    // The sleeves meet in front.
+    lathe(mut s,spot(at.x+face*6.0*z,at.y+25.0*z,at.z-3.0*z),[(0.0,3.4*z),(4.0*z,4.4*z),(9.0*z,3.0*z)],5,Shape { rough: 0.5*z, seed: seed+3, wide: 1.5 },cloth)
+    if std.f32.abs(face) > 0.5 {
+        // The dark in the hood, and what looks out of it.
+        let (fx,fy,fz) = (at.x+face*5.4*z,at.y+49.0*z,at.z-7.2*z)
+        fan(mut s,[spot(fx-face*3.4*z,fy-4.5*z,fz-0.6*z),spot(fx-face*4.4*z,fy+2.0*z,fz-0.6*z),spot(fx-face*2.0*z,fy+6.5*z,fz),spot(fx+face*1.4*z,fy+3.0*z,fz+2.0*z),spot(fx+face*1.0*z,fy-4.0*z,fz+2.0*z)],Stuff { tone: 0.0 })
+        fan(mut s,[spot(fx-face*2.6*z,fy+0.2*z,fz-1.4*z),spot(fx-face*2.4*z,fy+1.9*z,fz-1.4*z),spot(fx,fy+0.9*z,fz-1.4*z),spot(fx-face*0.4*z,fy-0.6*z,fz-1.4*z)],Stuff { tone: 0.0, glow: 1.0, red: true })
     }
-    let arm = std.num.min(strut(x,y,0.0,-16.0,14.0,-66.0),strut(x,y,14.0,-66.0,-42.0,-80.0))
-    if arm < 5.5 { return lit(0.86-arm*0.12) }
-    if strut(x,y,-42.0,-80.0,-72.0,-46.0) < 4.0 { return lit(0.72) }
-    if strut(x,y,-72.0,-46.0,-72.0,-36.0) < 5.0 { return lit(0.35) }
-    Ink {}
+    lathe(mut s,spot(at.x+face*1.5*z,at.y+41.0*z,at.z),[(0.0,5.4*z),(6.0*z,7.0*z),(12.0*z,5.6*z),(18.0*z,0.6*z)],6,Shape { rough: 0.6*z, seed: seed+5, lean: 0.0-face*0.12 },cloth)
 }
 
-/// A round vault door. `open` turns it on its hinge.
-priv fn vault(x: f32, y: f32, open: bool) -> Ink {
-    let r = std.f32.sqrt(x*x+y*y)
-    if r > 62.0 && r < 70.0 { return lit(std.num.clamp(0.62-0.007*(x+y),0.1,0.98)) }
-    if r >= 58.0 && r <= 62.0 { return lit(0.04) }
-    if open {
-        // Behind the door is the dark, and in it the lock's red light.
-        let u = (x+34.0)/0.52
-        let q = std.f32.sqrt(u*u+y*y)
-        if q < 56.0 { return door(u,y,q,0.0) }
-        if r < 58.0 {
-            if strut(x,y,26.0,0.0,26.0,0.0) < 5.0 { return hot(1.0) }
-            return lit(0.02)
-        }
-        return Ink {}
+/// A standing stone with a broken top.
+priv fn monolith(mut s: Slate, at: Spot, wide: f32, high: f32, lean: f32, seed: u64) {
+    lathe(mut s,at,[(0.0,wide*0.62),(high*0.34,wide*0.56),(high*0.7,wide*0.5),(high,wide*0.36)],5,Shape { turn: seed.to_f32(), deep: 0.7, lean, rough: wide*0.11, seed },Stuff { tone: 0.8 })
+}
+
+/// The altar, whose steps stand on the ground at `at`: a slab on a tapered foot, with blood on it.
+priv fn altar(mut s: Slate, at: Spot, steps: bool) {
+    if steps {
+        lathe(mut s,at,[(0.0,92.0),(7.0,90.0)],8,Shape { turn: 0.3927, deep: 0.62, rough: 0.7, seed: 5 },stone())
+        lathe(mut s,spot(at.x,at.y+7.0,at.z),[(0.0,73.0),(7.0,71.0)],8,Shape { turn: 0.3927, deep: 0.62, rough: 0.7, seed: 6 },stone())
     }
-    if r < 58.0 { return door(x,y,r,0.35) }
-    Ink {}
+    let y = at.y+(if steps { 14.0f32 } else { 0.0 })
+    brick(mut s,spot(at.x,y,at.z),84.0,7.0,42.0,0.94,Shape { rough: 0.5, seed: 9 },stone())
+    brick(mut s,spot(at.x,y+7.0,at.z),58.0,32.0,28.0,1.22,Shape { rough: 0.6, seed: 12 },Stuff { tone: 0.75 })
+    let top = y+39.0
+    lathe(mut s,spot(at.x,top,at.z),[(0.0,51.0),(4.0,58.0),(12.0,58.0),(14.0,55.0)],8,Shape { turn: 0.3927, deep: 0.46, rough: 0.4, seed: 21 },Stuff { tone: 0.95 })
+    // The pool, and what runs over the edge.
+    lathe(mut s,spot(at.x,top+14.2,at.z),[(0.0,36.0),(0.5,34.0)],9,Shape { deep: 0.42, rough: 1.6, seed: 4 },gore(0.62))
+    let front = at.z-25.6
+    for (x,wide,low) in [(-17.0f32,5.0f32,19.0f32),(-8.0,3.4,9.0),(3.0,6.4,34.0),(14.0,3.6,15.0),(21.0,2.8,7.0)] {
+        strip(mut s,spot(at.x+x*0.9,top+14.8,at.z-10.0),spot(at.x+x,top+14.8,front-0.8),wide*1.2,gore(0.66))
+        drip(mut s,at.x+x,top+14.6,front-1.2,wide,low)
+    }
 }
 
-priv fn door(x: f32, y: f32, r: f32, turn: f32) -> Ink {
-    if r < 7.0 { return hot(1.0) }
-    let a = std.f32.atan2(y,x)+turn
-    // Six spokes on a ring, over a plate with bolts.
-    let spoke = std.f32.abs(std.f32.sin(a*3.0))*r/3.0
-    if r < 34.0 && spoke < 2.4 { return lit(0.97) }
-    if r > 27.0 && r < 33.0 { return lit(0.85-0.006*(x+y)) }
-    if r < 11.0 { return lit(0.95) }
-    if r > 43.0 && r < 51.0 && std.f32.cos(a*10.0) > 0.72 { return lit(if std.f32.cos(a*10.0) > 0.9 { 0.98 } else { 0.05 }) }
-    if r > 53.0 { return lit(0.7-0.006*(x+y)) }
-    lit(std.num.clamp(0.24-0.004*(x+y),0.05,0.6))
+/// Blood that hangs down a front from `y`, and ends in a drop.
+priv fn drip(mut s: Slate, x: f32, y: f32, z: f32, wide: f32, low: f32) {
+    let h = wide*0.5
+    let (a,b,c,d) = (spot(x-h,y,z),spot(x+h,y,z),spot(x+h*0.55,y-low,z),spot(x-h*0.55,y-low,z))
+    facet(mut s,a,b,c,gore(0.72))
+    facet(mut s,a,c,d,gore(0.72))
+    lathe(mut s,spot(x,y-low-h*1.6,z),[(0.0,h*0.4),(h*0.8,h*0.95),(h*2.4,h*0.4)],5,Shape { deep: 0.4 },gore(0.85))
 }
 
-priv fn plate_ink(kind: Plate, x: f32, y: f32) -> Ink {
-    match kind {
-        .Forge => {
-            let fire = furnace(x-164.0,y-150.0)
-            if fire.light >= 0.0 { return fire }
-            let work = anvil(x-78.0,y-109.0)
-            if work.light >= 0.0 { return work }
-            if y >= 150.0 && y < 152.0 { return lit(0.8*smooth_unit((x-16.0)/50.0)) }
-            Ink {}
-        }
-        .Vault => vault(x-140.0,y-80.0,false)
-        .Ajar => vault(x-140.0,y-80.0,true)
-        .Claw => claw(x-10.0,y)
-        .Cracked => cracked(x,y)
-        .Adrift => satellite(x,y)
-        .Landing => {
-            if x >= 171.0 && x < 200.0 && y > 48.0+2.0*std.f32.sin(x*0.3) && y < 66.0+2.0*std.f32.sin(x*0.3) { return hot(1.0) }
-            if std.f32.abs(x-170.0) < 1.2 && y > 46.0 && y < 122.0 { return lit(0.95) }
-            lit(horizon(x,y,112.0))
+/// Ground of uneven slabs, bright where a light is near. Its rim is ragged.
+priv fn ground(mut s: Slate, wide: f32, near: f32, far: f32, seed: u64) {
+    let (cols,rows) = ((wide/22.0).to_u64(),((far-near)/22.0).to_u64())
+    for j in 0..rows {
+        for i in 0..cols {
+            let (u,v) = ((i.to_f32()+0.5)/cols.to_f32()*2.0-1.0,(j.to_f32()+0.5)/rows.to_f32()*2.0-1.0)
+            if u*u+v*v > 0.97+0.1*chance(i,j,seed) { continue }
+            let (a,b,c,d) = (sod(i,j,wide,near,seed),sod(i+1,j,wide,near,seed),sod(i+1,j+1,wide,near,seed),sod(i,j+1,wide,near,seed))
+            let earth = Stuff { tone: (0.42+0.14*chance(j,i,seed+2))*smooth_unit(1.5*(1.0-u*u-v*v)+0.05) }
+            if (i+j)%2 == 0 { facet(mut s,a,b,c,earth); facet(mut s,a,c,d,earth) } else { facet(mut s,a,b,d,earth); facet(mut s,b,c,d,earth) }
         }
     }
 }
 
-priv fn put(mut pixels: Vec<u8>, at: u64, tone: u8, red: bool) {
-    pixels[at*4] = tone
-    pixels[at*4+1] = if red { tone/5 } else { tone }
-    pixels[at*4+2] = if red { tone/3 } else { tone }
-    pixels[at*4+3] = 255
+priv fn sod(i: u64, j: u64, wide: f32, near: f32, seed: u64) -> Spot {
+    spot(i.to_f32()*22.0-wide*0.5+5.0*chance(i,j,seed),-1.6+1.4*chance(i,j,seed+4),near+j.to_f32()*22.0+5.0*chance(j,i,seed))
 }
 
-priv fn stand(mut pixels: Vec<u8>, width: u64, left: u64, top: u64, suit: Vec<u8>) {
-    for i in 0..6400 {
-        if suit[i*4+3] == 0 { continue }
-        put(mut pixels,(top+i/80)*width+left+i%80,suit[i*4],false)
+/// The circle that is drawn on the ground: two rings, and a star with seven points in them.
+priv fn sigil(mut s: Slate, z: f32, r: f32) {
+    let n: u64 = 42
+    let line = gore(0.5)
+    for i in 0..n {
+        let (p,q) = (i.to_f32()/n.to_f32(),(i+1).to_f32()/n.to_f32())
+        strip(mut s,around(p,r,z),around(q,r,z),3.4,line)
+        strip(mut s,around(p,r*0.88,z),around(q,r*0.88,z),1.8,line)
+    }
+    for i in 0..7 { strip(mut s,around(i.to_f32()/7.0,r*0.88,z),around((i+3).to_f32()/7.0,r*0.88,z),2.4,line) }
+}
+
+priv fn around(part: f32, r: f32, z: f32) -> Spot { let a = part*6.2831853+1.1220; spot(r*std.f32.cos(a),0.6,z-r*std.f32.sin(a)) }
+
+/// The blood moon, behind everything. Its facets catch a light from the upper left.
+priv fn moon(mut s: Slate, x: f32, y: f32, r: f32) {
+    let (n,rings) = (14u64,7u64)
+    for j in 0..rings {
+        for i in 0..n {
+            let (a,b,c,d) = (rim(x,y,r,i,j),rim(x,y,r,i+1,j),rim(x,y,r,i+1,j+1),rim(x,y,r,i,j+1))
+            let (u,v) = (((a.x+c.x)*0.5-x)/r,((a.y+c.y)*0.5-y)/r)
+            let crater: f32 = if chance(i,j,17) > 0.62 { -0.2 } else { 0.0 }
+            let tone = 0.46-0.3*u-0.26*v+crater
+            fill(mut s,a,b,c,std.num.clamp(tone+0.09*chance(i,j,5),0.07,0.95),true)
+            fill(mut s,a,c,d,std.num.clamp(tone+0.09*chance(i,j,8),0.07,0.95),true)
+        }
     }
 }
 
-/// A plate for a card. Clear pixels let the card show through.
+priv fn rim(x: f32, y: f32, r: f32, i: u64, j: u64) -> Spot {
+    let k = i%14
+    let q = r*std.f32.sin(j.to_f32()/7.0*1.5708)
+    let off: f32 = if j < 7 { 0.3*chance(k,j,3) } else { 0.0 }
+    let a = (k.to_f32()+off+0.5*(j%2).to_f32())*6.2831853/14.0
+    spot(x+q*std.f32.cos(a),y+q*std.f32.sin(a),90000.0)
+}
+
+/// Where candles stand around the altar, and how high they are.
+priv const CANDLES: [(f32,f32,f32,f32); 10] = [(-45.0,67.0,3.0,17.0),(-38.0,67.0,-8.0,10.0),(44.0,67.0,4.0,13.0),(38.0,67.0,-8.0,20.0),(-79.0,7.0,-14.0,15.0),(-66.0,7.0,-32.0,22.0),(-86.0,0.0,-46.0,11.0),(77.0,7.0,-16.0,20.0),(65.0,7.0,-34.0,12.0),(87.0,0.0,-46.0,17.0)]
+
+/// A dim light from the left, candles on both sides, and the red moon from behind.
+priv fn altar_lamps() -> Vec<Lamp> {
+    [
+        Lamp { at: spot(-420.0,300.0,-90.0), power: 0.4, reach: 4000.0 },
+        Lamp { at: spot(-66.0,100.0,-34.0), power: 0.9, reach: 50.0 },
+        Lamp { at: spot(70.0,96.0,-44.0), power: 0.4, reach: 50.0 },
+        Lamp { at: spot(-84.0,26.0,-62.0), power: 1.0, reach: 34.0 },
+        Lamp { at: spot(84.0,24.0,-62.0), power: 0.8, reach: 32.0 },
+        Lamp { at: spot(60.0,170.0,190.0), power: 1.3, reach: 120.0, red: true },
+    ]
+}
+
+/// How the altar is seen in a picture `high` points high.
+priv fn shrine_eye(high: f32) -> Eye { Eye { x: 315.0, y: high*0.765, zoom: high/300.0*1.42 } }
+
+/// The altar under the blood moon, with everyone who came to see the work offered.
+priv fn shrine_pixels(h: u64) -> Vec<u8> {
+    let high = h.to_f32()
+    let s = slate(HALL_W,h,shrine_eye(high),altar_lamps())
+    moon(mut s,315.0,high*0.36,high*0.335)
+    ground(mut s,640.0,-150.0,190.0,3)
+    sigil(mut s,-4.0,116.0)
+    for (x,d,wide,tall,lean,seed) in [(-208.0f32,130.0f32,30.0f32,112.0f32,0.04f32,2u64),(-128.0,165.0,26.0,92.0,-0.03,3),(134.0,165.0,28.0,98.0,0.05,4),(212.0,130.0,31.0,118.0,-0.05,6)] {
+        monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed)
+    }
+    altar(mut s,spot(0.0,0.0,0.0),true)
+    dagger(mut s,spot(1.0,66.0,-1.0),1.25)
+    for (x,y,d,tall) in CANDLES { candle(mut s,spot(x,y,d),tall,true) }
+    for (x,d,size,face,seed) in [(-128.0f32,20.0f32,1.25f32,1.0f32,2u64),(-168.0,-26.0,1.35,1.0,5),(132.0,22.0,1.2,-1.0,3),(171.0,-24.0,1.4,-1.0,8)] { cultist(mut s,spot(x,0.0,d),size,face,seed) }
+    develop(s,97,44.0)
+}
+
+/// The gate: two pillars, a lintel with an eye, and two doors that are `open` from 0 to 1. Blood
+/// light shines out of it.
+priv fn gate_stones(mut s: Slate, at: Spot, open: f32) {
+    let (x,y,z) = (at.x,at.y,at.z)
+    brick(mut s,at,150.0,6.0,56.0,0.97,Shape { rough: 0.6, seed: 31 },stone())
+    brick(mut s,spot(x,y+6.0,z),124.0,5.0,42.0,0.97,Shape { rough: 0.6, seed: 32 },stone())
+    let foot = y+11.0
+    if open > 0.0 {
+        // What is behind the doors.
+        for i in 0..6 {
+            let (a,b) = (-30.0+10.0*i.to_f32(),-20.0+10.0*i.to_f32())
+            let glow = 0.95-0.16*std.f32.abs(a+5.0)/10.0
+            fan(mut s,[spot(x+a,foot,z+9.0),spot(x+b,foot,z+9.0),spot(x+b,foot+80.0,z+9.0),spot(x+a,foot+80.0,z+9.0)],Stuff { tone: 0.0, glow, red: true })
+        }
+    } else { fan(mut s,[spot(x-30.0,foot,z+9.0),spot(x+30.0,foot,z+9.0),spot(x+30.0,foot+80.0,z+9.0),spot(x-30.0,foot+80.0,z+9.0)],Stuff { tone: 0.0, glow: 0.02 }) }
+    for side in [-1.0f32,1.0] {
+        let seed: u64 = if side < 0.0 { 41 } else { 47 }
+        lathe(mut s,spot(x+side*42.0,foot,z),[(0.0,17.0),(6.0,14.5),(28.0,13.5),(56.0,14.0),(80.0,15.5)],6,Shape { rough: 1.0, seed },stone())
+        // The doors open toward the viewer.
+        let a = open*1.25
+        let half = 14.7
+        let door = spot(x+side*(30.0-half*std.f32.cos(a)),foot,z-4.0-half*std.f32.sin(a))
+        let spin = side*a
+        brick(mut s,door,half*2.0,78.0,3.0,1.0,Shape { spin },Stuff { tone: 0.6, glow: 0.03 })
+        for band in [12.0f32,38.0,62.0] { brick(mut s,spot(door.x,foot+band,door.z-0.6),half*2.0,5.0,4.6,1.0,Shape { spin },Stuff { tone: 1.0, glow: 0.12 }) }
+    }
+    if open == 0.0 {
+        // A seal of blood on the seam.
+        lathe(mut s,spot(x,foot+44.0,z-8.0),[(0.0,2.0),(4.0,7.0),(10.0,7.0),(14.0,2.0)],6,Shape { deep: 0.3 },gore(0.5))
+        drip(mut s,x-2.0,foot+46.0,z-10.0,3.4,13.0)
+        drip(mut s,x+3.0,foot+46.0,z-10.0,2.4,7.0)
+    }
+    brick(mut s,spot(x,foot+80.0,z),124.0,25.0,36.0,1.08,Shape { rough: 1.0, seed: 52 },Stuff { tone: 0.95 })
+    lathe(mut s,spot(x,foot+105.0,z),[(0.0,48.0),(16.0,3.0)],4,Shape { deep: 0.4, rough: 0.8, seed: 53 },stone())
+    let (ey,ez) = (foot+92.5,z-21.5)
+    fan(mut s,[spot(x-19.0,ey,ez),spot(x-8.0,ey+8.0,ez),spot(x+8.0,ey+8.0,ez),spot(x+19.0,ey,ez),spot(x+8.0,ey-8.0,ez),spot(x-8.0,ey-8.0,ez)],Stuff { tone: 0.0, glow: 0.02 })
+    fan(mut s,[spot(x-15.0,ey,ez-0.4),spot(x-7.0,ey+5.6,ez-0.4),spot(x+7.0,ey+5.6,ez-0.4),spot(x+15.0,ey,ez-0.4),spot(x+7.0,ey-5.6,ez-0.4),spot(x-7.0,ey-5.6,ez-0.4)],Stuff { tone: 0.0, glow: 0.95 })
+    fan(mut s,[spot(x,ey+6.0,ez-0.8),spot(x+5.6,ey,ez-0.8),spot(x,ey-6.0,ez-0.8),spot(x-5.6,ey,ez-0.8)],Stuff { tone: 0.0, glow: 0.95, red: true })
+}
+
+priv fn gate_eye() -> Eye { Eye { x: 315.0, y: 172.0, zoom: 1.18, pitch: 0.24 } }
+
+priv fn gate_lamps(open: f32) -> Vec<Lamp> {
+    let lamps: Vec<Lamp> = [
+        Lamp { at: spot(-420.0,320.0,-150.0), power: 0.42, reach: 4000.0 },
+        Lamp { at: spot(-78.0,44.0,-62.0), power: 1.1, reach: 48.0 },
+        Lamp { at: spot(78.0,40.0,-62.0), power: 0.7, reach: 44.0 },
+    ]
+    if open > 0.0 { lamps.push(Lamp { at: spot(0.0,42.0,-34.0), power: 1.5*open, reach: 40.0, red: true }) }
+    move lamps
+}
+
+/// The gate in its own scene. The offering waits on a stone before it, or has gone through.
+priv fn gate_pixels(open: f32) -> Vec<u8> {
+    let s = slate(HALL_W,HALL_H,gate_eye(),gate_lamps(open))
+    ground(mut s,640.0,-130.0,170.0,8)
+    for (x,d,wide,tall,lean,seed) in [(-232.0f32,40.0f32,34.0f32,96.0f32,0.06f32,2u64),(-170.0,90.0,28.0,116.0,-0.04,7),(176.0,86.0,30.0,106.0,0.05,4),(236.0,34.0,34.0,84.0,-0.08,6)] {
+        monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed)
+    }
+    gate_stones(mut s,spot(0.0,0.0,10.0),open)
+    for (x,d,tall) in [(-78.0f32,-40.0f32,20.0f32),(-88.0,-28.0,12.0),(-69.0,-50.0,10.0),(78.0,-40.0,16.0),(89.0,-30.0,22.0),(68.0,-52.0,9.0)] { candle(mut s,spot(x,0.0,d),tall,true) }
+    cultist(mut s,spot(-128.0,0.0,-14.0),1.3,1.0,2)
+    cultist(mut s,spot(130.0,0.0,-14.0),1.3,-1.0,3)
+    if open < 1.0 {
+        brick(mut s,spot(0.0,0.0,-70.0),30.0,17.0,22.0,0.86,Shape { rough: 0.6, seed: 61 },stone())
+        chalice(mut s,spot(0.0,17.0,-70.0),0.5)
+    }
+    develop(s,89,60.0)
+}
+
+/// A goblet that is full to its rim.
+priv fn chalice(mut s: Slate, at: Spot, z: f32) {
+    let metal = Stuff { tone: 1.0, glow: 0.08 }
+    lathe(mut s,at,[(0.0,17.0*z),(3.0*z,15.0*z),(7.0*z,4.5*z),(17.0*z,3.4*z),(20.0*z,6.4*z),(24.0*z,3.6*z),(29.0*z,7.0*z),(40.0*z,19.0*z),(58.0*z,22.0*z)],8,Shape { turn: 0.2 },metal)
+    lathe(mut s,spot(at.x,at.y+58.2*z,at.z),[(0.0,19.5*z),(0.4*z,19.0*z)],8,Shape { turn: 0.2 },gore(0.62))
+    for (x,wide,low) in [(-9.0f32,3.6f32,14.0f32),(3.0,5.0,25.0),(11.0,2.8,8.0)] { drip(mut s,at.x+x*z,at.y+58.6*z,at.z-22.5*z,wide*z,low*z) }
+}
+
+/// Smoke that rises from `at` in a thin band.
+priv fn smoke(mut s: Slate, at: Spot, high: f32, seed: f32) {
+    for i in 0..16 {
+        let (p,q) = (i.to_f32()/16.0,(i+1).to_f32()/16.0)
+        let (a,b) = (at.x+curl(p,seed),at.x+curl(q,seed))
+        let wide = 1.1+1.6*p
+        fan(mut s,[spot(a-wide,at.y+p*high,at.z),spot(a+wide,at.y+p*high,at.z),spot(b+wide,at.y+q*high,at.z),spot(b-wide,at.y+q*high,at.z)],Stuff { tone: 0.0, glow: 0.5*(1.0-p)+0.04 })
+    }
+}
+
+priv fn curl(t: f32, seed: f32) -> f32 { (1.0+6.0*t)*std.f32.sin(t*8.0+seed) }
+
 priv fn plate_pixels(kind: Plate) -> Vec<u8> {
-    let pixels = Vec.filled<u8>(ART_W*ART_H*4,0)
-    let seed: u64 = 311+97*plate_index(kind)
-    for y in 0..ART_H {
-        for x in 0..ART_W {
-            seed = (seed*48271)%2147483647
-            let p = plate_ink(kind,x.to_f32(),y.to_f32())
-            if p.light >= 0.0 { put(mut pixels,y*ART_W+x,halftone(x,y,p.light),p.red) }
-            else if seed%563 == 0 && x >= 40 { put(mut pixels,y*ART_W+x,170,false) }
+    let s = slate(ART_W,ART_H,plate_eye(kind),match kind { .Sealed => gate_lamps(0.0), .Ajar => gate_lamps(0.5), _ => altar_lamps() })
+    match kind {
+        .Altar => {
+            moon(mut s,118.0,58.0,50.0)
+            altar(mut s,spot(0.0,0.0,0.0),true)
+            dagger(mut s,spot(1.0,66.0,-1.0),1.2)
+            for i in 0..8 { let (x,y,d,tall) = CANDLES[[0u64,1,2,3,4,5,7,8][i]]; candle(mut s,spot(x,y,d),tall,true) }
+        }
+        .Sealed | .Ajar => gate_stones(mut s,spot(0.0,0.0,0.0),if kind == .Ajar { 0.5 } else { 0.0 })
+        .Chalice => {
+            lathe(mut s,spot(0.0,0.0,0.0),[(0.0,62.0),(5.0,66.0),(17.0,66.0),(20.0,61.0)],8,Shape { turn: 0.3927, deep: 0.5, rough: 0.8, seed: 21 },stone())
+            chalice(mut s,spot(0.0,20.0,0.0),1.25)
+            for (x,d,tall) in [(-46.0f32,2.0f32,26.0f32),(-36.0,-12.0,14.0),(45.0,0.0,18.0),(36.0,-14.0,30.0)] { candle(mut s,spot(x,20.0,d),tall,true) }
+        }
+        .Broken => {
+            lathe(mut s,spot(0.0,0.0,0.0),[(0.0,88.0),(7.0,85.0)],8,Shape { turn: 0.3927, deep: 0.6, rough: 1.4, seed: 5 },stone())
+            for side in [-1.0f32,1.0] {
+                let seed: u64 = if side < 0.0 { 71 } else { 78 }
+                brick(mut s,spot(side*24.0,7.0,0.0),30.0,if side < 0.0 { 34.0 } else { 26.0 },28.0,1.1,Shape { tilt: 0.0-side*0.13, rough: 2.4, seed },Stuff { tone: 0.75 })
+                lathe(mut s,spot(side*31.0,if side < 0.0 { 40.0 } else { 33.0 },0.0),[(0.0,31.0),(4.0,35.0),(12.0,35.0),(14.0,32.0)],6,Shape { deep: 0.72, tilt: side*(if side < 0.0 { 0.34f32 } else { 0.42 }), rough: 2.0, seed: seed+2 },Stuff { tone: 0.95 })
+            }
+            // The blood found the crack.
+            fan(mut s,[spot(-13.0,7.6,-22.0),spot(-4.0,7.6,-34.0),spot(12.0,7.6,-32.0),spot(20.0,7.6,-22.0),spot(10.0,7.6,-10.0),spot(-6.0,7.6,-10.0)],gore(0.7))
+            for (x,y,d,size) in [(-58.0f32,7.0f32,-22.0f32,7.0f32),(-44.0,7.0,-34.0,4.5),(50.0,7.0,-30.0,8.0),(66.0,7.0,-14.0,5.0),(34.0,7.0,-38.0,3.5)] { lathe(mut s,spot(x,y,d),[(0.0,size),(size*0.9,size*0.7)],5,Shape { rough: size*0.25, seed: size.to_u64()+80 },stone()) }
+            dagger(mut s,spot(0.0,8.0,-20.0),1.15)
+        }
+        .Snuffed => {
+            lathe(mut s,spot(0.0,0.0,0.0),[(0.0,70.0),(5.0,74.0),(14.0,74.0),(17.0,70.0)],8,Shape { turn: 0.3927, deep: 0.46, rough: 0.8, seed: 21 },stone())
+            for (x,d,tall,fat) in [(-40.0f32,2.0f32,30.0f32,2.3f32),(-20.0,-8.0,18.0,2.8),(0.0,4.0,46.0,2.6),(22.0,-9.0,25.0,2.4),(42.0,1.0,13.0,3.0)] {
+                lathe(mut s,spot(x,17.0,d),[(0.0,fat*3.4),(2.0,fat*2.4),(tall*0.7,fat*2.2),(tall,fat*1.9)],7,Shape { rough: 0.7, seed: tall.to_u64() },Stuff { tone: 0.95, glow: 0.04 })
+                lathe(mut s,spot(x,17.0+tall,d),[(0.0,0.7),(5.0,0.6)],4,Shape { lean: 0.2 },if x == 0.0 { gore(0.95) } else { Stuff { glow: 0.5 } })
+                smoke(mut s,spot(x+1.0,23.0+tall,d),if x == 0.0 { 52.0 } else { 34.0 },tall)
+            }
+        }
+        .Moonrise => {
+            moon(mut s,112.0,66.0,54.0)
+            lathe(mut s,spot(0.0,-4.0,14.0),[(0.0,102.0),(4.0,99.0)],9,Shape { deep: 0.48, rough: 1.4, seed: 5 },Stuff { tone: 0.6 })
+            for (x,d,wide,tall,lean,seed) in [(-88.0f32,10.0f32,24.0f32,58.0f32,0.05f32,2u64),(-50.0,44.0,20.0,70.0,-0.03,3),(52.0,44.0,21.0,66.0,0.05,4),(90.0,8.0,25.0,50.0,-0.07,6)] { monolith(mut s,spot(x,0.0,d),wide,tall,lean,seed) }
+            for (x,d,face,seed) in [(-26.0f32,-4.0f32,1.0f32,2u64),(0.0,-14.0,0.2,5),(27.0,-4.0,-1.0,3)] { cultist(mut s,spot(x,0.0,d),1.1,face,seed) }
         }
     }
-    if kind == .Landing { stand(mut pixels,ART_W,82,44,astronaut_pixels(Pose { x: 122.0, y: 84.0, roll: 0.05, time: 0.9, reach: 0.8 })) }
-    move pixels
+    develop(s,0,0.0)
 }
 
-/// The forge hall, where the agent works: furnace, anvil and arm under a row of lamps.
-priv fn hall_ink(x: f32, y: f32) -> Ink {
-    let fire = furnace(x-110.0,y-188.0)
-    if fire.light >= 0.0 { return fire }
-    let arm = robot(x-392.0,y-188.0)
-    if arm.light >= 0.0 { return arm }
-    let work = anvil(x-318.0,y-147.0)
-    if work.light >= 0.0 { return work }
-    for i in 0..3 {
-        let box = cargo_light(.Stock,[6u64,6,4][i],(x-[520.0f32,578.0,549.0][i])/0.6,(y-[159.0f32,159.0,101.0][i])/0.6)
-        if box >= 0.0 { return lit(box*0.9) }
+priv fn plate_eye(kind: Plate) -> Eye {
+    match kind {
+        .Altar => Eye { x: 118.0, y: 128.0, zoom: 0.94 }, .Sealed | .Ajar => Eye { x: 118.0, y: 146.0, zoom: 1.02, pitch: 0.2 },
+        .Chalice => Eye { x: 120.0, y: 130.0, zoom: 1.12 }, .Broken => Eye { x: 120.0, y: 118.0, zoom: 1.1 },
+        .Snuffed => Eye { x: 118.0, y: 132.0, zoom: 1.15 }, .Moonrise => Eye { x: 112.0, y: 138.0, zoom: 1.02 },
     }
-    if y >= 188.0 && y < 190.0 { return lit(0.9) }
-    if y >= 190.0 {
-        // The floor catches the fire on the left and the lamp over the anvil.
-        let glow = bell((x-110.0)/70.0)*0.7
-        let tile = std.f32.rem_euclid(x+(y-190.0)*(x-315.0)*0.011,48.0)
-        if tile < 1.6 { return lit(0.02) }
-        let light = (0.08+glow+0.22*bell((x-318.0)/90.0))*std.f32.exp((190.0-y)/16.0)
-        return if glow > 0.25 { hot(light) } else { lit(light) }
-    }
-    // A lamp and its cone.
-    let u = std.f32.abs(x-318.0)
-    if y < 26.0 && u < 1.2 { return lit(0.6) }
-    if y >= 26.0 && y < 36.0 && u < 5.0+(y-26.0)*1.7 { return lit(if y > 33.0 { 1.0 } else { 0.4 }) }
-    if y >= 36.0 && u < 22.0+(y-36.0)*0.42 { return lit(0.07*(1.0-u/(24.0+(y-36.0)*0.42))+0.012) }
-    Ink {}
-}
-
-priv fn hall_pixels() -> Vec<u8> {
-    let pixels = Vec.filled<u8>(HALL_W*HALL_H*4,0)
-    let seed: u64 = 97
-    for y in 0..HALL_H {
-        for x in 0..HALL_W {
-            seed = (seed*48271)%2147483647
-            let p = hall_ink(x.to_f32(),y.to_f32())
-            if p.light >= 0.0 { put(mut pixels,y*HALL_W+x,halftone(x,y,p.light),p.red) }
-            else if seed%701 == 0 { put(mut pixels,y*HALL_W+x,150,false) }
-        }
-    }
-    // The agent stands behind the anvil.
-    stand(mut pixels,HALL_W,196,113,astronaut_pixels(Pose { x: 236.0, y: 153.0, roll: 0.02, time: 1.6, reach: 0.0 }))
-    move pixels
-}
-
-/// Bloodpath's airlock as the gate. The work waits inside or has gone through.
-priv fn lock_pixels(outside: bool) -> Vec<u8> {
-    let pixels = Vec.filled<u8>(HALL_W*HALL_H*4,0)
-    let seed: u64 = 97
-    for y in 0..HALL_H {
-        for x in 0..HALL_W {
-            seed = (seed*48271)%2147483647
-            let wall = hull(x.to_f32(),y.to_f32())
-            if wall >= 0.0 { put(mut pixels,y*HALL_W+x,halftone(x,y,wall),false) }
-            else if seed%601 == 0 { put(mut pixels,y*HALL_W+x,150,false) }
-            let box = cargo_light(.Crate,6,(x.to_f32()-(if outside { 566.0f32 } else { 352.0 }))/0.62,(y.to_f32()-(if outside { 96.0f32 } else { 122.0 }))/0.62)
-            if box >= 0.0 { put(mut pixels,y*HALL_W+x,halftone(x,y,box),false) }
-        }
-    }
-    let x: u64 = if outside { 468 } else { 262 }
-    stand(mut pixels,HALL_W,x,if outside { 66 } else { 76 },astronaut_pixels(Pose { x: x.to_f32()+40.0, y: if outside { 106.0 } else { 116.0 }, roll: if outside { -0.2 } else { 0.0 }, time: 0.7, reach: 0.8 }))
-    move pixels
 }
 
 priv const FACE: u64 = 44
 
-/// The agent's picture in a chat: a helmet from the front, with the fire in its visor.
-priv fn face_ink(x: f32, y: f32) -> Ink {
-    let (u,v) = ((x-1.5)/13.0,y/9.0)
-    let glass = u*u*u*u+v*v*v*v
-    if glass < 0.72 {
-        if (x+3.5)*(x+3.5)*0.35+(y+4.0)*(y+4.0) < 2.6 { return lit(1.0) }
-        if y > 2.0 && y > 5.5-3.5*bell((x-6.0)/4.0) { return hot(0.95) }
-        return lit(0.03)
-    }
-    if glass < 1.0 { return lit(1.0) }
-    let r = std.f32.sqrt(x*x+(y+0.5)*(y+0.5))
-    if std.f32.abs(x+17.5) < 2.6 && std.f32.abs(y) < 5.5 { return lit(0.9) }
-    if r < 17.5 { return lit(std.num.clamp(0.66-0.022*x-0.02*y,0.2,0.98)) }
-    if y > 13.0 && y < 19.0 && std.f32.abs(x) < 13.0 { return lit(if y < 15.0 { 0.95 } else { 0.4 }) }
-    Ink {}
-}
-
+/// The agent's picture in a chat: a hood with two eyes in it.
 priv fn face_pixels() -> Vec<u8> {
-    let pixels = Vec.filled<u8>(FACE*FACE*4,0)
-    for y in 0..FACE {
-        for x in 0..FACE {
-            let p = face_ink(x.to_f32()-22.0,y.to_f32()-21.0)
-            if p.light >= 0.0 { put(mut pixels,y*FACE+x,halftone(x,y,p.light),p.red) }
-        }
-    }
-    move pixels
+    let s = slate(FACE,FACE,Eye { x: 22.0, y: 44.0, zoom: 1.0, pitch: 0.0 },[Lamp { at: spot(-300.0,260.0,-260.0), power: 1.0, reach: 4000.0 }])
+    lathe(mut s,spot(0.0,-4.0,6.0),[(0.0,23.0),(9.0,19.0),(15.0,12.0)],7,Shape { rough: 0.8, seed: 4 },Stuff { tone: 0.8 })
+    lathe(mut s,spot(0.0,5.0,6.0),[(0.0,11.0),(12.0,15.5),(24.0,13.0),(33.0,6.0),(38.0,0.5)],7,Shape { turn: 0.22, rough: 0.8, seed: 9 },Stuff { tone: 0.95, glow: 0.05 })
+    let dark = Stuff { tone: 0.0 }
+    fan(mut s,[spot(-5.0,8.0,-12.0),spot(-9.5,17.0,-12.0),spot(-7.5,27.0,-12.0),spot(0.0,33.0,-12.0),spot(7.5,27.0,-12.0),spot(9.5,17.0,-12.0),spot(5.0,8.0,-12.0)],dark)
+    for side in [-1.0f32,1.0] { fan(mut s,[spot(side*1.6,18.0,-13.0),spot(side*6.6,22.0,-13.0),spot(side*6.2,18.6,-13.0),spot(side*3.4,16.6,-13.0)],Stuff { tone: 0.0, glow: 1.0, red: true }) }
+    develop(s,0,0.0)
 }
 
-/// The mark: Bloodpath's angle brackets around a drop of hot metal.
+/// A flat shape of the mark: its corners and its color.
+priv struct Cut { priv red: bool, priv tone: u8, priv at: Vec<(f32,f32)> }
+
+/// The mark: a dagger over an altar, and what runs down from it. `web/icon.svg` has the same shapes.
+priv fn mark_cuts() -> Vec<Cut> {
+    [
+        Cut { red: false, tone: 246, at: [(43.0,12.0),(77.0,12.0),(74.0,18.0),(46.0,18.0)] },
+        Cut { red: true, tone: 246, at: [(56.0,2.0),(64.0,2.0),(65.0,12.0),(55.0,12.0)] },
+        Cut { red: false, tone: 246, at: [(28.0,41.0),(92.0,41.0),(106.0,51.0),(14.0,51.0)] },
+        Cut { red: true, tone: 246, at: [(38.0,45.0),(82.0,45.0),(90.0,51.0),(30.0,51.0)] },
+        Cut { red: false, tone: 246, at: [(53.0,18.0),(60.0,18.0),(60.0,49.0),(53.0,38.0)] },
+        Cut { red: false, tone: 168, at: [(60.0,18.0),(67.0,18.0),(67.0,38.0),(60.0,49.0)] },
+        Cut { red: false, tone: 206, at: [(14.0,51.0),(60.0,51.0),(60.0,64.0),(20.0,64.0)] },
+        Cut { red: false, tone: 158, at: [(60.0,51.0),(106.0,51.0),(100.0,64.0),(60.0,64.0)] },
+        Cut { red: false, tone: 176, at: [(33.0,64.0),(60.0,64.0),(60.0,83.0),(42.0,83.0)] },
+        Cut { red: false, tone: 112, at: [(60.0,64.0),(87.0,64.0),(78.0,83.0),(60.0,83.0)] },
+        Cut { red: false, tone: 226, at: [(32.0,83.0),(60.0,83.0),(60.0,94.0),(22.0,94.0)] },
+        Cut { red: false, tone: 158, at: [(60.0,83.0),(88.0,83.0),(98.0,94.0),(60.0,94.0)] },
+        Cut { red: true, tone: 246, at: [(36.0,50.0),(45.0,50.0),(44.0,66.0),(40.5,72.0),(37.0,66.0)] },
+        Cut { red: true, tone: 246, at: [(52.0,50.0),(65.0,50.0),(63.5,78.0),(58.5,86.0),(53.5,78.0)] },
+        Cut { red: true, tone: 246, at: [(74.0,50.0),(81.0,50.0),(80.0,60.0),(77.5,65.0),(75.0,60.0)] },
+    ]
+}
+
+/// Whether a point is inside. A corner list that visits a hole leaves it open.
+priv fn inside(at: Vec<(f32,f32)>, x: f32, y: f32) -> bool {
+    let odd = false
+    for i in 0..at.len() {
+        let ((ax,ay),(bx,by)) = (at[i],at[(i+1)%at.len()])
+        if (ay > y) != (by > y) && x < ax+(y-ay)*(bx-ax)/(by-ay) { odd = !odd }
+    }
+    odd
+}
+
+priv const MARK_W: u64 = 80
+priv const MARK_H: u64 = 64
+
 priv fn mark_pixels() -> Vec<u8> {
-    let pixels = Vec.filled<u8>(120*96*4,0)
-    for y in 0..96 {
-        for x in 0..120 {
-            let (u,v) = (std.f32.abs(x.to_f32()-60.0),y.to_f32()-48.0)
-            let bracket = std.num.min(strut(u,v,34.0,-26.0,52.0,0.0),strut(u,v,52.0,0.0,34.0,26.0))
-            // A round foot that narrows to a point at the top.
-            let drop = if v > 6.0 { std.f32.sqrt(u*u+(v-6.0)*(v-6.0))-17.0 } else { u-17.0*smooth_unit((v+34.0)/42.0) }
-            let ink = std.num.clamp(4.5-bracket,0.0,1.0)
-            let metal = if v > -34.0 { std.num.clamp(0.5-drop,0.0,1.0) } else { 0.0 }
-            let at = (y*120+x)*4
-            if metal > 0.0 {
-                let shine = bell((x.to_f32()-53.0)/3.5)*bell((v-8.0)/7.0)
-                pixels[at] = 245
-                pixels[at+1] = (46.0+190.0*shine).to_u8()
-                pixels[at+2] = (73.0+170.0*shine).to_u8()
-                pixels[at+3] = (255.0*metal).to_u8()
-            } else if ink > 0.0 {
-                for k in 0..3 { pixels[at+k] = 239 }
-                pixels[at+3] = (255.0*ink).to_u8()
+    let cuts = mark_cuts()
+    let pixels = Vec.filled<u8>(MARK_W*MARK_H*4,0)
+    for y in 0..MARK_H {
+        for x in 0..MARK_W {
+            let (r,g,b,n) = (0.0f32,0.0f32,0.0f32,0.0f32)
+            for k in 0..16 {
+                let (u,v) = ((x.to_f32()+(k%4).to_f32()*0.25+0.125)*1.5,(y.to_f32()+(k/4).to_f32()*0.25+0.125)*1.5)
+                let last = cuts.len()
+                for i in 0..cuts.len() { if inside(cuts[i].at,u,v) { last = i } }
+                if last == cuts.len() { continue }
+                let c = ink_of(cuts[last])
+                r += c.0
+                g += c.1
+                b += c.2
+                n += 1.0
             }
+            if n == 0.0 { continue }
+            let at = (y*MARK_W+x)*4
+            pixels[at] = (r/n).to_u8()
+            pixels[at+1] = (g/n).to_u8()
+            pixels[at+2] = (b/n).to_u8()
+            pixels[at+3] = (n*15.9).to_u8()
         }
     }
     move pixels
 }
 
-/// Sparks fly from the anvil in bursts. `beat` is the time in ticks, so a frame always looks the same.
-priv fn sparks(mut c: ui.canvas.Ctx, beat: u64) {
-    let age = (beat%22).to_f32()/22.0
-    let round = beat/22
-    for i in 0..34 {
-        let seed = print_noise(i,round%97,61)
-        let a = -0.35-(seed%1000).to_f32()*0.00245
-        let speed = 26.0+(seed/1000%64).to_f32()
-        let run = speed*age*1.7
-        let x = 318.0+run*std.f32.cos(a)
-        let y = 139.0+run*std.f32.sin(a)+58.0*age*age
-        if y > 187.0 || age < 0.04 { continue }
-        let fade = 1.0-age
-        beam(mut c,x,y,x+4.0*fade*std.f32.cos(a),y+4.0*fade*(std.f32.sin(a)+age),1.3,if i%3 == 0 { ui.Color.srgb(255,249,238,fade) } else { ui.Color.srgb(251,42,66,fade) })
+priv fn ink_of(c: Cut) -> (f32,f32,f32) { let t = c.tone.to_f32(); if c.red { (245.0,46.0,73.0) } else { (t,t*0.98,t*0.94) } }
+
+/// The name, cut from straight lines. Blood soaks it from the top.
+priv const WORD_W: u64 = 204
+priv const WORD_H: u64 = 58
+
+priv fn word_pixels() -> Vec<u8> {
+    let a: Vec<(f32,f32)> = [(0.0,40.0),(9.0,0.0),(21.0,0.0),(30.0,40.0),(20.5,40.0),(19.0,32.0),(11.0,32.0),(9.5,40.0)]
+    let hole: Vec<(f32,f32)> = [(12.4,24.5),(17.6,24.5),(15.0,9.0)]
+    let l: Vec<(f32,f32)> = [(0.0,0.0),(9.5,0.0),(9.5,31.5),(21.0,31.5),(21.0,40.0),(0.0,40.0)]
+    let t: Vec<(f32,f32)> = [(0.0,0.0),(26.0,0.0),(26.0,8.5),(17.8,8.5),(17.8,40.0),(8.2,40.0),(8.2,8.5),(0.0,8.5)]
+    let r: Vec<(f32,f32)> = [(0.0,0.0),(19.0,0.0),(26.0,6.0),(26.0,18.0),(21.0,23.0),(27.0,40.0),(17.0,40.0),(12.0,25.0),(9.5,25.0),(9.5,40.0),(0.0,40.0)]
+    let eye: Vec<(f32,f32)> = [(9.5,8.0),(14.5,8.0),(16.5,10.0),(16.5,15.5),(14.5,17.5),(9.5,17.5)]
+    let pixels = Vec.filled<u8>(WORD_W*WORD_H*4,0)
+    for y in 0..WORD_H {
+        for x in 0..WORD_W {
+            let (cover,red) = (0u64,0u64)
+            for k in 0..16 {
+                let (u,v) = ((x.to_f32()+(k%4).to_f32()*0.25+0.125)/1.45,(y.to_f32()+(k/4).to_f32()*0.25+0.125)/1.45)
+                let on = inside(a,u,v) && !inside(hole,u,v) || inside(l,u-33.0,v) || inside(t,u-54.5,v) || inside(a,u-79.0,v) && !inside(hole,u-79.0,v) || inside(r,u-112.5,v) && !inside(eye,u-112.5,v)
+                if !on { continue }
+                cover += 1
+                if v < soak(u) { red += 1 }
+            }
+            if cover == 0 { continue }
+            let at = (y*WORD_W+x)*4
+            let part = red.to_f32()/cover.to_f32()
+            pixels[at] = 246
+            pixels[at+1] = (241.0-195.0*part).to_u8()
+            pixels[at+2] = (232.0-159.0*part).to_u8()
+            pixels[at+3] = (cover*255/16).to_u8()
+        }
     }
-    // Embers rise from the furnace.
-    for i in 0..9 {
-        let t = std.f32.rem_euclid(beat.to_f32()*0.012+i.to_f32()*0.111,1.0)
-        let x = 110.0+14.0*std.f32.sin(i.to_f32()*2.4+t*5.0)
-        beam(mut c,x,160.0-t*22.0,x+0.1,160.0-t*22.0,1.6,ui.Color.srgb(255,170,150,1.0-t))
+    move pixels
+}
+
+/// How far the blood came down in the name.
+priv fn soak(x: f32) -> f32 {
+    let low = 13.0+1.6*std.f32.sin(x*0.31)
+    for (at,wide,deep) in [(4.0f32,2.4f32,14.0f32),(24.5,2.2,20.0),(37.5,2.6,17.0),(67.5,3.0,21.0),(63.8,1.6,9.0),(84.0,2.2,9.0),(103.0,2.6,17.0),(117.0,2.8,20.0),(134.0,2.2,8.0)] {
+        let d = std.f32.abs(x-at)/wide
+        if d < 1.0 { low = std.num.max(low,13.0+deep*std.f32.sqrt(1.0-d*d*d*d)) }
+    }
+    low
+}
+
+/// What moves over the altar while an agent is called or at work. `beat` is the time in ticks, so a
+/// frame always looks the same. The picture is `high` points high.
+priv fn ritual(mut c: ui.canvas.Ctx, beat: u64, high: f32) {
+    let e = shrine_eye(high)
+    for i in 0..10 {
+        let (x,y,d,tall) = CANDLES[i]
+        let sway = std.f32.sin(beat.to_f32()*0.31+i.to_f32()*2.1)+0.6*std.f32.sin(beat.to_f32()*0.73+i.to_f32())
+        let (foot,tip) = (seen(e,spot(x,y+tall+3.0,d)),seen(e,spot(x+sway,y+tall+13.0+1.6*sway,d)))
+        beam(mut c,foot.x,foot.y,tip.x,tip.y,1.7*e.zoom,ui.Color.srgb(245,46,73,0.55))
+        beam(mut c,foot.x,foot.y,(foot.x+tip.x)*0.5,(foot.y+tip.y)*0.5,2.2*e.zoom,bone(0.95))
+    }
+    // Embers leave the pool.
+    for i in 0..18 {
+        let seed = print_noise(i,7,61)
+        let t = std.f32.rem_euclid(beat.to_f32()*(0.007+(seed%5).to_f32()*0.0015)+i.to_f32()*0.0557,1.0)
+        let x = (seed%70).to_f32()-35.0+5.0*std.f32.sin(t*9.0+i.to_f32())
+        let p = seen(e,spot(x*(1.0+0.5*t),70.0+t*92.0,-6.0))
+        beam(mut c,p.x,p.y,p.x+0.1,p.y,(2.4-1.5*t)*e.zoom,if i%4 == 0 { bone(1.0-t) } else { ui.Color.srgb(255,96,118,1.0-t) })
+    }
+    // A drop runs down the front, and the circle answers.
+    let t = std.f32.rem_euclid(beat.to_f32()*0.02,1.0)
+    let (a,b) = (seen(e,spot(3.0,66.0-34.0*t,-27.0)),seen(e,spot(3.0,62.0-34.0*t,-27.0)))
+    beam(mut c,a.x,a.y,b.x,b.y,2.6*e.zoom,ui.Color.srgb(255,190,198,0.9*smooth_unit(t*6.0)))
+    for i in 0..42 {
+        let light = bell((std.f32.rem_euclid(beat.to_f32()*0.012-i.to_f32()/42.0,0.5)-0.25)*9.0)
+        // The far half is behind the steps.
+        if i > 20 || light < 0.05 { continue }
+        let (a,b) = (seen(e,around((i.to_f32()+0.5)/42.0-0.0714,116.0,-4.0)),seen(e,around((i.to_f32()+1.5)/42.0-0.0714,116.0,-4.0)))
+        beam(mut c,a.x,a.y,b.x,b.y,2.4*e.zoom,ui.Color.srgb(255,120,138,light))
     }
 }
+
+/// What moves over the gate: the eye looks around while it judges, and a refusal strikes the doors.
+priv fn omen(mut c: ui.canvas.Ctx, beat: u64, stage: Stage) {
+    let e = gate_eye()
+    if stage == .Judging {
+        let look = 8.0*std.f32.sin(beat.to_f32()*0.09)+2.0*std.f32.sin(beat.to_f32()*0.23)
+        let (a,b) = (seen(e,spot(-6.0,103.5,-12.0)),seen(e,spot(6.0,103.5,-12.0)))
+        beam(mut c,a.x,a.y,b.x,b.y,11.0,bone(1.0))
+        let p = seen(e,spot(look,103.5,-12.0))
+        beam(mut c,p.x,p.y-3.4,p.x,p.y+3.4,6.6,accent())
+        beam(mut c,p.x,p.y-2.6,p.x,p.y+2.6,2.0,paper())
+        // Light searches the seam between the doors.
+        let glow = 0.35+0.35*std.f32.sin(beat.to_f32()*0.17)
+        let (a,b) = (seen(e,spot(0.0,88.0,6.0)),seen(e,spot(0.0,13.0,6.0)))
+        beam(mut c,a.x,a.y,b.x,b.y,2.2,ui.Color.srgb(245,46,73,glow))
+    }
+    if stage == .Refused {
+        for side in [-1.0f32,1.0] {
+            let (a,b) = (seen(e,spot(side*27.0,84.0,4.0)),seen(e,spot(0.0-side*27.0,18.0,4.0)))
+            beam(mut c,a.x,a.y,b.x,b.y,5.0,accent())
+        }
+    }
+}
+
+priv fn bone(light: f32) -> ui.Color { ui.Color.srgb(246,241,232,light) }
 
 test "every plate is distinct, mostly open and carries red" {
-    let seen: Vec<Vec<u8>> = []
+    let known: Vec<Vec<u8>> = []
     for p in PLATES {
         let art = plate_pixels(p)
         let red: u64 = 0
@@ -322,8 +516,8 @@ test "every plate is distinct, mostly open and carries red" {
             if art[i*4+3] > 0 { solid += 1 }
             if art[i*4] > 100 && art[i*4+1] < 60 { red += 1 }
         }
-        assert red > 20 && red < 5000 && solid > 3000 && solid < 30000
-        for other in seen { assert other != art }
-        seen.push(move art)
+        assert red > 5 && red < 6000 && solid > 3000 && solid < 30000
+        for other in known { assert other != art }
+        known.push(move art)
     }
 }
