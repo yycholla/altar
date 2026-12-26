@@ -57,10 +57,17 @@ priv fn validate_release(j: Job, tools: Tools) -> Provenance needs { std.sys.Clo
 
 /// Discard undeclared build output and reject links and special files before copying.
 priv const PACKAGE: str = r#"
-import hashlib, json, os, pathlib, shutil, subprocess, sys
+import hashlib, json, os, pathlib, re, shutil, subprocess, sys
 stage = pathlib.Path(sys.argv[1])
 bundle = stage / "bundle"
 info = json.loads((bundle / "provenance.json").read_text())
+inventory = {"format": 1, "executables": [], "packages": []}
+lock = bundle / "package.lock"
+if lock.exists():
+    for block in re.findall(r"LockedDep\s*\{([^}]*)\}", lock.read_text()):
+        fields = dict(re.findall(r'(name|url|version|commit|hash|path)\s*:\s*"([^"]*)"', block))
+        if not fields.get("name"): sys.exit("invalid locked dependency")
+        inventory["packages"].append(fields)
 with (bundle / "runtime.txt").open("w") as runtime:
     for name in info["programs"] + info["assets"]:
         path = stage / "output" / name
@@ -70,7 +77,10 @@ with (bundle / "runtime.txt").open("w") as runtime:
             if not path.is_file() or not os.access(path, os.X_OK):
                 sys.exit("missing executable: " + name)
             print(name, file=runtime, flush=True)
-            subprocess.run(["/usr/bin/readelf", "-d", path], check=True, stdout=runtime)
+            dynamic = subprocess.check_output(["/usr/bin/readelf", "-d", path], text=True, env={"LC_ALL":"C"})
+            runtime.write(dynamic)
+            inventory["executables"].append({"name":name, "needed":re.findall(r"\(NEEDED\).*?\[([^]]+)\]",dynamic),
+                "bytes":path.stat().st_size, "sha256":hashlib.file_digest(path.open("rb"),"sha256").hexdigest()})
         files = [path] if not path.is_dir() else list(path.rglob("*"))
         if not any(f.is_file() for f in files):
             sys.exit("empty output: " + name)
@@ -83,6 +93,10 @@ with (bundle / "runtime.txt").open("w") as runtime:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dest)
             dest.chmod(0o755 if name in info["programs"] else 0o644)
+(bundle / "inventory.json").write_text(json.dumps(inventory, sort_keys=True, indent=2)+"\n")
+if sys.argv[2]:
+    info["signature"] = "ssh-altar-release"
+    (bundle / "provenance.json").write_text(json.dumps(info, sort_keys=True))
 paths = sorted((str(f.relative_to(bundle)) for f in bundle.rglob("*") if f.is_file()), key=os.fsencode)
 with (bundle / "SHA256SUMS").open("w") as sums:
     for name in paths:
@@ -91,6 +105,9 @@ with (bundle / "SHA256SUMS").open("w") as sums:
         with (bundle / name).open("rb") as f:
             print(hashlib.file_digest(f, "sha256").hexdigest(), name, sep="  ", file=sums)
 subprocess.run(["/usr/bin/sha256sum", "-c", "SHA256SUMS"], cwd=bundle, check=True)
+if sys.argv[2]:
+    subprocess.run(["/usr/bin/ssh-keygen","-Y","sign","-n","altar-release","-f",sys.argv[2],"SHA256SUMS"],
+                   cwd=bundle, stdin=subprocess.DEVNULL, check=True, timeout=30, start_new_session=True)
 "#
 
 priv fn checked(args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
@@ -131,7 +148,7 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
             std.sys.write_text("$bundle/$file", git(j.repo, ["show", "${j.commit}:$file"])?)?
         }
     }
-    checked(["/usr/bin/python3", "-I", "-c", PACKAGE, stage.clone()])?
+    checked(["/usr/bin/python3", "-I", "-c", PACKAGE, stage.clone(), policy(tools)?.signing_key])?
     let bound = tools.clone()
     bound.spec = j.spec.clone()
     let .Some(old) = j.merge_verdict else { fail Broken { why: "missing merge evidence" } }

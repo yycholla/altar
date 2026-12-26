@@ -45,12 +45,25 @@ expect_code() {
 }
 expect_code 2 release demo v1
 expect_code 2 release demo ../unsafe
-echo '{"guard":["lib.blood"]}' > "$policy"
+set_policy() {
+    if [[ ${SIGNED:-0} == 1 ]]; then
+        printf '{"guard":["lib.blood"],"signing_key":"%s/key"}\n' "$tmp" > "$policy"
+    else
+        echo '{"guard":["lib.blood"]}' > "$policy"
+    fi
+}
+trust=()
+if [[ ${SIGNED:-0} == 1 ]]; then
+    ssh-keygen -q -t ed25519 -N '' -f "$tmp/key"
+    echo "altar $(cat "$tmp/key.pub")" > "$tmp/trusted"
+    trust=(--signers "$tmp/trusted")
+fi
+set_policy
 expect_code 3 rejudge demo
 expect_code 0 merge demo --approve --reason "Reviewed lib"
 echo '{}' > "$policy"
 expect_code 2 release demo changed
-echo '{"guard":["lib.blood"]}' > "$policy"
+set_policy
 # An uncommitted edit must not leak into the bundle.
 echo broken > main.blood
 "$bin" release demo v1 > "$tmp/bundle" &
@@ -65,7 +78,13 @@ bundle=$(cat "$tmp/bundle")
 test ! -e "$XDG_STATE_HOME/altar/releases/demo/competing"
 grep -q '"version":"v1"' "$(dirname "$job")/release.json"
 grep -q '"error":""' "$(dirname "$job")/release.json"
-"$installer" "$tmp/install" --bundle "$bundle"
+"$installer" "$tmp/install" --bundle "$bundle" "${trust[@]}"
+if [[ ${SIGNED:-0} == 1 ]]; then
+    cp -r "$bundle" "$tmp/forged"
+    echo ' ' >> "$tmp/forged/provenance.json"
+    (cd "$tmp/forged" && sha256sum $(cut -c67- SHA256SUMS) > new && mv new SHA256SUMS)
+    if "$installer" "$tmp/install" --bundle "$tmp/forged" "${trust[@]}"; then exit 1; fi
+fi
 if [[ ${MULTI:-0} == 1 ]]; then
     "$tmp/install/current/tool"
     "$tmp/install/current/worker"
@@ -78,6 +97,9 @@ fi
 python3 - "$bundle" "$candidate" <<'PY'
 import json, sys, pathlib
 p = json.loads((pathlib.Path(sys.argv[1]) / "provenance.json").read_text())
+inventory = json.loads((pathlib.Path(sys.argv[1]) / 'inventory.json').read_text())
+assert [x['name'] for x in inventory['executables']] == p['programs']
+assert inventory['executables'][0]['bytes'] > 0
 assert p['commit'] == sys.argv[2] and p['version'] == 'v1' and p['job'] == 'demo'
 assert p['integrated_checks'] == ['adopted']
 assert p['outcome'] == 'ask' and p['validated_at'] >= p['merged_at']

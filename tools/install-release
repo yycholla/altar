@@ -9,25 +9,36 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import subprocess
 
 
-def verify(folder):
+def verify(folder, signers=None):
     for path in folder.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise SystemExit(f"Unsafe bundle entry {path}")
     metadata = json.loads((folder / "provenance.json").read_text())
+    signature = folder / "SHA256SUMS.sig"
+    signed = signature.is_file()
+    if signed or signers or "signature" in metadata:
+        if not signers or not signed or metadata.get("signature") != "ssh-altar-release":
+            raise SystemExit("Expected signed release and --signers")
+        subprocess.run(["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "altar",
+                        "-n", "altar-release", "-s", str(signature)],
+                       input=(folder / "SHA256SUMS").read_bytes(), check=True)
     programs = metadata.get("programs", ["program"])
     assets = metadata.get("assets", [])
     if not programs or not isinstance(programs, list) or not isinstance(assets, list):
         raise SystemExit("Invalid artifact inventory")
     names = programs + assets
-    reserved = {"package.blood", "package.lock", "runtime.txt", "provenance.json", "SHA256SUMS"}
+    reserved = {"package.blood", "package.lock", "runtime.txt", "provenance.json", "inventory.json", "SHA256SUMS.sig", "SHA256SUMS"}
     if (any(not isinstance(n, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", n)
             for n in names) or len(set(names)) != len(names) or reserved.intersection(names)):
         raise SystemExit("Invalid artifact name")
     files = programs + ["package.blood", "runtime.txt", "provenance.json"]
     if (folder / "package.lock").exists():
         files.append("package.lock")
+    if (folder / "inventory.json").exists():
+        files.append("inventory.json")
     for name in assets:
         entry = folder / name
         if entry.is_dir():
@@ -42,7 +53,8 @@ def verify(folder):
     for name in files + ["SHA256SUMS"]:
         if not (folder / name).is_file() or any(ord(c) in (10, 13, 92) for c in name):
             raise SystemExit(f"Expected regular file {name}")
-    if {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()} != set(files + ["SHA256SUMS"]):
+    extras = ["SHA256SUMS.sig"] if signed else []
+    if {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()} != set(files + extras + ["SHA256SUMS"]):
         raise SystemExit("Undeclared bundle file")
     sums = ""
     for name in files:
@@ -50,10 +62,10 @@ def verify(folder):
             sums += f"{hashlib.file_digest(source, 'sha256').hexdigest()}  {name}\n"
     if sums != (folder / "SHA256SUMS").read_text():
         raise SystemExit("Bundle checksum mismatch")
-    return hashlib.sha256(sums.encode()).hexdigest(), files, programs
+    return hashlib.sha256(sums.encode()).hexdigest(), files + extras, programs
 
 
-def activate(root, bundle):
+def activate(root, bundle, signers=None):
     versions = root / "versions"
     versions.mkdir(exist_ok=True)
     link = root / "current"
@@ -69,7 +81,7 @@ def activate(root, bundle):
     if bundle is None and not previous.is_symlink():
         raise SystemExit("No previous installation")
     source = bundle or previous.resolve()
-    digest, files, programs = verify(source)
+    digest, files, programs = verify(source, signers)
     target = versions / digest
     with tempfile.TemporaryDirectory(dir=root) as temp:
         stage = Path(temp)
@@ -79,12 +91,12 @@ def activate(root, bundle):
             for name in files + ["SHA256SUMS"]:
                 (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / name, copy / name, follow_symlinks=False)
-            if verify(copy)[0] != digest:
+            if verify(copy, signers)[0] != digest:
                 raise SystemExit("Bundle changed during installation")
             for program in programs:
                 (copy / program).chmod(0o755)
             copy.rename(target)
-        if target.is_symlink() or verify(target)[0] != digest:
+        if target.is_symlink() or verify(target, signers)[0] != digest:
             raise SystemExit("Invalid installation")
         if link.is_symlink() and link.resolve() != target:
             (stage / "old").symlink_to(link.resolve())
@@ -96,6 +108,7 @@ def activate(root, bundle):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("prefix", type=Path)
+parser.add_argument("--signers", type=Path)
 mode = parser.add_mutually_exclusive_group(required=True)
 mode.add_argument("--bundle", type=Path)
 mode.add_argument("--rollback", action="store_true")
@@ -104,4 +117,4 @@ root = args.prefix.resolve()
 root.mkdir(parents=True, exist_ok=True)
 with (root / ".install.lock").open("a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    activate(root, args.bundle)
+    activate(root, args.bundle, args.signers)

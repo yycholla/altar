@@ -149,7 +149,7 @@ pub struct Artifacts { pub check: str, pub programs: Vec<str>, pub assets: Vec<s
 pub fn Artifacts.build(a: Artifacts, project: Project) -> Check fails { Broken } {
     if a.programs.is_empty() { fail Broken { why: "release needs at least one program" } }
     let names: Set<str> = Set.new()
-    for name in ["package.blood", "package.lock", "provenance.json", "runtime.txt", "SHA256SUMS"] { names.insert(name.clone()) }
+    for name in ["package.blood", "package.lock", "provenance.json", "runtime.txt", "inventory.json", "SHA256SUMS.sig", "SHA256SUMS"] { names.insert(name.clone()) }
     for group in [a.programs.clone(), a.assets.clone()] {
         for name in group {
             if !version_ok(name) || !names.insert(name.clone()) { fail Broken { why: "invalid, reserved or duplicate release name: $name" } }

@@ -4,6 +4,7 @@ namespace altar
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Policy {
+    pub signing_key: str = "",
     pub referee_path: str = "",
     pub assay_path: str = "",
     pub deny_dependencies: Vec<str> = [],
@@ -26,6 +27,7 @@ pub fn policy(tools: Tools) -> Policy needs { std.sys.Fs } fails { Broken, std.s
         std.Malformed { .. } => fail Broken { why: "$path: expected UTF-8" },
         _ => ?,
     }
+    if !p.signing_key.is_empty() && !p.signing_key.starts_with("/") { fail Broken { why: "expected absolute signing_key" } }
     if p.max_minutes == 0 || p.max_minutes > 1440 || !(p.max_budget > 0.0 && p.max_budget <= 1000.0) {
         fail Broken { why: "$path: invalid time or budget ceiling" }
     }
