@@ -461,3 +461,26 @@ test "rebase from the gate starts a job without sending a prompt" {
         assert s.starting && s.sent.is_empty()
     }
 }
+
+/// A conflict may take several tries. The sidebar must keep one entry for all of them, and the last
+/// failed try must still offer the rebase.
+test "tries to resolve a rebase stay one chat and can be repeated" {
+    let s = bench("committed","pass")
+    let first = s.rows[0].clone()
+    let failed = Job { id: "b", after: "a", rebased: "a", given: "tree", task: "Rebase and resolve conflicts in x", status: "failed", outcome: "", ..first.job.clone() }
+    let busy = Job { id: "c", after: "b", status: "running", ..failed.clone() }
+    s.rows = [Row { job: busy, stage: .Working },Row { job: failed.clone(), stage: .Failed },first.clone()]
+    assert chats(s.rows) == [0u64] && chain(s.rows,"c") == ["a","b","c"] && chat_name(s,"c") == "Add a thing"
+    s.rows = [Row { job: failed, stage: .Failed },first]
+    s.open = "b"
+    s.tab = 2
+    s.page = true
+    let book = ui.Scene.open<Action>(512,390.0,1800.0)
+    defer book.close()
+    let shell = ui.FakeShell {}
+    let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+    let id = main_id().child("gateb").child("page").child("replay").child("rebase")
+    assert book.rect_of(id) is .Some(_)
+    book.input_with(mut s,.Activate { id },draw,page_update)
+    assert s.order == Order { verb: "rebase", job: "b" }
+}

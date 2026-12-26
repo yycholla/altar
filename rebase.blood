@@ -1,0 +1,152 @@
+namespace altar
+
+/// Changes that Git could not combine with the current target. `tree` holds the merged files with
+/// conflict markers, and `notes` is what Git said about each conflict.
+@derive(Show)
+pub struct Conflicts {
+    /// The job whose commit was replayed, and the commits of the target and of the change.
+    pub source: str, pub base: str, pub commit: str,
+    pub tree: str, pub paths: Vec<str>, pub notes: Vec<str>,
+}
+
+pub fn Conflicts.why(c: Conflicts, id: str, into: str) -> str {
+    "Conflicts in ${std.text.join(c.paths, ", ")}. Resolve the changes on $into and run altar rebase $id --resolved COMMIT."
+}
+
+/// How much of one diff an agent is shown.
+priv const DIFF_LIMIT: u64 = 100_000
+
+/// Reads the records of `git merge-tree --name-only --messages -z`: the tree, the paths up to an
+/// empty record, then for each message how many paths it has, those paths, its kind and its text.
+priv fn read_conflicts(source: Job, base: str, listing: str) -> Conflicts {
+    let r = listing.split("\0")
+    let c = Conflicts { source: source.id.clone(), base: base.clone(), commit: source.commit.clone(), tree: r[0].trim().clone(), paths: [], notes: [] }
+    let i: u64 = 1
+    while i < r.len() && !r[i].is_empty() { c.paths.push(r[i].clone()); i += 1 }
+    i += 1
+    while i < r.len() {
+        let n = std.num.parse_u64(r[i]) ?? break
+        if n >= r.len() - i || i + n + 2 >= r.len() { break }
+        if r[i+n+1].starts_with("CONFLICT") { c.notes.push(r[i+n+2].trim().clone()) }
+        i += n + 3
+    }
+    c
+}
+
+/// The finished work that `id` stands for. A turn that left no commit points at the work before it:
+/// a rebase at the change it replayed, any other unchanged turn at the job it went on from.
+priv fn candidate(state: str, id: str) -> Job needs { std.sys.Fs } fails { Broken } {
+    let old = load_job(state, id)?
+    let seen: Vec<str> = []
+    loop {
+        let from = if old.dropped_rebase() { old.rebased.clone() } else if old.status == "unchanged" { old.after.clone() } else { "" }
+        if from.is_empty() { return old }
+        if seen.contains(old.id) { fail Broken { why: "cyclic job history" } }
+        seen.push(old.id.clone())
+        let parent = load_job(state, from)?
+        if parent.repo != old.repo || parent.into != old.into || !old.dropped_rebase() && parent.base != old.base { fail Broken { why: "different job target" } }
+        old = parent
+    }
+}
+
+/// Whether this was a rebase that ended without a commit, so the change it replayed still stands.
+pub fn Job.dropped_rebase(j: Job) -> bool {
+    !j.rebased.is_empty() && j.commit.is_empty() && (j.status == "failed" || j.status == "stopped" || j.status == "unchanged")
+}
+
+/// The newest job of the chat that `id` is in, looking onward from `id`. A rebase goes after it, so
+/// that replaying an earlier job, or trying again, never splits the chat in two.
+priv fn newest_turn(state: str, id: str) -> Job needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let jobs: Vec<Job> = []
+    for entry in std.sys.Fs.list("$state/jobs")? {
+        let job = try load_job(state, entry.name)
+        if job is .Ok(j) { jobs.push(j.clone()) }
+    }
+    let at = load_job(state, id)?
+    let seen: Vec<str> = []
+    while !seen.contains(at.id) {
+        seen.push(at.id.clone())
+        let next: Option<Job> = .None
+        for j in jobs {
+            if j.after != at.id { continue }
+            let newer = if next is .Some(n) { j.started >= n.started } else { true }
+            if newer { next = .Some(j.clone()) }
+        }
+        if next is .Some(n) { at = n.clone() }
+    }
+    if at.working() { fail Broken { why: "job ${at.id} of this chat has not finished" } }
+    at
+}
+
+/// Cuts a long text between two characters and says so.
+priv fn clip(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    "${text[0..text.floor_char_boundary(limit)]}\n[cut here: ${text.len()} bytes in all]\n"
+}
+
+/// What was asked for in the chat up to `source`, oldest first. Rebases ask for nothing new, and
+/// what an earlier merge has settled is left out.
+priv fn requests(state: str, source: Job) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    let at = source.clone()
+    loop {
+        if seen.contains(at.id) { break }
+        seen.push(at.id.clone())
+        if at.rebased.is_empty() { out.push(at.task.trim().clone()) }
+        let from = if at.rebased.is_empty() { at.after.clone() } else { at.rebased.clone() }
+        if from.is_empty() { break }
+        let before = try load_job(state, from)
+        let .Ok(j) = before else { break }
+        if j.status == "merged" { break }
+        at = j.clone()
+    }
+    out.reverse()
+    out
+}
+
+/// Lets a new agent combine the change with the current target. The job stands on the target, and the
+/// agent gets Git's merged files with the conflict markers in them.
+pub fn resolve_job(state: str, id: str, c: Conflicts, tools: Tools, a: Agent) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let source = load_job(state, c.source)?
+    let last = newest_turn(state, id)?
+    let _ = combine(policy(tools)?, read_project(gate_file(source.repo, c.base)? ?? "{}")?)?
+    let ours = conflict_diff(source.repo, source.base, c.commit, c.paths)?
+    let theirs = conflict_diff(source.repo, source.base, c.base, c.paths)?
+    let prompt = "A finished change no longer fits on ${source.into}, which has moved since. /work has the current ${source.into} with that change merged in. Git could not combine every part of it, so some files have conflict markers.\n\nResolve every conflict so that both the change and what is new on ${source.into} keep their meaning and their tests. Remove all conflict markers. Change nothing that the conflicts do not call for. In the markers, ${c.base} is ${source.into} and ${c.commit} is the change.\n\nThe conflicts:\n\n- ${std.text.join(if c.notes.is_empty() { c.paths } else { c.notes }, "\n- ")}\n\nThe change was asked for like this, oldest first:\n\n${std.text.join(requests(state, source), "\n\n---\n\n")}\n\nIts report:\n\n${if source.why.is_empty() { "none" } else { source.why.trim() }}\n\nWhat the change did to these files:\n\n$ours\n\nWhat ${source.into} did to them:\n\n$theirs"
+    let j = Job {
+        id: "", repo: source.repo.clone(), base: c.base.clone(), start: c.base.clone(), given: c.tree.clone(),
+        after: last.id, rebased: source.id.clone(), into: source.into.clone(), spec: source.spec.clone(),
+        task: "Rebase and resolve conflicts in ${std.text.join(c.paths, ", ")}",
+        status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
+    }
+    begin(move j, prompt, tools, a, state)?
+}
+
+/// What happened to the files in conflict between two commits.
+priv fn conflict_diff(repo: str, from: str, to: str, names: Vec<str>) -> str needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    let args: Vec<str> = ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", from.clone(), to.clone(), "--"]
+    for p in names { args.push(p.clone()) }
+    clip(git(repo, args)?, DIFF_LIMIT)
+}
+
+/// The files of `tree` that still have a conflict marker Git wrote. Its markers name a commit, so
+/// text that only looks like one does not count.
+priv fn marked(repo: str, tree: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let grep = std.sys.command("/usr/bin/git")
+    grep.args = ["-C", repo.clone(), "grep", "-l", "-z", "-a", "-E", "^(<{7}|[|]{7}|>{7}) [0-9a-f]{40}", tree.clone()]
+    let out = std.sys.Process.run_status(grep)?
+    match out.status {
+        .Code { code: 0 } => [std.text.strip_prefix(p, "$tree:") ?? p.clone() for p in paths(out.stdout)],
+        .Code { code: 1 } => [],
+        _ => fail Broken { why: "the agent's files could not be searched for conflict markers: ${out.stderr.trim()}" },
+    }
+}
+
+test "conflict records keep odd paths and only the messages about conflicts" {
+    let c = read_conflicts(Job { id: "a", repo: "", base: "", task: "", status: "committed", why: "", branch: "", commit: "w", cost_usd: 0.0, turns: 0 }, "m",
+        "tree\0a b\0é\0\01\0a b\0Auto-merging\0Auto-merging a b\n\01\0a b\0CONFLICT (contents)\0CONFLICT (content): in a b\n\02\0é\0x\0CONFLICT (rename/rename)\0CONFLICT: é\n\0")
+    assert c.source == "a" && c.base == "m" && c.commit == "w" && c.tree == "tree"
+    assert c.paths == ["a b", "é"] && c.notes == ["CONFLICT (content): in a b", "CONFLICT: é"]
+    assert clip("aé", 2).starts_with("a\n[cut")
+}

@@ -15,7 +15,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar prune
        altar adopt COMMIT CASE [--base REF] [--repo DIR] [--spec FILE]
        altar retest JOB TEST [--json]
-       altar rebase JOB [--resolved COMMIT] [--json]
+       altar rebase JOB [--resolved COMMIT | --no-agent] [--json] [AGENT...]
        altar judge|rejudge JOB [--json]
        altar agents [--json]
        altar recipe postgres
@@ -43,7 +43,8 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
   clear-worktree remove abandoned agent files for a finished job
   policy  show root rules, base rules and combined checks and guards
   retest  rerun one failed test without changing the verdict
-  rebase  replay the change on the current target and run the gate
+  rebase  replay the change on the current target and run the gate. If they conflict, an agent
+          resolves it in the same chat. --no-agent stops there instead
   rejudge run the gate again without starting another agent
   merge   fast-forward the job's base branch to its commit
   recipe  print the Thorn recipe for a temporary PostgreSQL environment
@@ -64,7 +65,7 @@ exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that 
 priv struct Args {
     priv resolved: str = "",
     priv spec: str = "", priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
-    priv json: bool = false, priv approve: bool = false, priv whole: bool = false,
+    priv json: bool = false, priv approve: bool = false, priv no_agent: bool = false, priv whole: bool = false,
     priv file: str = "", priv line: str = "", priv round: str = "",
     priv environment: str = "", priv reason: str = "", priv after: str = "",
     priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
@@ -81,6 +82,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
         let w = argv[i].clone()
         if w == "--json" { a.json = true }
         else if w == "--approve" { a.approve = true }
+        else if w == "--no-agent" { a.no_agent = true }
         else if w == "--whole" { a.whole = true }
         else if w.starts_with("-") {
             i += 1
@@ -111,7 +113,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
         else { return .None }
         i += 1
     }
-    if !a.resolved.is_empty() && a.verb != "rebase" { return .None }
+    if (!a.resolved.is_empty() || a.no_agent) && a.verb != "rebase" { return .None }
     let verbs: Vec<str> = ["retest","rebase", "archive", "restore", "clear-worktree", "comment","approve","reviews","dashboard", "compliance", "adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
     let alone = a.verb == "dashboard" || a.verb == "compliance" || a.verb == "prune" || a.verb == "metrics" || a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
     if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
@@ -119,7 +121,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.scoped) { return .None }
     if a.base.is_empty() && a.verb != "run" && a.verb != "policy" { a.base = "main" }
     if a.verb == "run" && !a.after.is_empty() && a.spec.is_empty() && std.text.ascii_lower_str(a.subject.trim()) == "rebase and rerun gate" {
-        return .Some(Args { verb: "rebase", subject: a.after.clone(), json: a.json })
+        return .Some(Args { verb: "rebase", subject: a.after.clone(), after: "", ..a.clone() })
     }
     .Some(a)
 }
@@ -192,26 +194,13 @@ priv fn describe_agents(known: Vec<AgentInfo>) -> str {
 
 priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
     let repo = if a.after.is_empty() { git(a.repo, ["rev-parse", "--show-toplevel"])?.trim().clone() } else { load_job(state, a.after)?.repo }
-    let p = load_prefs()?.for_repo(repo)?
-    let root = policy(tools)?
-    let budget = budget_of(if a.budget.is_empty() { p.budget } else { a.budget })?
-    let minutes = minutes_of(if a.minutes.is_empty() { p.minutes } else { a.minutes })?
-    root.limit(minutes, budget)?
-    let agent = hire(pick_for(a, p, state)?, budget, minutes, tools, state)?
-    agent.max_log_bytes = root.max_log_mib * 1_048_576
-    agent.max_file_bytes = root.max_file_mib * 1_048_576
-    agent.max_address_bytes = root.max_address_mib * 1_048_576
-    if root.max_agents > 0 {
-        agent.memory_bytes = root.max_memory_mib * 1_048_576 / root.max_agents
-        agent.disk_bytes = root.max_disk_mib * 1_048_576 / root.max_agents
-        agent.runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
-    }
-    agent.instructions = "${root.instructions}\n${p.instructions}"
+    let branch = load_prefs()?.for_repo(repo)?.branch
+    let agent = engage(a, repo, tools, state)?
     let repairs = acceptance(tools.spec)?.repairs
     if repairs > 0 && !agent.harness.counts_money() { fail Broken { why: "repairs require a harness that reports spending" } }
     let started = std.sys.Clock.now()
     let j = if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
-        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !p.branch.is_empty() { p.branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state)? }
+        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !branch.is_empty() { branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state)? }
     let spent = 0.0
     let previous: Option<Verdict> = .None
     loop {
@@ -234,6 +223,26 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std
         previous = .Some(v)
         repairs -= 1
     }
+}
+
+/// The agent for a job in `repo`, within the budget and limits that apply there.
+priv fn engage(a: Args, repo: str, tools: Tools, state: str) -> Agent needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+    let p = load_prefs()?.for_repo(repo)?
+    let root = policy(tools)?
+    let budget = budget_of(if a.budget.is_empty() { p.budget } else { a.budget })?
+    let minutes = minutes_of(if a.minutes.is_empty() { p.minutes } else { a.minutes })?
+    root.limit(minutes, budget)?
+    let agent = hire(pick_for(a, p, state)?, budget, minutes, tools, state)?
+    agent.max_log_bytes = root.max_log_mib * 1_048_576
+    agent.max_file_bytes = root.max_file_mib * 1_048_576
+    agent.max_address_bytes = root.max_address_mib * 1_048_576
+    if root.max_agents > 0 {
+        agent.memory_bytes = root.max_memory_mib * 1_048_576 / root.max_agents
+        agent.disk_bytes = root.max_disk_mib * 1_048_576 / root.max_agents
+        agent.runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    }
+    agent.instructions = "${root.instructions}\n${p.instructions}"
+    agent
 }
 
 priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
@@ -277,8 +286,26 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             return match t.state { "pass" => 0, "fail" => 1, _ => 2 }
         },
         "rebase" => {
-            let j = rebase_job(state,a.subject,a.resolved)?
-            if !a.json { std.sys.Stdio.write_out("Rebased as ${j.id} on ${j.base}\n")? }
+            let conflicts: Option<Conflicts> = .None
+            let clean: Option<Job> = try { .Some(rebase_job(state,a.subject,a.resolved)?) } catch {
+                Conflicts { source, base, commit, tree, paths, notes } => { conflicts = .Some(Conflicts { source, base, commit, tree, paths, notes }); .None },
+                _ => ?,
+            }
+            let j = if clean is .Some(done) { done.clone() } else {
+                let .Some(c) = conflicts else { fail Broken { why: "the rebase gave no result" } }
+                let source = load_job(state,c.source)?
+                if a.no_agent { fail Broken { why: c.why(a.subject,source.into) } }
+                let who = a.clone()
+                who.after = c.source.clone()
+                let agent = engage(who,source.repo,tools,state)?
+                if !a.json { std.sys.Stdio.write_out("Conflicts in ${std.text.join(c.paths,", ")}. ${agent.harness.title()} resolves them.\n")? }
+                resolve_job(state,a.subject,c,tools,agent)?
+            }
+            if j.status != "committed" {
+                std.sys.Stdio.write_out(if a.json { "${std.json.encode(Report { job: j, verdict: .None })}\n" } else { j.describe() })?
+                return 5
+            }
+            if !a.json { std.sys.Stdio.write_out(if j.given.is_empty() { "Rebased as ${j.id} on ${j.base}\n" } else { j.describe() })? }
             let v = judge_job(mut j,tools,state)?
             let code = exit_code(v)
             std.sys.Stdio.write_out(if a.json { "${std.json.encode(Report { job: j, verdict: .Some(v) })}\n" } else { describe(v) })?
@@ -428,4 +455,7 @@ test "only an exact follow-up requests a host rebase" {
     let .Some(c) = parse(["run","rebase and rerun gate"]) else { assert false; return }
     assert c.verb == "run"
     assert parse(["rejudge","old","--resolved","HEAD"]) is .None
+    let .Some(d) = parse(["run","Rebase and rerun gate","--after","old","--budget","3"]) else { assert false; return }
+    assert d.verb == "rebase" && d.after.is_empty() && d.budget == "3" && !d.no_agent
+    assert parse(["rebase","old","--no-agent"]) is .Some(_) && parse(["run","x","--no-agent"]) is .None
 }

@@ -477,3 +477,78 @@ test "job summary counts text and binary files against the base" {
         assert r.job.describe().contains("2 files changed, +2 -1, 1 binary")
     }
 }
+
+/// Replaces the stand-in agent. It reads its task first, as `$task`.
+priv fn act(program: str, script: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.write_text(program, "#!/bin/sh\nread -r task\n$script\n$DONE\n")?
+    let _ = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/chmod", "+x", program.clone()]))?
+}
+
+priv fn conflicts(state: str, id: str) -> altar.Conflicts needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, altar.GitError, altar.Broken } {
+    let found: Option<altar.Conflicts> = .None
+    let _ = try { altar.rebase_job(state, id, "")?.id } catch {
+        altar.Conflicts { source, base, commit, tree, paths, notes } => { found = .Some(altar.Conflicts { source, base, commit, tree, paths, notes }); "" },
+        _ => ?,
+    }
+    let .Some(c) = found else { fail altar.Broken { why: "no conflict" } }
+    c.clone()
+}
+
+/// Conflicts must go to an agent on the current target, stay in one chat however often they are tried,
+/// and never cost the change that was being rebased.
+test "conflicts are resolved on the target in the same chat" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-resolve")?
+        defer t.close_quiet()
+        let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
+        std.sys.Fs.make_dir_all(repo)?
+        let _ = altar.git(repo, ["init", "-q", "-b", "main"])?
+        let who: Vec<str> = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qam", "x"]
+        std.sys.write_text("$repo/package.blood", MANIFEST)?
+        std.sys.write_text("$repo/a.txt", "one\n")?
+        std.sys.write_text("$repo/gone.txt", "one\n")?
+        let _ = altar.git(repo, ["add", "-A"])?
+        let _ = altar.git(repo, who)?
+        let .Some(tools) = altar.Tools.find() else { assert false; return }
+        let agent = altar.Agent { program: program.clone(), token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns: MINUTE }
+        tools.spec = r#"{"independent_review":true}"#
+        act(program, "case $$task in *Independently*) ;; *) echo work > a.txt; echo work > gone.txt; echo new > new.txt;; esac")?
+        let one = altar.run_job(repo, "main", "Say work", tools, agent, state)?
+        assert one.status == "committed"
+        std.sys.write_text("$repo/a.txt", "upstream\n")?
+        let _ = altar.git(repo, ["rm", "-q", "gone.txt"])?
+        let _ = altar.git(repo, who)?
+        let target = altar.commit_id(repo, "main")?
+
+        // Finding the conflicts stores nothing.
+        let c = conflicts(state, one.id)?
+        assert c.paths == ["a.txt", "gone.txt"] && c.notes.len() == 2 && c.base == target
+        assert std.sys.Fs.list("$state/jobs")?.len() == 1
+
+        // An agent that leaves the markers gets no commit, and the change still stands.
+        act(program, ":")?
+        let left = altar.resolve_job(state, one.id, c, tools, agent)?
+        assert left.status == "failed" && left.commit.is_empty() && left.why.contains("conflict markers remain in a.txt")
+        assert left.after == one.id && left.rebased == one.id && left.cost_usd == 0.25
+        assert altar.load_job(state, one.id)?.commit == one.commit
+
+        // Trying again, from the first job or from the last, goes on at the end of the chat.
+        act(program, r#"case $task in *Independently*) ;; *) echo "$task" > /tmp/told; grep -q '<<<<<<<' a.txt && grep -q "Say work" /tmp/told && grep -q 'modify/delete' /tmp/told && printf 'both\n' > a.txt; rm gone.txt;; esac"#)?
+        let again = conflicts(state, left.id)?
+        assert again.source == one.id
+        let done = altar.resolve_job(state, one.id, again, tools, agent)?
+        assert done.status == "committed" && done.after == left.id && done.base == target && done.outcome.is_empty()
+        assert done.why.contains("Independent review:") && done.spec == one.spec
+        assert altar.git(repo, ["rev-parse", "${done.commit}^"])?.trim() == target
+        assert altar.git(repo, ["show", "${done.commit}:a.txt"])? == "both\n"
+        assert altar.git(repo, ["diff", "--name-only", target.clone(), done.commit.clone()])? == "a.txt\nnew.txt\n"
+        assert altar.commit_id(repo, "main")? == target && altar.commit_id(repo, one.branch)? == one.commit
+
+        // A message after a failed try goes on from the change, not from the bare target.
+        act(program, "echo more > more.txt")?
+        tools.spec = ""
+        let next = altar.follow_job(left.id, "Add more", tools, agent, state)?
+        assert next.after == left.id && next.start == one.commit && next.base == one.base
+        assert altar.git(repo, ["show", "${next.commit}:new.txt"])? == "new\n"
+    }
+}

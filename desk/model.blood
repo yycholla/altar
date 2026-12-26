@@ -25,6 +25,8 @@ priv struct Job {
     priv passed: Vec<str> = [], priv claims: Vec<Claim> = [],
     /// The job that this one goes on from.
     priv after: str = "",
+    /// The job whose change this one replays, and the merged files an agent got if they conflicted.
+    priv rebased: str = "", priv given: str = "",
     /// Who did the work. Nothing stands for the program's own choice.
     priv agent: str = "claude", priv model: str = "", priv effort: str = "", priv fast: bool = false, priv tokens: u64 = 0,
 }

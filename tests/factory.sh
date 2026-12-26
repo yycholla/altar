@@ -17,4 +17,5 @@ tests/conventions.sh
 tests/referee.sh
 tests/governance.sh
 tests/repair.sh
+tests/rebase.sh
 SIGNED=1 MULTI=1 tests/release.sh

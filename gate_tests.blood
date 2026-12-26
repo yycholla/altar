@@ -336,5 +336,7 @@ test "rebase keeps all follow-up changes and isolates verdicts and the checkout"
         assert altar.git(repo,["show","${resolved.commit}:a"])? == "combined"
         let _ = altar.git(repo,["checkout","-q","main"])?
         assert altar.commit_id(repo,"HEAD")? == altar.commit_id(repo,"main")?
+        // Replaying the first job again still goes on at the end of its chat.
+        assert j.rebased == "old" && resolved.after == j.id && resolved.rebased == "old"
     }
 }

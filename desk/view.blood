@@ -294,7 +294,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
                 if last && can_archive(s,r) && j.worktree {
                     v.row("cleanup",ui.Box {}) { mut v => action(mut v,s.print,"clear","Clear worktree",false,.ClearWorktree) }
                 }
-                if last && r.stage.halted() { v.text_box("hint",if r.stage == .Refused { "Write a message to have it repaired." } else if j.commit.is_empty() { "Write a message to try again. The next agent learns what this one was asked." } else { "Write a message to go on from here." },.Fill,.Hug,ink(mut v,13.0,grey(130))) }
+                if last && r.stage.halted() { v.text_box("hint",if r.stage == .Refused { "Write a message to have it repaired." } else if !j.rebased.is_empty() && j.commit.is_empty() { "The change before the rebase still stands. Rebase again on the Gate tab, or write a message to go on from that change." } else if j.commit.is_empty() { "Write a message to try again. The next agent learns what this one was asked." } else { "Write a message to go on from here." },.Fill,.Hug,ink(mut v,13.0,grey(130))) }
                 if last && !j.commit.is_empty() {
                     v.row("next",ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         action(mut v,s.print,"changes","See changes",false,.Tab(1))
@@ -371,7 +371,7 @@ priv fn chat(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 }
             }
             for i in 0..s.sent.len() { bubble(mut v,"sent$i",s.sent[i],width,true) }
-            if r.stage == .Working { busy_line(s,"Working, ${age(s,r.job)}",mut v) }
+            if r.stage == .Working { busy_line(s,"${if r.job.given.is_empty() { "Working" } else { "Resolving conflicts" }}, ${age(s,r.job)}",mut v) }
             else if r.stage == .Judging { busy_line(s,"The gate is testing the commit",mut v) }
             else if s.starting { busy_line(s,"Summoning an agent",mut v) }
         }

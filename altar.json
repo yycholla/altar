@@ -6,5 +6,5 @@
     { "name": "window lint", "description": "Catches lint warnings in the shared desktop and web UI before merge.", "run": "desk/build lint", "reads": ["~/.local/wgpu-native"] },
     { "name": "window build", "description": "Builds the CLI, desktop app and web app and saves the dependency lockfile for release.", "run": "blood build altar.main -o altar && desk/build && cp desk/package.lock desk.lock", "reads": ["~/.local/wgpu-native"] }
   ],
-  "guard": ["tests/factory.sh", "tests/retest.sh", "tests/dashboard.sh", "tests/review.sh", "tests/evaluate.sh", "tools/evaluate", "tests/ops.sh", "tools/altar-ops", "tools/systemd", "desk/build", "desk/wgpu-cc", "tests/merge.sh", "tests/conventions.sh", "tests/assay.sh", "tests/referee.sh", "tests/governance.sh", "tests/acceptance.sh", "tests/recover.sh", "tests/repair.sh", "tests/release.sh", "tests/install.sh", "tools/install-release"]
+  "guard": ["tests/factory.sh", "tests/retest.sh", "tests/dashboard.sh", "tests/review.sh", "tests/evaluate.sh", "tools/evaluate", "tests/ops.sh", "tools/altar-ops", "tools/systemd", "desk/build", "desk/wgpu-cc", "tests/merge.sh", "tests/conventions.sh", "tests/assay.sh", "tests/referee.sh", "tests/governance.sh", "tests/acceptance.sh", "tests/recover.sh", "tests/repair.sh", "tests/rebase.sh", "tests/release.sh", "tests/install.sh", "tools/install-release"]
 }

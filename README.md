@@ -241,9 +241,13 @@ Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` af
 
 ## Rebasing a job
 
-Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. No agent runs. Jobs requiring an independent agent review need a new agent run.
+Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. A rebase without conflicts runs no agent and costs nothing, but it refuses jobs that require an independent agent review, which need a new agent run.
 
-If Git reports conflicts, Altar stops before creating a job. Resolve the change as one commit directly on the current target in a separate branch, then use `altar rebase JOB --resolved COMMIT`. This judges the entire supplied tree. Review the diff before merging. A later target change still blocks merge.
+If Git reports conflicts, a new agent resolves them. It gets the current target with the change merged in and the conflict markers left in place, along with the requests, the report and both sides' changes to those files. It uses the agent, model and effort of the job, and your usual budget and time limit. `--agent`, `--model`, `--effort`, `--speed`, `--budget` and `--minutes` choose otherwise. The result is one commit directly on the target and goes through the whole gate, and through the independent review if the job requires one. Altar commits nothing while conflict markers remain.
+
+Every rebase and every further try is a turn in the same chat, so the sidebar keeps one entry. If the agent fails or you stop it, the change before the rebase still stands: rebase again, or write a message to go on from that change. Altar does not try again by itself, also when the target moves meanwhile.
+
+To resolve conflicts yourself, use `altar rebase JOB --no-agent`, which stops and lists them before creating a job. Resolve the change as one commit directly on the current target in a separate branch, then use `altar rebase JOB --resolved COMMIT`. This judges the entire supplied tree. Review the diff before merging. A later target change still blocks merge.
 
 ## Refreshing a verdict
 
