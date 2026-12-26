@@ -57,7 +57,18 @@ priv struct GroupStats {
     priv initial_judgments: u64, priv first_passes: u64, priv mean_usd: Option<f64>, priv priced: u64,
 }
 @derive(std.Json)
+priv struct HealthView {
+    priv open_failures: Vec<str>, priv trend: str, priv unstable_checks: u64,
+}
+@derive(std.Json)
+priv struct CandidateView {
+    priv agent: str, priv model: str, priv effort: str, priv fast: bool,
+    priv judged: u64, priv passed: u64, priv priced: u64, priv usd: f64,
+}
+@derive(std.Json)
 priv struct Quality {
+    priv health: Option<HealthView> = .None, priv proved: u64 = 0, priv claims: u64 = 0,
+    priv candidates: Vec<CandidateView> = [], priv selection_reason: str = "",
     priv attempts: u64, priv first_passes: u64, priv initial_judgments: u64, priv merged: u64,
     priv failures: Vec<Cluster> = [], priv unstable: Vec<str> = [], priv unpriced: u64, priv reported_usd: f64,
     priv delivered: u64 = 0, priv delivery_failed: u64 = 0, priv reverted: u64 = 0,

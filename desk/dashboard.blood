@@ -362,6 +362,19 @@ priv fn other_steps(q: Quality) -> Vec<str> {
 priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
     if q.attempts == 0 { prose(mut v,"empty","No finished jobs for this project yet.",grey(180)); return }
     figures(mut v,sum_up(q.first_passes,q.initial_judgments,q.attempts,q.merged,q.delivered,q.delivery_failed,q.reverted,q.reported_usd,q.unpriced),width)
+    if q.health is .Some(h) {
+        part(mut v,"health","Project health","")
+        datum(mut v,"trend","First pass across two active weeks",if h.trend == "insufficient" { "Not enough data" } else { h.trend.clone() },if h.trend == "down" { accent() } else { grey(210) })
+        datum(mut v,"proof","Proved claims",if q.claims == 0 { "No claims" } else { "${q.proved}/${q.claims}   ${percent(q.proved,q.claims)}" },wax())
+        datum(mut v,"flaky","Inconsistent checks","${h.unstable_checks}",grey(215))
+        datum(mut v,"open","Outstanding failures","${h.open_failures.len()}",if h.open_failures.is_empty() { grey(215) } else { accent() })
+        for i in 0..h.open_failures.len() {
+            let id = h.open_failures[i]
+            if s.rows.any({ r => r.job.id == id }) {
+                v.row("failed$i",ui.Box {}) { mut v => action(mut v,s.print,"open","Review $id",false,.Open(id.clone())) }
+            } else { label(mut v,"id$i",id) }
+        }
+    }
     let steps = other_steps(q)
     if !steps.is_empty() {
         part(mut v,"actions","Next steps","")
@@ -386,6 +399,19 @@ priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
         beside(mut v,"trouble",split) { mut v =>
             if !(q.failures.is_empty() && odd.is_empty()) { failing_part(q,odd,more,mut v) }
             if causes { cause_part(q.clusters,less,mut v) }
+        }
+    }
+    if !q.selection_reason.is_empty() {
+        part(mut v,"choices","Agent selection","")
+        prose(mut v,"basis",q.selection_reason,grey(185))
+        for i in 0..q.candidates.len() {
+            let c = q.candidates[i]
+            let model = if c.model.is_empty() { "default" } else { c.model.clone() }
+            let speed = if c.fast { "fast" } else { "normal" }
+            datum(mut v,"choice$i","${c.agent} / $model  ${c.effort}  $speed","${c.passed}/${c.judged} passed",wax())
+            let price = if c.priced == 0 { "Price unknown" } else { "${dollars(c.usd/c.priced.to_f64())} mean cost" }
+            datum(mut v,"priced$i",price,"${c.priced}/${c.judged} priced",grey(160))
+            hairline(mut v,"choiceLine$i")
         }
     }
     if q.costs.is_empty() { return }

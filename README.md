@@ -555,3 +555,18 @@ Back up while idle. Running jobs, unfinished publications and unavailable reposi
 Restore stages a new directory and refuses existing destinations. A drill restores there temporarily, clones the bundles, checks job commits and reads the dashboard. For real recovery, stop writers, inspect `repositories.json`, and clone each bundle to its original repository path on a clean host. Restore the original branch layout and external keys, tools and deployment configuration. Set XDG_STATE_HOME and XDG_CONFIG_HOME to the recovered `state` and `config` directories. Check the dashboard and rejudge pending work before restarting services.
 
 Optional user units under `tools/systemd` expect `altar` and `altar-ops` in `~/.local/bin`. Install the chosen service and matching timer under `~/.config/systemd/user`, reload the user manager and enable the timer. `altar-notify` polls every minute, `altar-prune` applies log retention daily, and `altar-maintain` takes a weekly snapshot and drills it under `~/.local/share/altar-backups`. Review service failures in the user journal. Plan storage and retention separately. Each run creates a full snapshot and leaves previous copies intact.
+
+### Project health and agent selection
+
+In Dashboard, open a project's Quality report. The same evidence is in `altar metrics --repo DIR` and `altar dashboard`.
+
+- `health.open_failures` lists unarchived failed attempts without a later judged follow-up or replay. A failed replacement becomes the new item. These are review leads, not confirmed defects on main. The report links available jobs and counts inconsistent reruns.
+- Proof coverage divides proved claims by recorded claims across attempts. Missing proof evidence appears as “No claims”. The trend compares first-pass rates for the last two UTC weeks containing original judgments. Either week can be incomplete. Check the counts in the chart.
+- `failures` and `clusters` include affected job IDs. Repeated failed tests and checks get targeted follow-up advice. An inconsistent rerun takes priority over a code change.
+- `candidates` groups original judgments by agent, model setting, effort and speed. Repairs, follow-ups and replays are excluded. The desk recommends the highest first-pass rate only when at least two configurations have three judgments each and the lead is unique. Ties and small samples produce no suggestion. The comparison is descriptive, since task difficulty and the default model can change. It never rewrites project settings. Cost means use complete positive prices only.
+
+### Scheduled recovery coverage
+
+Manual backups require idle jobs and available absolute repository paths. Scheduled maintenance records active or interrupted job IDs and unavailable or relative repository paths in `gaps.json`. It keeps the other finished records, verifies the available bundles and labels that drill `partial` in the service journal. Inspect those gaps before relying on the snapshot. A corrupt file or missing commit in an included bundle still fails the drill.
+
+A timer can use a dedicated retention policy by setting `XDG_CONFIG_HOME` in the prune service only. Put `{"log_retention_days":30}` in that directory's `altar/policy.json` for 30-day expiry. Keep the normal state directory. This leaves the policy used to validate existing verdicts unchanged.

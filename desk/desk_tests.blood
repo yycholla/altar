@@ -354,10 +354,13 @@ test "dashboard opens outside settings and drills into a project's quality, poli
         assert fill.w*2.0 == track.w && track.x+track.w <= wide
         book.input_with(mut s,.Activate { id: home.child("project0") },draw,page_update)
         assert s.order == Order { verb: "metrics", repo: "/p/thing" }
-        settle(mut s,s.order.clone(),r#"{"attempts":5,"merged":3,"initial_judgments":4,"first_passes":2,"reported_usd":5.0,"unpriced":1,"weeks":[],"costs":[],"actions":["Inspect failures"]}"#)
+        settle(mut s,s.order.clone(),r#"{"attempts":5,"merged":3,"initial_judgments":4,"first_passes":2,"reported_usd":5.0,"unpriced":1,"weeks":[],"costs":[],"actions":["Inspect failures"],"health":{"trend":"down","open_failures":["a"],"unstable_checks":1},"selection_reason":"Insufficient evidence","candidates":[{"agent":"codex","model":"","effort":"medium","fast":false,"judged":2,"passed":1,"priced":0,"usd":0.0}]}"#)
         book.invalidate()
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
         assert book.rect_of(main_id().child("boardmetrics:/p/thing").child("action0")) is .Some(_)
+        let quality = main_id().child("boardmetrics:/p/thing")
+        assert book.rect_of(quality.child("failed0").child("open")) is .Some(_)
+        assert book.rect_of(quality.child("choice0")) is .Some(_)
         let tabs = main_id().child("context").child("tabs")
         book.input_with(mut s,.Activate { id: tabs.child("policy") },draw,page_update)
         assert s.order == Order { verb: "policy", repo: "/p/thing" }

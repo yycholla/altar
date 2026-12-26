@@ -1,0 +1,57 @@
+namespace altar
+
+/// Evidence of unfinished work. Counts refer to the recorded attempts, not the current HEAD.
+@derive(std.Json)
+pub struct ProjectHealth {
+    pub open_failures: Vec<str> = [], pub superseded: Vec<str> = [],
+    pub unproved: u64 = 0, pub unstable_checks: u64 = 0,
+    pub trend: str = "insufficient", pub previous_week: u64 = 0, pub latest_week: u64 = 0,
+}
+
+priv fn track_health(mut h: ProjectHealth, j: Job) {
+    if !j.archived && (j.status == "failed" || j.outcome == "fail") { h.open_failures.push(j.id.clone()) }
+    if !j.outcome.is_empty() {
+        for id in [j.after.clone(),j.rebased.clone()] { if !id.is_empty() && !h.superseded.contains(id) { h.superseded.push(id.clone()) } }
+    }
+}
+
+priv fn assess_health(mut m: Metrics) {
+    let h = m.health.clone()
+    h.superseded.sort()
+    h.open_failures = h.open_failures.filter { id => !h.superseded.contains(id) }
+    h.open_failures.sort()
+    h.unproved = m.claims-m.proved
+    h.unstable_checks = m.unstable.len()
+    let weeks = m.weeks.filter { w => w.initial_judgments > 0 }
+    if weeks.len() >= 2 {
+        let previous = weeks[weeks.len()-2]
+        let latest = weeks[weeks.len()-1]
+        h.previous_week = previous.start
+        h.latest_week = latest.start
+        let before = previous.first_passes*latest.initial_judgments
+        let after = latest.first_passes*previous.initial_judgments
+        h.trend = if after < before { "down" } else if after > before { "up" } else { "flat" }
+        if after < before {
+            m.actions.push("First pass dropped from ${previous.first_passes}/${previous.initial_judgments} to ${latest.first_passes}/${latest.initial_judgments} across the last two weeks with judgments. Review the failing checks.")
+        }
+    }
+    m.health = h
+}
+
+/// A judged follow-up replaces its parent even when filesystem order is reversed.
+test "health tracks failed tips and compares rates across weeks with evidence" {
+    let m = Metrics { repo: "/p", claims: 5, proved: 3, unstable: ["test flaky"] }
+    let j = Job { id: "b", repo: "/p", base: "", branch: "", commit: "", task: "", status: "committed", why: "", cost_usd: 0.0, turns: 1, outcome: "fail", after: "a" }
+    track_health(mut m.health,j)
+    j.id = "a"
+    j.after = ""
+    track_health(mut m.health,j)
+    j.id = "old"
+    j.archived = true
+    track_health(mut m.health,j)
+    m.weeks = [Cohort { start: 1, first_passes: 1, initial_judgments: 1 }, Cohort { start: 2 }, Cohort { start: 3, first_passes: 2, initial_judgments: 3 }]
+    assess_health(mut m)
+    assert m.health.open_failures == ["b"] && m.health.trend == "down"
+    assert m.health.unproved == 2 && m.health.unstable_checks == 1
+    assert m.health.previous_week == 1 && m.health.latest_week == 3
+}

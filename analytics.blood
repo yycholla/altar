@@ -91,6 +91,7 @@ pub fn recommendations(mut m: Metrics) {
     m.weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.failures.sort_by() { a,b => if a.attempts > b.attempts { .Less } else if a.attempts < b.attempts { .Greater } else { std.text.cmp(a.name,b.name) } }
     diagnose(mut m)
+    assess_health(mut m)
     for name in m.unstable { m.actions.push("Reproduce $name on the same revision before trusting retries") }
     if m.reverted > 0 || m.delivery_failed > 0 { m.actions.push("Review delivery failures and reverts before the next promotion") }
     if m.unpriced > 0 { m.actions.push("Check missing costs before comparing agents") }
