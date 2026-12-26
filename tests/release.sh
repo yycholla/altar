@@ -54,6 +54,8 @@ echo '{"guard":["lib.blood"]}' > "$policy"
 # An uncommitted edit must not leak into the bundle.
 echo broken > main.blood
 bundle=$("$bin" release demo v1)
+grep -q '"version":"v1"' "$(dirname "$job")/release.json"
+grep -q '"error":""' "$(dirname "$job")/release.json"
 "$installer" "$tmp/install" --bundle "$bundle"
 if [[ ${MULTI:-0} == 1 ]]; then
     "$tmp/install/current/tool"
@@ -74,4 +76,5 @@ PY
 expect_code 2 release demo v1
 git commit -qm moved --allow-empty
 expect_code 2 release demo v2
+grep -q "target branch has moved" "$(dirname "$job")/release.json"
 test ! -e "$XDG_STATE_HOME/altar/releases/demo/v2"

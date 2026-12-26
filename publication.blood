@@ -1,0 +1,31 @@
+namespace altar
+
+/// One writer per job. The desk can reconnect after a restart or identify a dead build.
+@derive(std.Json)
+priv struct Publication {
+    priv version: str, priv pid: u64, priv owner: str,
+    priv path: str = "", priv error: str = "",
+}
+
+pub fn publish(state: str, id: str, version: str, tools: Tools) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let j = load_job(state, id)?
+    if id != j.id { fail Broken { why: "job id mismatch" } }
+    let path = "$state/jobs/$id/release.json"
+    let pid = std.sys.Process.pid().to_u64()
+    let status = Publication { version: version.clone(), pid, owner: owner(pid) }
+    std.sys.Fs.with_lock("$path.lock", .Exclusive) {
+        let previous = std.json.decode<Publication>(std.sys.Fs.read_text(path) ?? "") catch { std.json.Bad { .. } => status.clone() }
+        if previous.pid != pid && previous.path.is_empty() && previous.error.is_empty() && !previous.owner.is_empty() && owner(previous.pid) == previous.owner {
+            fail Broken { why: "a release is already running for this job" }
+        }
+        std.sys.Fs.write_atomic(path, std.json.encode(status))?
+    }?
+    status.path = release(state, id, version, tools) catch {
+        GitError { why } | Broken { why } => { status.error = why; "" },
+        std.sys.IoError { path, kind } => { status.error = "$path: $kind"; "" },
+    }
+    if status.path.is_empty() && status.error.is_empty() { status.error = "release failed" }
+    std.sys.Fs.write_atomic(path, std.json.encode(status))?
+    if !status.error.is_empty() { fail Broken { why: status.error.clone() } }
+    status.path
+}

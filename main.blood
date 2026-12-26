@@ -259,7 +259,7 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             return 0
         },
         "release" => {
-            let path = release(state, a.subject, a.text, tools)?
+            let path = publish(state, a.subject, a.text, tools)?
             std.sys.Stdio.write_out("$path\n")?
             return 0
         },
