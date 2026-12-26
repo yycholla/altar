@@ -38,7 +38,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar agents [--json]
        altar recipe postgres
        altar release JOB VERSION
-       altar deploy JOB VERSION --environment NAME
+       altar deploy JOB VERSION [--build] [--environment NAME]
        altar delivery JOB delivered|failed|reverted --reason TEXT
        altar desk [new|JOB]
        altar web --port PORT --user TAILSCALE_LOGIN [--user ...] [--operator TAILSCALE_LOGIN ...]
@@ -110,7 +110,7 @@ priv struct CliArguments {
     priv criteria: str = "", priv spec: str = "", priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
     priv json: bool = false, priv approve: bool = false, priv no_agent: bool = false, priv whole: bool = false,
     priv file: str = "", priv line: str = "", priv round: str = "",
-    priv environment: str = "", priv reason: str = "", priv after: str = "",
+    priv build: bool = false, priv environment: str = "", priv reason: str = "", priv after: str = "",
     priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
     priv budget: str = "", priv minutes: str = "",
 }
@@ -157,6 +157,7 @@ priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
     while i < argv.len() {
         let w = argv[i].clone()
         if w == "--json" { a.json = true }
+        else if w == "--build" { a.build = true }
         else if w == "--approve" { a.approve = true }
         else if w == "--no-agent" { a.no_agent = true }
         else if w == "--image-stdin" { a.image_stdin = true }
@@ -174,7 +175,7 @@ priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
                 "--round" => { a.round = value },
                 "--criteria" => { if value.trim().is_empty() { return .None }; a.criteria = value },
                 "--spec" => { a.spec = value },
-                "--environment" => { a.environment = value },
+                "--environment" => { if !version_ok(value) || !a.environment.is_empty() { return .None }; a.environment = value },
                 "--reason" => { a.reason = value },
                 "--base" => { a.base = value },
                 "--repo" => { a.scoped = true; a.repo = value },
@@ -198,6 +199,7 @@ priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
         else { return .None }
         i += 1
     }
+    if (a.build || !a.environment.is_empty()) && a.verb != "deploy" { return .None }
     if (!a.resolved.is_empty() || a.no_agent) && a.verb != "rebase" { return .None }
     if !a.sync.is_empty() && (a.verb != "rebase" || !a.resolved.is_empty()) { return .None }
     if (a.verb == "profile-test") == a.gate.is_empty() { return .None }

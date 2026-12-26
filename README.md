@@ -654,7 +654,27 @@ Configure deployment separately in `policy.json.deploy.json` next to the active 
 }
 ```
 
-Use `altar deploy JOB VERSION --environment stage` or enter an existing release version and target environment on the merged job's Gate tab. Web deployment requires an owner. Promote with the same job and version in the next environment. Altar checks the signed job, commit and version. A configured source must still have the identical signed release active and marked healthy. Environment locks serialize activation and promotion.
+### Choosing deployment after a merge
+
+A project can suggest one of the operator's environments. For example, to deploy Altar's own bundle, configure a `stage` environment for the Altar repository in the operator policy above. Add this top-level field alongside the existing `release` and `checks` in the project's `altar.json`.
+
+```json
+{"deploy": {"environment": "stage"}}
+```
+
+Altar saves the default from the reviewed commit at merge. Neither merging nor running `altar release` deploys anything. After merge, choose one of these commands.
+
+```sh
+altar deploy JOB v1 --build                 # validate, build, sign and deploy a new version
+altar deploy JOB v1                         # deploy an existing signed version
+altar deploy JOB v1 --environment production # promote that version explicitly
+```
+
+With `--build`, Altar runs the normal release process, including Altar's `window build` check for its own multi-program bundle. A failed build stops before installation. If deployment fails after publication, retry the existing version without `--build`. Installer paths, service commands and signing keys stay under operator control.
+
+On the merged job's Gate tab, choose **Validate and build** or enter an existing version. The **Deploy** button shows the suggested destination. Type another environment to override it. Jobs without a default require an explicit environment in the desk or via `--environment NAME`. Web deployment requires an owner.
+
+Promote with the same job and version in the next environment. Altar checks the signed job, commit and version. A configured source must still have the identical signed release active and marked healthy. Environment locks serialize activation and promotion.
 
 The built-in adapter switches the local `current` symlink. An optional command then applies the change to a service. Hooks run in the environment prefix with a minimal PATH, `ALTAR_ENVIRONMENT`, `ALTAR_CURRENT` and `ALTAR_EVENT` (`activate`, `health` or `rollback`). Each command has 25 seconds to exit successfully. The required health command should check readiness and retry within that window. On failure the installer restores the previous signed version, calls the rollback adapter and checks health again. A failed first deployment removes the active link and invokes rollback with no current release. Failed recovery needs operator attention. Hooks must handle external state such as migrations themselves.
 

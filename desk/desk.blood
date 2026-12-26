@@ -388,7 +388,10 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     if (o.verb == "comment" || o.verb == "request-changes") && note.is_empty() { sent_remark(mut s,o) }
     if o.verb == "delete-comment" { s.dropping = NONE }
     if o.verb == "delivery" && note.is_empty() && s.open == o.job { s.evidence.set("") }
-    if o.verb == "release" && note.is_empty() && s.open == o.job { s.version.set(""); s.publishing = true }
+    if o.verb == "release" && note.is_empty() && s.open == o.job {
+        if current(s) is .Some(row) && row.job.deploy_environment.is_empty() { s.version.set("") }
+        s.publishing = true
+    }
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
     if o.verb == "queue" && note.is_empty() { s.queue.clear() }
     if o.verb == "judge" && note.is_empty() && s.open == o.job { s.asked = true }
@@ -764,8 +767,9 @@ priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) ->
         .Environment(change) => { let _ = s.environment.apply_change(change) }
         .Deploy => {
             let .Some(row) = current(s) else { return .None }
-            if !s.can_publish || row.stage != .Merged || s.waiting || !s.releases.contains(s.version.value) || !valid_version(s.environment.value) { return .None }
-            return .Some(Order { verb: "deploy", job: s.open.clone(), text: s.version.value.clone(), key: s.environment.value.clone() })
+            let environment = deployment_environment(s,row.job)
+            if !s.can_publish || row.stage != .Merged || s.waiting || !s.releases.contains(s.version.value) || !valid_version(environment) { return .None }
+            return .Some(Order { verb: "deploy", job: s.open.clone(), text: s.version.value.clone(), key: environment })
         }
         .Release => {
             let .Some(row) = current(s) else { return .None }

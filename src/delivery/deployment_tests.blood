@@ -1,0 +1,77 @@
+namespace altar
+
+/// Project JSON can select a deployment destination but cannot define host commands.
+test "deployment settings survive policy composition and reject unsafe fields" {
+    let p = read_project(r#"{"deploy":{"environment":"stage-1"}}"#)?
+    let .Some(d) = combine(Policy {},p)?.deploy else { assert false; return }
+    assert d.environment == "stage-1"
+    assert read_project("{}")?.deploy is .None
+    for bad in [r#"{}"#,r#"{"environment":""}"#,r#"{"environment":"../prod"}"#,
+        r#"{"environment":"stage","run":"true"}"#,r#"{"environment":"stage","installer":"/tmp/tool"}"#] {
+        assert (try read_project("{\"deploy\":$bad}")) is .Err(_)
+    }
+}
+
+/// Building is an explicit post-merge choice, separate from merging and ordinary publication.
+test "deployment build flag is limited to deploy and cannot silently lose a target" {
+    let .Some(a) = parse(["deploy","one","v1","--build"]) else { assert false; return }
+    assert a.build && a.environment.is_empty()
+    let .Some(b) = parse(["deploy","one","v1","--environment","prod"]) else { assert false; return }
+    assert !b.build && b.environment == "prod"
+    assert parse(["merge","one","--build"]) is .None
+    assert parse(["deploy","one","v1","--environment",""]) is .None
+}
+
+/// Later edits and a moving branch must not redirect a reviewed deployment.
+test "deployment environment comes from the exact commit being merged" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-target")?
+        defer t.close_quiet()
+        let repo = t.path()
+        let _ = git(repo,["init","-q","-b","main"])?
+        for name in ["stage","production"] {
+            std.sys.write_text("$repo/altar.json","{\"deploy\":{\"environment\":\"$name\"}}")?
+            let _ = git(repo,["add","altar.json"])?
+            let _ = git(repo,["-c","user.name=t","-c","user.email=t@example.invalid","-c","commit.gpgsign=false","commit","-qm",name.clone()])?
+        }
+        std.sys.write_text("$repo/altar.json","{}")?
+        assert project_environment(repo,commit_id(repo,"HEAD^")?)? == "stage"
+        assert project_environment(repo,commit_id(repo,"HEAD")?)? == "production"
+    }
+}
+
+/// An installer stand-in reports its arguments so the test can verify the selected target and bundle.
+test "deployment uses the merged default only on request and records the actual target" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-deploy")?
+        defer t.close_quiet()
+        let state = t.path()
+        std.sys.Fs.make_dir_all("$state/jobs/one")?
+        let tools = Tools { home: "", blood: "", packages: "", skill: "", policy_path: "$state/policy" }
+        std.sys.write_text("$state/policy.deploy.json",r#"{"installer":"/usr/bin/echo"}"#)?
+        let subject = Subject { commit: "c", base: "b", blood: "v", rules: 1, policy: "{}" }
+        let j = Job { id: "one", repo: "/repo", base: "b", task: "", status: "committed", why: "",
+            branch: "work", commit: "c", cost_usd: 0.0, turns: 1,
+            merge_verdict: .Some(Verdict { subject, outcome: "pass", fails: [], asks: [] }) }
+        let target = Target { version: "v1", environment: "" }
+        j.save(state)?
+        assert (deploy(tools,state,"one",Target { version: "v1", environment: "stage" },"owner") catch { Broken { why } => why, _ => ? }).contains("merged job")
+        j.status = "merged"
+        j.save(state)?
+        assert (deploy(tools,state,"one",target,"owner") catch { Broken { why } => why, _ => ? }).contains("--environment")
+        j.deploy_environment = "stage"
+        j.save(state)?
+        assert (deploy(tools,state,"one",target,"owner",true) catch { Broken { why } => why, _ => ? }).contains("signing_key")
+        std.sys.write_text("$state/policy",r#"{"signing_key":"/key"}"#)?
+        std.sys.Fs.make_dir_all("$state/releases/one/v1")?
+        assert (deploy(tools,state,"one",target,"owner",true) catch { Broken { why } => why, _ => ? }).contains("already exists")
+        assert load_job(state,"one")?.deliveries.is_empty()
+        assert deploy(tools,state,"one",target,"owner")? == "stage"
+        target.environment = "prod"
+        assert deploy(tools,state,"one",target,"owner")? == "prod"
+        let events = load_job(state,"one")?.deliveries
+        assert events.len() == 2 && events[0].operator == "owner"
+        assert events[0].reason.contains("stage /repo one v1 c --bundle $state/releases/one/v1")
+        assert events[1].reason.starts_with("prod · v1")
+    }
+}
