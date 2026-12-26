@@ -20,5 +20,8 @@ Package {
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     // What the page's JavaScript calls.
-    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "desk_*"] }
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "desk_*"]
+        // Only the programs color code. The page's module gets the colors from the server.
+        linux: Link { c_sources: ["syntax/tones.c", "syntax/src/parser.c", "syntax/src/scanner.c"], include_dirs: ["syntax/src"], libs: ["tree-sitter"] }
+    }
 }

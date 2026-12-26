@@ -26,6 +26,15 @@ done < <(awk -F'"' '/hash: / {sub("blake3:", "", $2); hash=$2} /path: / {print h
   echo '}'
 } > "$root/workspace.blood"
 rsync -a --delete --exclude=ui_hook.blood --include='*.blood' --exclude='*' ./ "$root/app/"
+# The parser is 13 MB of C, so it is made here, and only again when the grammar changes.
+mkdir -p "$root/app/syntax/src"
+cp -u syntax/*.* "$root/app/syntax/"
+cp -u syntax/src/scanner.c "$root/app/syntax/src/"
+if ! cmp -s syntax/grammar.js "$root/app/syntax/made-from.js"; then
+  (cd "$root/app/syntax" && tree-sitter generate --js-runtime native)
+  cp syntax/grammar.js "$root/app/syntax/made-from.js"
+fi
+sed 's/\\/\\\\/g;s/"/\\"/g;s/^/"/;s/$/\\n"/' syntax/highlights.scm > "$root/app/syntax/patterns.inc"
 cp ui_hook.blood "$root/pkg/ui/app_hook.blood"
 sed -i '/toolchain:/d;/^    grants: \[/,/^    \]/d;s/, source: .Blood//g;s/, allow_callbacks: \[[^]]*\]//' "$root/app/package.blood"
 # A browser has no text system to ask, so the page measures with the numbers of our own fonts.

@@ -15,7 +15,7 @@ priv fn bench(status: str, outcome: str) -> Desk {
 priv fn bar() -> ui.Id { main_id().child("bar") }
 
 test "only a job that may merge offers it, and it asks once more" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Grammar } {
         for (outcome,offered) in [("pass",true),("ask",true),("fail",false),("",false)] {
             let s = bench("committed",outcome)
             let book = ui.Scene.open<Action>(512,1360.0,860.0)
@@ -37,7 +37,7 @@ test "only a job that may merge offers it, and it asks once more" {
 }
 
 test "a message that altar did not take stays in its field" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Grammar } {
         let s = bench("running","")
         s.draft = lay("Use tabs",s.cols)
         let book = ui.Scene.open<Action>(512,960.0,580.0)
@@ -53,7 +53,7 @@ test "a message that altar did not take stays in its field" {
 }
 
 test "a message keeps its text when it is typed, split, joined and left for a while" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Grammar } {
         let s = bench("stopped","")
         let book = ui.Scene.open<Action>(512,1360.0,860.0)
         defer book.close()
@@ -86,7 +86,7 @@ test "follow-ups are one chat" {
 }
 
 test "the settings send what is clicked, and leaving them leaves the message alone" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Grammar } {
         for wide in [1360.0f32,390.0] {
             let p = page_open(wide,860.0,true)
             let s = p.desk

@@ -20,7 +20,7 @@ priv fn alive(pid: u64) -> bool needs { std.sys.Fs } {
 priv struct Working { priv pid: u64 = 0, priv ended: u64 = 0 }
 
 /// Looks at the state folder of `altar` for what `want` does not have yet.
-priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
     let out = Look { now: (std.sys.Clock.wall().ns/1_000_000_000).to_u64(), said: std.sys.Fs.read_text("$state/launch.log") ?? "" }
     for entry in std.sys.Fs.list("$state/jobs") ?? [] {
         let stored = std.sys.Fs.read_text("$state/jobs/${entry.name}/job.json") ?? ""
@@ -51,7 +51,7 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
         let report = std.sys.Fs.read_text("$state/jobs/${want.gate}/gate.json") ?? ""
         out.gate = want.gate.clone()
         out.gated = mark_of(report)
-        if out.gated != want.gated { out.report = report.clone() }
+        if out.gated != want.gated { out.report = report.clone(); out.test_shades = shade_tests(report) }
         let r = std.json.decode<Working>(report) catch { std.json.Bad { .. } => Working {} }
         out.gating = r.ended == 0 && alive(r.pid)
     }
@@ -82,7 +82,7 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
         let shown = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { out.trouble = "$path: $kind"; break } }
         if shown.status != .Code(0) { out.trouble = std.text.strip_prefix(shown.stderr.trim(),"altar: ") ?? shown.stderr.trim(); break }
         out.mark = mark_of(shown.stdout)
-        if out.mark != want.mark { out.patch = shown.stdout.clone() }
+        if out.mark != want.mark { out.patch = shown.stdout.clone(); out.shades = shade_files(shown.stdout) }
         break
     }
     out
@@ -90,7 +90,7 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
 
 /// Looks again and returns what the last launch complained about. A chat that has just been
 /// opened has no parts to ask for until the jobs are known.
-priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
     line_up(mut s)
     let seen = look(s.state,s.config,s.program,want(s))
     take(mut s,seen)

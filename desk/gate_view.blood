@@ -53,6 +53,18 @@ priv fn block(mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
     }
 }
 
+/// Blood code in its tones, as wide as `room`.
+priv fn code_block(mut v: ui.View<Action>, key: str, text: str, tones: Vec<str>, room: f32) {
+    let style = v.style(ui.Style { bg: .Some(grey(15)), radius: 5.0, pad: ui.Insets.xy(10.0, 8.0) })
+    v.col(key, ui.Box { w: .Fill, style, gap: 1.0 }) { mut v =>
+        let lines = head(text, 80).lines()
+        for i in 0..lines.len() {
+            let line = if lines[i].is_empty() { " " } else { lines[i] }
+            toned(mut v, "line$i", dye([Piece { text: line.clone(), changed: false }], line_at(tones, i)), room, grey(190), grey(15))
+        }
+    }
+}
+
 priv fn label(mut v: ui.View<Action>, key: str, text: str) { v.text(key, text, ink(mut v, 12.0, grey(130))) }
 
 /// What belongs to a line that is folded out.
@@ -117,10 +129,10 @@ priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
     if !t.out.is_empty() { label(mut v, "printed", "It printed"); block(mut v, "out", t.out, grey(160)) }
     if t.change == "edited" && !t.before.is_empty() {
         label(mut v, "edited", "What the commit changed in it")
-        let f = FileDiff { path: key.clone(), old: t.before.lines(), new: t.text.lines() }
+        let f = FileDiff { path: key.clone(), old: t.before.lines(), new: t.text.lines(), old_tones: t.old_tones.clone(), new_tones: t.new_tones.clone() }
         f.rows = align(whole(f.old), whole(f.new))
         v.col("code", ui.Box {}) { mut v => let _ = file_rows(s, f, 200, width-(if small(mut v) { 16.0 } else { 38.0 }), mut v) }
-    } else if !t.text.is_empty() { block(mut v, "code", t.text, grey(190)) }
+    } else if !t.text.is_empty() { code_block(mut v, "code", t.text, t.new_tones, width-(if small(mut v) { 36.0 } else { 58.0 })) }
     else { label(mut v, "code", "Its text was not found.") }
 }
 

@@ -38,6 +38,8 @@ priv struct Rule { priv name: str, priv about: str = "", priv run: str = "", pri
 priv struct TestRun {
     priv name: str, priv state: str, priv change: str = "", priv file: str = "", priv line: u64 = 0, priv cases: u64 = 0,
     priv said: str = "", priv out: str = "", priv text: str = "", priv before: str = "",
+    /// The colors of both texts. The report has none, the desk adds them.
+    priv old_tones: Vec<str> = [], priv new_tones: Vec<str> = [],
 }
 @derive(std.Json)
 priv struct GateReport {

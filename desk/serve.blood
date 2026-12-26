@@ -46,7 +46,7 @@ priv fn allowed(login: Option<str>, users: Vec<str>) -> bool {
     !who.is_empty() && users.contains(who)
 }
 
-priv layer Counter(state: str, config: str, program: str, users: Vec<str>, assets: Vec<Asset>, build: str): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv layer Counter(state: str, config: str, program: str, users: Vec<str>, assets: Vec<Asset>, build: str): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get,"/",0)?
         b.add(.Get,"/{name}",1)?
@@ -108,7 +108,7 @@ priv fn post_of(argv: Vec<str>) -> Option<Post> {
 }
 
 /// Serves the desk until the process ends. Returns the exit status.
-pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host } {
+pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host, Grammar } {
     let .Some(post) = post_of(argv) else {
         std.sys.Stdio.eprintln("usage: altar-web --port PORT --user TAILSCALE_LOGIN [--user ...]")
         return 2

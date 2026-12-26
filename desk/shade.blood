@@ -1,0 +1,122 @@
+namespace desk
+
+// The colors of Blood code. Tree-sitter finds them where the disk is read, which is the window
+// itself or the server behind the page, because the page's module has no C in it.
+
+pub extern service Grammar { fn tones(text: [u8], mut out: [u8]) = "desk_tones" }
+
+/// The colors of a changed file or an edited test, a text for each line of both versions.
+@derive(std.Json)
+priv struct Shade { priv key: str, priv old: Vec<str> = [], priv new: Vec<str> = [] }
+
+/// Says for each line which tone its stretches have, as a letter and a length: `b4h4` for
+/// `pub main`. `a` has none, and is left out at the end of a line.
+priv fn shade(lines: Vec<str>) -> Vec<str> needs { Grammar } {
+    if lines.is_empty() { return [] }
+    let text = whole(lines)
+    let tones = Vec.filled<u8>(text.len(),0)
+    Grammar.tones(std.bytes.of_str(text),mut tones)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for l in lines {
+        let end = at+l.len()
+        let last = end
+        while last > at && tones[last-1] == 0 { last -= 1 }
+        // Nobody sees the tone of a space, so it joins its neighbor. That makes fewer pieces to draw.
+        let first = at
+        while first < last && l.byte(first-at) == ' ' { first += 1 }
+        for i in at..last { if l.byte(i-at) == ' ' && tones[i] == 0 { tones[i] = if i < first { tones[first] } else { tones[i-1] } } }
+        let code = ""
+        while at < last {
+            let from = at
+            while at < last && tones[at] == tones[from] { at += 1 }
+            code.push_char(std.text.Char(('a'+tones[from]).to_u32()))
+            std.text.push_u64(mut code,at-from)
+        }
+        out.push(code)
+        at = end+1
+    }
+    out
+}
+
+priv fn shade_files(patch: str) -> Vec<Shade> needs { Grammar } {
+    [Shade { key: f.path.clone(), old: shade(f.old), new: shade(f.new) } for f in split_files(patch) if f.path.ends_with(".blood")]
+}
+
+priv fn shade_tests(report: str) -> Vec<Shade> needs { Grammar } {
+    let r = std.json.decode<GateReport>(report) catch { std.json.Bad { .. } => return [] }
+    [Shade { key: t.name.clone(), old: shade(t.before.lines()), new: shade(t.text.lines()) } for t in r.tests if !t.text.is_empty() || !t.before.is_empty()]
+}
+
+/// Line `n`, or nothing if there is none.
+priv fn line_at(lines: Vec<str>, n: u64) -> str { if n < lines.len() { lines[n].clone() } else { "" } }
+
+/// Gives the pieces of a line their tones. A code that does not fit the line leaves the rest plain.
+priv fn dye(parts: Vec<Piece>, code: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let (at,left,tone) = (0u64,0u64,0u8)
+    for p in parts {
+        let from: u64 = 0
+        while from < p.text.len() {
+            if left == 0 && at < code.len() {
+                tone = std.num.max(code.byte(at),'a')-'a'
+                at += 1
+                while at < code.len() && code.byte(at) >= '0' && code.byte(at) <= '9' && left < 1_000_000 { left = left*10+(code.byte(at)-'0').to_u64(); at += 1 }
+            }
+            if left == 0 { tone = 0; left = p.text.len()-from }
+            let to = std.num.min(p.text.len(),from+left)
+            left -= to-from
+            while !p.text.is_char_boundary(to) { to += 1 }
+            out.push(Piece { text: p.text[from..to].clone(), changed: p.changed, tone })
+            from = to
+        }
+    }
+    out
+}
+
+/// Red and green already say what went and what came, so no tone comes near them. `bright` is
+/// for the lit words, which have a stronger ground.
+priv fn tone_color(tone: u8, plain: ui.Color, bright: bool) -> ui.Color {
+    let (r,g,b): (u64,u64,u64) = match tone {
+        1 => (196,150,255)
+        2 => (138,138,146)
+        3 => (255,160,138)
+        4 => (239,214,164)
+        5 => (255,174,110)
+        6 => (134,198,246)
+        7 => (246,240,200)
+        _ => return plain
+    }
+    ui.Color.srgb(lift(r,bright),lift(g,bright),lift(b,bright),1.0)
+}
+
+priv fn lift(n: u64, bright: bool) -> u8 { (if bright { n+(255-n)*2/5 } else { n }).to_u8() }
+
+test "Blood code gets its tones, also in a string over several lines and in half a file" {
+    provide { Grammar } {
+        assert shade(["pub fn main() {}"]) == ["b7h4"]
+        assert shade(["fn f() { let s = \"one","fn two\" }","// fn"]) == ["b3h1a5b4a4e4","e7","c5"]
+        assert shade(["test \"x\" { assert 1 == 2 }"])[0].starts_with("b5e4a2b7f2a3f1")
+        // An agent that still works leaves such things.
+        assert shade(["fn broken( {","    let x = 12"])[1].contains("f2")
+        assert shade([]).is_empty() && shade(["",""]) == ["",""]
+    }
+}
+
+test "only Blood files are shaded, both versions of them" {
+    provide { Grammar } {
+        let all = shade_files("diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n-let\n+fn\ndiff --git a/y.blood b/y.blood\n--- a/y.blood\n+++ b/y.blood\n@@ -1 +1 @@\n-const A: u64 = 1\n+// gone\n")
+        assert all.len() == 1 && all[0].key == "y.blood" && all[0].old[0].starts_with("b6") && all[0].new == ["c7"]
+    }
+}
+
+test "tones cross the marks of a line, and a wrong code does no harm" {
+    let parts = dye([Piece { text: "let a", changed: false },Piece { text: "bc = 1", changed: true }],"b3a7f1")
+    assert [p.text.clone() for p in parts] == ["let"," a","bc = ","1"]
+    assert [p.tone for p in parts] == [1,0,0,5] && [p.changed for p in parts] == [false,false,true,true]
+    for code in ["","b","b0","b1","b2","b99","9","é","b99999999999999999999999"] {
+        let text = ""
+        for p in dye([Piece { text: "héé", changed: false }],code) { text.push(p.text) }
+        assert text == "héé"
+    }
+}
