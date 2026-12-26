@@ -11,6 +11,7 @@ priv enum Action {
 priv struct PrintKit {
     priv underline: ui.ImageId = ui.ImageId.none()
     priv logo: ui.ImageId = ui.ImageId.none()
+    priv word: ui.ImageId = ui.ImageId.none()
     priv beacon: ui.ImageId = ui.ImageId.none()
     priv trail: ui.ImageId = ui.ImageId.none()
     priv lit: ui.ImageId = ui.ImageId.none()
@@ -24,17 +25,22 @@ priv struct PrintKit {
     priv faint: ui.ImageId = ui.ImageId.none()
     priv point: ui.ImageId = ui.ImageId.none()
     priv plates: Vec<ui.ImageId> = []
+    /// The altar of a new task, and the lower one above the gate's page.
+    priv shrine: ui.ImageId = ui.ImageId.none()
     priv hall: ui.ImageId = ui.ImageId.none()
-    priv inside: ui.ImageId = ui.ImageId.none()
-    priv outside: ui.ImageId = ui.ImageId.none()
+    /// The gate with its doors shut, ajar and wide open.
+    priv shut: ui.ImageId = ui.ImageId.none()
+    priv ajar: ui.ImageId = ui.ImageId.none()
+    priv wide: ui.ImageId = ui.ImageId.none()
 }
 
 /// Draws every picture once. `put` keeps the pixels and says what the picture is called from now on.
 priv fn print_kit(put: |move Vec<u8>, u64, u64| -> ui.ImageId) -> PrintKit {
     PrintKit {
         underline: put(underline_pixels(),72,5)
-        logo: put(mark_pixels(),120,96)
-        beacon: put(beacon_pixels(),33,33)
+        logo: put(mark_pixels(),MARK_W,MARK_H)
+        word: put(word_pixels(),WORD_W,WORD_H)
+        beacon: put(flame_pixels(),33,33)
         trail: put(trail_pixels(.Quiet),56,15)
         lit: put(trail_pixels(.Lit),56,15)
         scatter: put(trail_pixels(.Scatter),56,15)
@@ -42,13 +48,15 @@ priv fn print_kit(put: |move Vec<u8>, u64, u64| -> ui.ImageId) -> PrintKit {
         bright: put(stamp_pixels(29,true),108,28)
         wire: put(wire_pixels(false),36,7)
         live: put(wire_pixels(true),36,7)
-        faint: put(point_pixels(false,124.0),21,21)
-        point: put(point_pixels(true,255.0),21,21)
+        faint: put(unlit_pixels(),21,21)
+        point: put(drop_pixels(),21,21)
         face: put(face_pixels(),FACE,FACE)
         plates: [put(plate_pixels(p),ART_W,ART_H) for p in PLATES]
-        hall: put(hall_pixels(),HALL_W,HALL_H)
-        inside: put(lock_pixels(false),HALL_W,HALL_H)
-        outside: put(lock_pixels(true),HALL_W,HALL_H)
+        shrine: put(shrine_pixels(SHRINE_H),HALL_W,SHRINE_H)
+        hall: put(shrine_pixels(HALL_H),HALL_W,HALL_H)
+        shut: put(gate_pixels(0.0),HALL_W,HALL_H)
+        ajar: put(gate_pixels(0.4),HALL_W,HALL_H)
+        wide: put(gate_pixels(1.0),HALL_W,HALL_H)
     }
 }
 

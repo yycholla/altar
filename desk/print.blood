@@ -1,13 +1,11 @@
 namespace desk
 
 // Lifted from Bloodpath's tutor (halftone, print_ui, trails and sheet), so that both apps share one look.
-// Its halftone, airlock and suit are adapted from anomalyco/blood, MIT,
+// Its halftone is adapted from anomalyco/blood, MIT,
 // Copyright (c) 2026 Anomaly. See assets/Blood-LICENSE.
 
 // Adapted from anomalyco/blood site/Vacuum.ts and Halftone.ts, MIT.
 // Copyright (c) 2026 Anomaly. See ../assets/Blood-LICENSE.
-priv fn sun(x: f32, y: f32, z: f32) -> f32 { -0.8*x-0.42*y+0.24*z }
-
 priv fn smooth_unit(n: f32) -> f32 {
     let x = std.num.clamp(n,0.0,1.0)
     x*x*(3.0-2.0*x)
@@ -33,7 +31,8 @@ priv fn halftone(x: u64, y: u64, light: f32) -> u8 {
     (9.0+ink*235.0*std.num.min(1.0,light*4.0)).to_u8()
 }
 
-priv fn grey(n: u8) -> ui.Color { ui.Color.srgb(n,n,n,1.0) }
+/// A tone between the ground and bone. It is a little warm, like the paper of Graft.
+priv fn grey(n: u8) -> ui.Color { let t = n.to_u64(); ui.Color.srgb(n,(t*98/100).to_u8(),(t*94/100).to_u8(),1.0) }
 
 priv fn accent() -> ui.Color { ui.Color.srgb(245,46,73,1.0) }
 
@@ -96,24 +95,46 @@ priv fn wire_pixels(active: bool) -> Vec<u8> {
     move pixels
 }
 
-priv fn point_pixels(red: bool, intensity: f32) -> Vec<u8> {
-    let pixels = Vec.with_capacity<u8>(21*21*4)
+/// A step that is done: a drop of blood.
+priv fn drop_pixels() -> Vec<u8> {
+    let pixels = Vec.filled<u8>(21*21*4,0)
     for y in 0..21 {
         for x in 0..21 {
-            let u = std.f32.abs(x.to_f32()-10.0)
-            let v = std.f32.abs(y.to_f32()-10.0)
-            let r = u*u+v*v
-            let core = 1.0/(1.0+r*0.42)
-            let ray = 1.0/(1.0+u*v*3.0+r*0.045)
-            let falloff = std.num.max(0.0,1.0-r/100.0)
-            let light = (core*1.1+ray*0.8)*falloff*falloff
-            pixels.push(255)
-            pixels.push(if red { (24.0+226.0*core).to_u8() } else { 248 })
-            pixels.push(if red { (58.0+192.0*core).to_u8() } else { 238 })
-            pixels.push((intensity*std.num.min(1.0,light)).to_u8())
+            let (u,v) = (std.f32.abs(x.to_f32()-10.0),y.to_f32()-10.0)
+            let d = if v > 1.5 { std.f32.sqrt(u*u+(v-1.5)*(v-1.5))-4.6 } else { u-4.6*smooth_unit((v+8.0)/11.0) }
+            let body = if v > -8.0 { std.num.clamp(0.7-d,0.0,1.0) } else { 0.0 }
+            let shine = bell((x.to_f32()-8.2)/1.2)*bell((v-1.6)/1.7)
+            let glow = 0.3*bell(std.num.max(0.0,d)/3.0)*smooth_unit((10.0-std.f32.sqrt(u*u+v*v))/3.0)
+            tint(mut pixels,(y*21+x)*4,shine,std.num.max(body,glow))
         }
     }
     move pixels
+}
+
+/// A step that is still to come: a candle that nobody lit, as a hollow rhomb.
+priv fn unlit_pixels() -> Vec<u8> {
+    let pixels = Vec.filled<u8>(21*21*4,0)
+    for y in 0..21 {
+        for x in 0..21 {
+            let d = std.f32.abs(x.to_f32()-10.0)*1.25+std.f32.abs(y.to_f32()-10.0)
+            let edge = std.num.clamp(1.6-std.f32.abs(d-6.0),0.0,1.0)
+            let at = (y*21+x)*4
+            pixels[at] = 170
+            pixels[at+1] = 166
+            pixels[at+2] = 158
+            pixels[at+3] = (edge*200.0).to_u8()
+        }
+    }
+    move pixels
+}
+
+/// Red that turns to bone where `white` is 1.
+priv fn tint(mut pixels: Vec<u8>, at: u64, white: f32, light: f32) {
+    let w = std.num.clamp(white,0.0,1.0)
+    pixels[at] = 246
+    pixels[at+1] = (46.0+195.0*w).to_u8()
+    pixels[at+2] = (73.0+159.0*w).to_u8()
+    pixels[at+3] = (255.0*std.num.clamp(light,0.0,1.0)).to_u8()
 }
 
 priv fn print_stamp<Msg>(mut v: ui.View<Msg>, kit: PrintKit, key: str, label: str, pad: f32) {
@@ -151,7 +172,7 @@ priv fn print_wire<Msg>(mut v: ui.View<Msg>, kit: PrintKit, key: str, width: f32
 }
 
 // The same rotated screen used for the demo illustrations. Keep the
-// horizontal light profile separate from the star and its hit target.
+// horizontal light profile separate from the step and its hit target.
 @derive(Copy)
 priv enum Trail { Quiet, Body, Lit, Scatter }
 
@@ -176,25 +197,29 @@ priv fn trail_pixels(kind: Trail) -> Vec<u8> {
     move pixels
 }
 
-priv fn beacon_pixels() -> Vec<u8> {
-    let pixels = Vec.with_capacity<u8>(33*33*4)
+/// The step where the job is now: a flame, with its light on the dot screen around it.
+priv fn flame_pixels() -> Vec<u8> {
+    let pixels = Vec.filled<u8>(33*33*4,0)
     for y in 0..33 {
         for x in 0..33 {
-            let u = std.f32.abs(x.to_f32()-16.0)
-            let v = std.f32.abs(y.to_f32()-16.0)
+            let (u,v) = (x.to_f32()-16.0,y.to_f32()-16.0)
+            // The tip bends a little to the right.
+            let bent = std.f32.abs(u-1.4*smooth_unit((0.0-v)/11.0))
+            let outer = blaze(bent,v,11.0,5.6)
+            let core = blaze(bent,v-2.4,5.4,3.0)
             let r = std.f32.sqrt(u*u+v*v)
-            let core = bell(r/3.4)
-            let rays = bell(std.num.min(u,v)*1.45)*bell(r/9.0)
-            let dust = (halftone(x,y,bell(r/6.2))-9).to_f32()/235.0
-            let light = std.num.min(1.0,core+0.68*rays+0.54*dust)*smooth_unit((16.0-r)/4.0)
-            let red = v > 3.0 && u < 0.5
-            pixels.push(255)
-            pixels.push(if red { 40 } else { 250 })
-            pixels.push(if red { 71 } else { 241 })
-            pixels.push((255.0*light).to_u8())
+            let dust = (halftone(x,y,0.7*bell(r/9.0))-9).to_f32()/235.0*0.6*smooth_unit((16.0-r)/4.0)
+            tint(mut pixels,(y*33+x)*4,core,std.num.max(outer,dust))
         }
     }
     move pixels
+}
+
+/// How much of a dot is in a flame that reaches `high` above its middle and is `wide` to each side.
+priv fn blaze(u: f32, v: f32, high: f32, wide: f32) -> f32 {
+    if v < 0.0-high { return 0.0 }
+    let d = if v > 2.0 { std.f32.sqrt(u*u+(v-2.0)*(v-2.0))-wide } else { u-wide*smooth_unit((v+high)/(high+4.0)) }
+    std.num.clamp(0.6-d,0.0,1.0)
 }
 
 // Keep the grain at a consistent scale. Only the final tile flares into a node.

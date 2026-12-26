@@ -13,7 +13,7 @@ priv fn plural(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${on
 /// The sign and the color of a state.
 priv fn sign(state: str) -> (str, ui.Color) {
     match state {
-        "pass" => ("✓", mint())
+        "pass" => ("✓", wax())
         "fail" | "gone" => ("×", accent())
         "ask" => ("?", grey(249))
         "run" => ("…", accent())
@@ -27,7 +27,7 @@ priv struct Fold { priv state: str, priv name: str, priv said: str, priv key: st
 priv fn fold(mut v: ui.View<Action>, move f: Fold, width: f32) {
     let (state, name, said, key, out) = (f.state, f.name, f.said, f.key, f.out)
     let tight = small(mut v)
-    let style = v.style(ui.Style { bg: .Some(if out { grey(20) } else { paper() }), hover_bg: .Some(grey(26)), radius: 5.0, pad: ui.Insets.xy(8.0, if tight { 11.0 } else { 6.0 }) })
+    let style = v.style(ui.Style { bg: .Some(if out { grey(20) } else { paper() }), hover_bg: .Some(grey(26)), pad: ui.Insets.xy(8.0, if tight { 11.0 } else { 6.0 }) })
     let (mark, color) = sign(state)
     let font = ui.Font.sized(14.0, ui.FACE_USER)
     let named = v.measure_text(name, font)
@@ -46,7 +46,7 @@ priv fn fold(mut v: ui.View<Action>, move f: Fold, width: f32) {
 
 /// Code, or what a program printed.
 priv fn block(mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
-    let style = v.style(ui.Style { bg: .Some(grey(15)), radius: 5.0, pad: ui.Insets.xy(10.0, 8.0) })
+    let style = v.style(ui.Style { bg: .Some(grey(15)), pad: ui.Insets.xy(10.0, 8.0) })
     v.col(key, ui.Box { w: .Fill, style, gap: 1.0 }) { mut v =>
         let lines = head(text, 80).lines()
         for i in 0..lines.len() { v.text_box("line$i", if lines[i].is_empty() { " " } else { lines[i] }, .Fill, .Hug, ink(mut v, 13.0, color)) }
@@ -137,7 +137,7 @@ priv fn tests_view(s: Desk, width: f32, mut v: ui.View<Action>) {
         let key = "group$g"
         let out = is_out(s, key, g < 4)
         v.col(key, ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            let style = v.style(ui.Style { bg: .Some(grey(17)), hover_bg: .Some(grey(26)), radius: 5.0, pad: ui.Insets.xy(8.0, if small(mut v) { 11.0 } else { 7.0 }) })
+            let style = v.style(ui.Style { bg: .Some(grey(17)), hover_bg: .Some(grey(26)), pad: ui.Insets.xy(8.0, if small(mut v) { 11.0 } else { 7.0 }) })
             v.row("fold", ui.Box { w: .Fill, gap: 10.0, align: .Center, style }) { mut v =>
                 v.text("name", GROUPS[g], ink(mut v, 13.0, if g < 2 { accent() } else { grey(200) }))
                 v.text("count", "${mine.len()}", ink(mut v, 13.0, grey(130)))

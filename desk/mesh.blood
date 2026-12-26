@@ -1,0 +1,181 @@
+namespace desk
+
+// Low-poly solids for the pictures. Every facet has one tone, and the tones are printed on the
+// same dot screen as the rest of the desk. x runs right, y up and z away from the viewer.
+
+@derive(Copy)
+priv struct Spot { priv x: f32 = 0.0, priv y: f32 = 0.0, priv z: f32 = 0.0 }
+
+priv fn spot(x: f32, y: f32, z: f32) -> Spot { Spot { x, y, z } }
+
+/// A light. A facet that a red one lights the most is printed in red.
+@derive(Copy)
+priv struct Lamp { priv at: Spot, priv power: f32, priv reach: f32 = 40.0, priv red: bool = false }
+
+/// What a solid is made of. `glow` is the light it has of its own.
+@derive(Copy)
+priv struct Stuff { priv tone: f32 = 0.8, priv glow: f32 = 0.0, priv red: bool = false }
+
+/// How a solid stands. `turn` moves its corners along its rim, then it is stretched, `spin` turns it
+/// on its foot and `tilt` tips it to the left. It leans by `lean` for each point of height, and its
+/// corners are off by up to `rough`.
+@derive(Copy)
+priv struct Shape { priv turn: f32 = 0.0, priv spin: f32 = 0.0, priv tilt: f32 = 0.0, priv wide: f32 = 1.0, priv deep: f32 = 1.0, priv lean: f32 = 0.0, priv rough: f32 = 0.0, priv seed: u64 = 1 }
+
+/// Where the origin of a scene is in its picture, and how large a point there is. The viewer looks
+/// down by the angle `pitch`, from `away`.
+@derive(Copy)
+priv struct Eye { priv x: f32, priv y: f32, priv zoom: f32, priv pitch: f32 = 0.3, priv away: f32 = 420.0 }
+
+priv struct Slate {
+    priv w: u64
+    priv h: u64
+    priv eye: Eye
+    priv lamps: Vec<Lamp> = []
+    priv depth: Vec<f32> = []
+    /// Below zero where nothing was drawn.
+    priv light: Vec<f32> = []
+    priv red: Vec<bool> = []
+}
+
+priv fn slate(w: u64, h: u64, eye: Eye, move lamps: Vec<Lamp>) -> Slate {
+    Slate { w, h, eye, lamps: move lamps, depth: Vec.filled<f32>(w*h,1000000.0), light: Vec.filled<f32>(w*h,-1.0), red: Vec.filled<bool>(w*h,false) }
+}
+
+/// Where a spot is seen, with its distance as z.
+priv fn seen(e: Eye, p: Spot) -> Spot {
+    let (c,d) = (std.f32.cos(e.pitch),std.f32.sin(e.pitch))
+    let z = p.z*c-p.y*d
+    let k = e.zoom*e.away/std.num.max(1.0,e.away+z)
+    Spot { x: e.x+p.x*k, y: e.y-(p.y*c+p.z*d)*k, z }
+}
+
+priv fn facet(mut s: Slate, a: Spot, b: Spot, c: Spot, stuff: Stuff) {
+    let (ux,uy,uz) = (b.x-a.x,b.y-a.y,b.z-a.z)
+    let (vx,vy,vz) = (c.x-a.x,c.y-a.y,c.z-a.z)
+    let (nx,ny,nz) = (uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx)
+    let size = std.f32.sqrt(nx*nx+ny*ny+nz*nz)
+    if size < 0.0001 { return }
+    // Both sides of a facet look alike, so its normal points at the viewer.
+    let side: f32 = if nz*std.f32.cos(s.eye.pitch)-ny*std.f32.sin(s.eye.pitch) > 0.0 { -1.0/size } else { 1.0/size }
+    let (nx,ny,nz) = (nx*side,ny*side,nz*side)
+    let m = spot((a.x+b.x+c.x)/3.0,(a.y+b.y+c.y)/3.0,(a.z+b.z+c.z)/3.0)
+    let (white,red) = (0.0f32,0.0f32)
+    for l in s.lamps {
+        let (x,y,z) = (l.at.x-m.x,l.at.y-m.y,l.at.z-m.z)
+        let d = std.f32.sqrt(x*x+y*y+z*z)+0.001
+        let on = std.num.max(0.0,(x*nx+y*ny+z*nz)/d)*l.power/(1.0+d*d/(l.reach*l.reach))
+        if l.red { red += on } else { white += on }
+    }
+    let tone = std.num.clamp(stuff.glow+stuff.tone*(0.035+white+red),0.0,1.0)
+    let e = s.eye
+    fill(mut s,seen(e,a),seen(e,b),seen(e,c),tone,stuff.red || stuff.tone > 0.0 && red > white*1.25+0.02)
+}
+
+/// Paints a triangle of the picture where nothing nearer was painted.
+priv fn fill(mut s: Slate, a: Spot, b: Spot, c: Spot, tone: f32, red: bool) {
+    let area = (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)
+    if std.f32.abs(area) < 0.01 { return }
+    let left = std.num.max(0.0,std.num.min(a.x,std.num.min(b.x,c.x))).to_u64()
+    let top = std.num.max(0.0,std.num.min(a.y,std.num.min(b.y,c.y))).to_u64()
+    let right = std.num.clamp(std.num.max(a.x,std.num.max(b.x,c.x))+1.0,0.0,s.w.to_f32()).to_u64()
+    let bottom = std.num.clamp(std.num.max(a.y,std.num.max(b.y,c.y))+1.0,0.0,s.h.to_f32()).to_u64()
+    for j in top..bottom {
+        for i in left..right {
+            let (x,y) = (i.to_f32()+0.5,j.to_f32()+0.5)
+            let p = ((b.x-x)*(c.y-y)-(b.y-y)*(c.x-x))/area
+            let q = ((c.x-x)*(a.y-y)-(c.y-y)*(a.x-x))/area
+            let r = 1.0-p-q
+            if p < -0.001 || q < -0.001 || r < -0.001 { continue }
+            let z = p*a.z+q*b.z+r*c.z
+            let at = j*s.w+i
+            if z >= s.depth[at] { continue }
+            s.depth[at] = z
+            s.light[at] = tone
+            s.red[at] = red
+        }
+    }
+}
+
+/// From -1 to 1, and always the same for the same numbers.
+priv fn chance(a: u64, b: u64, seed: u64) -> f32 { (print_noise(a*5+3,b*3+1,seed)%2001).to_f32()/1000.0-1.0 }
+
+/// A solid with `n` sides. The profile gives its radius at each height, from the foot up.
+priv fn lathe(mut s: Slate, at: Spot, profile: Vec<(f32,f32)>, n: u64, how: Shape, stuff: Stuff) {
+    let points = Vec.with_capacity<Spot>(profile.len()*n)
+    for j in 0..profile.len() {
+        let (y,r) = profile[j]
+        for i in 0..n {
+            let a = how.turn+i.to_f32()*6.2831853/n.to_f32()
+            let k = how.rough
+            let x = r*std.f32.cos(a)*how.wide+k*chance(i,j,how.seed)
+            let z = r*std.f32.sin(a)*how.deep+k*chance(i+31,j,how.seed)
+            let u = x*std.f32.cos(how.spin)-z*std.f32.sin(how.spin)+y*how.lean
+            let v = y+(if j == 0 { 0.0f32 } else { 0.6*k*chance(j,i,how.seed+7) })
+            points.push(spot(at.x+u*std.f32.cos(how.tilt)-v*std.f32.sin(how.tilt),at.y+v*std.f32.cos(how.tilt)+u*std.f32.sin(how.tilt),at.z+x*std.f32.sin(how.spin)+z*std.f32.cos(how.spin)))
+        }
+    }
+    for j in 1..profile.len() {
+        for i in 0..n {
+            let k = (i+1)%n
+            let (a,b,c,d) = (points[(j-1)*n+i],points[(j-1)*n+k],points[j*n+k],points[j*n+i])
+            // Rough stone breaks a side into two facets, and neighbours break the other way.
+            if (i+j)%2 == 0 { facet(mut s,a,b,c,stuff); facet(mut s,a,c,d,stuff) } else { facet(mut s,a,b,d,stuff); facet(mut s,b,c,d,stuff) }
+        }
+    }
+    // The lid.
+    let last = (profile.len()-1)*n
+    for i in 2..n { facet(mut s,points[last],points[last+i-1],points[last+i],stuff) }
+}
+
+/// A brick, `wide` by `deep`, whose foot is at `at`. Its top may be larger or smaller than its foot.
+priv fn brick(mut s: Slate, at: Spot, wide: f32, high: f32, deep: f32, top: f32, how: Shape, stuff: Stuff) {
+    let half: f32 = 0.70710678
+    lathe(mut s,at,[(0.0,half),(high,half*top)],4,Shape { turn: 0.78539816, spin: how.spin, tilt: how.tilt, wide, deep, lean: how.lean, rough: how.rough, seed: how.seed },stuff)
+}
+
+/// A flat shape with its corners in order.
+priv fn fan(mut s: Slate, corners: Vec<Spot>, stuff: Stuff) { for i in 2..corners.len() { facet(mut s,corners[0],corners[i-1],corners[i],stuff) } }
+
+/// A flat strip on the ground, from one spot to another.
+priv fn strip(mut s: Slate, a: Spot, b: Spot, width: f32, stuff: Stuff) {
+    let (dx,dz) = (b.x-a.x,b.z-a.z)
+    let len = std.f32.sqrt(dx*dx+dz*dz)+0.001
+    let (x,z) = (-dz/len*width*0.5,dx/len*width*0.5)
+    let (p,q,r,t) = (spot(a.x+x,a.y,a.z+z),spot(b.x+x,b.y,b.z+z),spot(b.x-x,b.y,b.z-z),spot(a.x-x,a.y,a.z-z))
+    facet(mut s,p,q,r,stuff)
+    facet(mut s,p,r,t,stuff)
+}
+
+/// The picture. Solids get a dark rim where something further away begins, so that they stand
+/// apart in print too. Clear pixels let the desk show through, but for a few motes of ash.
+/// A scene fades out within `fade` dots of its sides, and sooner at its foot.
+priv fn develop(s: Slate, motes: u64, fade: f32) -> Vec<u8> {
+    let pixels = Vec.filled<u8>(s.w*s.h*4,0)
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let at = y*s.w+x
+            if s.light[at] < 0.0 {
+                if motes > 0 && print_noise(x,y,motes)%997 == 0 { put(mut pixels,at,130,false) }
+                continue
+            }
+            let rim = std.num.min(x,s.w-1-x).to_f32()
+            let dusk = if fade > 0.0 { smooth_unit(rim/fade)*smooth_unit((s.h-y).to_f32()/(fade*0.35)) } else { 1.0f32 }
+            let near = s.depth[at]
+            for (dx,dy) in [(0u64,1u64),(2,1),(1,0),(1,2)] {
+                if x+dx < 1 || y+dy < 1 || x+dx > s.w || y+dy > s.h { continue }
+                near = std.num.min(near,s.depth[(y+dy-1)*s.w+x+dx-1])
+            }
+            let tone = if near < s.depth[at]-7.0 { 0.0 } else { s.light[at] }
+            put(mut pixels,at,halftone(x,y,tone*dusk),s.red[at])
+        }
+    }
+    move pixels
+}
+
+priv fn put(mut pixels: Vec<u8>, at: u64, tone: u8, red: bool) {
+    pixels[at*4] = if red && tone > 9 { std.num.min(251,tone.to_u64()+8).to_u8() } else { tone }
+    pixels[at*4+1] = if red { tone/5 } else { (tone.to_u64()*98/100).to_u8() }
+    pixels[at*4+2] = if red { tone/3 } else { (tone.to_u64()*94/100).to_u8() }
+    pixels[at*4+3] = 255
+}
