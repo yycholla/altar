@@ -81,6 +81,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, opera
         if req.route_id == 2 {
             let want = std.json.decode<Want>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not a question.\n").with_header("X-Build",build)) }
             let seen = look(state,config,program,want)
+            seen.can_publish = allowed(req.header("Tailscale-User-Login"),users)
             let now = seen.now
             // The time always changes, so it does not count as news.
             seen.now = 0
@@ -91,7 +92,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, opera
         }
         let order = std.json.decode<Order>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not an order.\n")) }
         if !may_order(req.header("Tailscale-User-Login"),users,operators,order.verb) {
-            return guarded(http.Response.text(403,"Only an owner can merge or change settings.\n"))
+            return guarded(http.Response.text(403,"Only an owner can merge, release, record delivery or change settings.\n"))
         }
         guarded(http.Response.text(200,carry_out(state,program,order,req.header("Tailscale-User-Login") ?? "")))
     }
@@ -158,7 +159,7 @@ test "only the named people get in" {
 
 test "operators can direct jobs but only owners can change settings and merge" {
     let .Some(p) = post_of(["--port","8790","--user","owner","--operator","worker"]) else { assert false; return }
-    for verb in ["merge","set","add","forget"] {
+    for verb in ["merge","set","add","forget","release","delivery"] {
         assert !may_order(.Some("worker"),p.users,p.operators,verb)
         assert may_order(.Some("owner"),p.users,p.operators,verb)
     }

@@ -21,6 +21,7 @@ priv struct Mark { priv id: str, priv read: u64 = 0 }
 /// What there is to see. `parts` has only those with something new.
 @derive(std.Json)
 priv struct Look {
+    priv can_publish: bool = true, priv publishing: bool = false, priv publication: str = "", priv releases: Vec<str> = [],
     priv now: u64 = 0, priv jobs: Vec<Seen> = [], priv parts: Vec<News> = [],
     /// Whose changes were read, if they were: a commit's, or those of the working agent `live`.
     /// `patch` is there only when `mark` is new, and `trouble` says why they can't be read.
@@ -76,6 +77,8 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
     if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
+        "release" => if valid_version(o.text) { .Some(["release",o.job.clone(),o.text.clone()]) } else { .None }
+        "delivery" => if !o.text.trim().is_empty() && (o.key == "delivered" || o.key == "failed" || o.key == "reverted") { .Some(["delivery",o.job.clone(),o.key.clone(),"--reason",o.text.clone()]) } else { .None }
         "recover" => .Some(["recover",o.job.clone()])
         "rejudge" => .Some(["rejudge",o.job.clone()])
         "stop" => .Some(["stop",o.job.clone()])
@@ -136,7 +139,11 @@ priv fn take(mut s: Desk, look: Look) {
     heed(mut s,look.prefs)
     let .Some(row) = current(s) else { return }
     if row.stage != stage { s.grown += 1 }
+    s.can_publish = look.can_publish
     if look.gate == s.open {
+        s.publishing = look.publishing
+        s.publication = look.publication.clone()
+        s.releases = look.releases.clone()
         if look.gating { s.asked = false }
         s.gating = look.gating
         if look.gated != s.gated {
@@ -207,4 +214,25 @@ test "live changes replace older ones, and a look that failed keeps them" {
     assert p.desk.files.len() == 1 && want(p.desk).mark == mark_of(patch) && !want(p.desk).live
     page_take(mut p,Look { now: 12, jobs: [Seen { job, alive: true }], live: "one", trouble: "half written" })
     assert p.desk.files.len() == 1 && p.desk.trouble == "half written"
+}
+
+priv fn valid_version(name: str) -> bool {
+    if name.is_empty() || name.len() > 80 || name.starts_with(".") || name.starts_with("-") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+test "release and delivery orders validate paths, outcomes and evidence" {
+    let o = Order { verb: "release", job: "a", text: "v2.1" }
+    assert order_args(o) == .Some(["release","a","v2.1"])
+    for bad in ["../x","--json","", "v 2"] { o.text = bad.clone(); assert order_args(o) is .None }
+    o.verb = "delivery"
+    o.key = "failed"
+    o.text = "smoke failed"
+    assert order_args(o) == .Some(["delivery","a","failed","--reason","smoke failed"])
+    o.key = "merge"
+    assert order_args(o) is .None
 }

@@ -187,3 +187,37 @@ test "project summary uses the first verdict and only finished attempts on this 
     assert project_summary(s.rows,"/other") == "No completed attempts yet."
     assert project_summary(bench("running","").rows,"/p/thing") == "No completed attempts yet."
 }
+
+test "merged gate controls start a release and record evidence only for owners" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("merged","pass")
+        s.tab = 2
+        s.page = true
+        s.rows[0].job.commit = "0123456789ab"
+        s.version.set("v1.2")
+        s.evidence.set("staging passed")
+        let book = ui.Scene.open<Action>(512,wide,3000.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let page = main_id().child("gatea").child("page")
+        let build = page.child("publish").child("release")
+        let delivered = page.child("deliveryChoices").child("delivered")
+        s.can_publish = false
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(build) is .None && book.rect_of(delivered) is .None
+        s.can_publish = true
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(build) is .Some(_) && book.rect_of(delivered) is .Some(_)
+        book.input_with(mut s,.Activate { id: build },draw,page_update)
+        assert s.order == Order { verb: "release", job: "a", text: "v1.2" }
+        settle(mut s,s.order.clone(),"")
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(build) is .None
+        book.input_with(mut s,.Activate { id: delivered },draw,page_update)
+        assert s.order == Order { verb: "delivery", job: "a", key: "delivered", text: "staging passed" }
+        open_job(mut s,"")
+        assert s.version.value.is_empty() && s.evidence.value.is_empty() && !s.publishing
+    }
+}

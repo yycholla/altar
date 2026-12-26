@@ -29,6 +29,9 @@ priv fn working_here(j: Job) -> bool needs { std.sys.Fs } {
 @derive(Copy, std.Json)
 priv struct Working { priv pid: u64 = 0, priv ended: u64 = 0 }
 
+@derive(std.Json)
+priv struct Publication { priv pid: u64, priv owner: str, priv version: str, priv error: str, priv path: str }
+
 /// Looks at the state folder of `altar` for what `want` does not have yet.
 priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
     let out = Look { now: (std.sys.Clock.wall().ns/1_000_000_000).to_u64(), said: std.sys.Fs.read_text("$state/launch.log") ?? "" }
@@ -59,6 +62,16 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
     }
     if is_job(want.gate) {
         let report = std.sys.Fs.read_text("$state/jobs/${want.gate}/gate.json") ?? ""
+        let status = std.sys.Fs.read_text("$state/jobs/${want.gate}/release.json") ?? ""
+        if (try std.json.decode<Publication>(status)) is .Ok(p) {
+            out.publishing = p.error.is_empty() && p.path.is_empty() && !p.owner.is_empty() && owner(p.pid) == p.owner
+            out.publication = if !p.error.is_empty() { "${p.version} failed · ${p.error}" } else if !p.path.is_empty() { p.path.clone() } else if out.publishing { "Validating and building ${p.version}…" } else { "Interrupted while releasing ${p.version}" }
+        }
+        let root = "$state/releases/${want.gate}"
+        for item in std.sys.Fs.list(root) ?? [] {
+            if valid_version(item.name) && (std.sys.Fs.exists("$root/${item.name}/SHA256SUMS") ?? false) { out.releases.push(item.name.clone()) }
+        }
+        out.releases.sort()
         out.gate = want.gate.clone()
         out.gated = mark_of(report)
         if out.gated != want.gated { out.report = report.clone(); out.test_shades = shade_tests(report) }
@@ -110,13 +123,13 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
     let c = std.sys.command(program)
     c.args = args.clone()
     c.timeout_ns = 20_000_000_000
-    if o.verb == "merge" && !operator.is_empty() {
+    if (o.verb == "merge" || o.verb == "delivery") && !operator.is_empty() {
         c = std.sys.command("/usr/bin/env")
         c.args = ["ALTAR_OPERATOR=$operator",program.clone()]
         for a in args { c.args.push(a.clone()) }
         c.timeout_ns = 20_000_000_000
     }
-    if o.verb == "agents" || o.verb == "judge" {
+    if o.verb == "agents" || o.verb == "judge" || o.verb == "release" {
         // The answer shows up in the state folder.
         c = std.sys.command("/usr/bin/setsid")
         c.args = ["-f",program.clone()]

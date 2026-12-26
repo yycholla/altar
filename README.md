@@ -358,8 +358,23 @@ Use `altar delivery JOB delivered --reason "Staging smoke passed"` after a merge
 
 ## Local releases
 
-For a merged single-executable Blood project, `altar release JOB VERSION` reruns the gate on the exact integrated commit and its original base. Altar compares the result to the evidence recorded at merge. If the project rules changed in the merge, the integrated commit must also pass the newly adopted rules. It refuses changed evidence, a moved target branch, a reported revert, a duplicate version or a legacy job without the merge snapshot. Rejudging cannot replace the merge snapshot.
+For a merged Blood project, `altar release JOB VERSION` reruns the gate on the exact integrated commit and its original base. Altar compares the result to the evidence recorded at merge. If the project rules changed in the merge, the integrated commit must also pass the newly adopted rules. It refuses changed evidence, a moved target branch, a reported revert, a duplicate version or a legacy job without the merge snapshot. Rejudging cannot replace the merge snapshot.
 
-The command builds offline in a fresh sandbox and prints the versioned directory under the Altar state folder. It contains the program, package manifest, lockfile if present, ELF dynamic dependency information, SHA-256 checksums and provenance linking the artifact to its job, commit, base and toolchain. The bundle omits the prompt, acceptance scripts and operator credentials. This supports Linux ELF executables with a root package and a default entry point. Multi-program installations such as Altar's own desk and web assets need separate packaging.
+The command builds offline in a fresh sandbox and prints the versioned directory under the Altar state folder. It contains the program, package manifest, lockfile if present, ELF dynamic dependency information, SHA-256 checksums and provenance linking the artifact to its job, commit, base and toolchain. The bundle omits the prompt, acceptance scripts and operator credentials. Without a release plan, Altar builds the default Linux ELF entry point as `program`. Packaging and installation require Python 3.11 or newer.
 
-Use `tools/install-release PREFIX --bundle DIRECTORY` for a trusted local bundle. The installer requires Python 3.11 or newer. It verifies checksums before switching `PREFIX/current/program`. Reinstalling the same bundle preserves the prior version. `tools/install-release PREFIX --rollback` restores the previous installation. Checksums detect corruption. They do not authenticate a publisher. Neither command starts the installed program or deploys to a service.
+For multiple programs or assets, declare a release plan in `altar.json`. The named build must be a required project check without services. Altar reruns that check offline with its declared read access and time limit, then exports only the listed top-level names. Programs must be executable ELF files. Assets can be regular files or nonempty directory trees. Links, special files, duplicate names and collisions with bundle metadata are rejected.
+
+```json
+{
+  "checks": [
+    {"name": "build", "run": "blood build app.main -o app && blood build app.worker -o worker"}
+  ],
+  "release": {"check": "build", "programs": ["app", "worker"], "assets": ["public"]}
+}
+```
+
+Altar's own plan includes its CLI, desktop and web programs, browser files and desk lockfile. The installer prints the path to the first program. Run `MULTI=1 tests/release.sh` to test the multi-program path.
+
+On a merged job's Gate tab, owners can enter a version and select **Validate and build**. The build runs independently of the window or browser. The gate displays progress, the latest result and published versions. Enter evidence and choose **Delivered**, **Failed** or **Reverted** to record an outcome. Web operators can inspect the history. Only owners can publish and record outcomes.
+
+Use `tools/install-release PREFIX --bundle DIRECTORY` for a trusted local bundle. The installer verifies checksums before switching the entire `PREFIX/current` directory link. Reinstalling the same bundle preserves the prior version. `tools/install-release PREFIX --rollback` restores the previous installation. Checksums detect corruption. They do not authenticate a publisher. Neither command starts the installed program or deploys to a service.

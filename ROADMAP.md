@@ -17,7 +17,7 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 - Project metrics cover attempts, first verdicts, repairs, follow-ups, reported spend per merge, approvals, review time, verdict changes and proof counts. Project settings show a summary. The gate and metrics flag inconsistent reruns of individual checks and tests. Operator-reported deliveries, failures and reverts appear in gate history and project totals.
 
-- Local releases validate the integrated branch against merge evidence, build a versioned Linux executable and inventory its dependencies. Installation and rollback have disposable smoke tests. Multi-artifact bundles, desk release controls and deployment adapters remain open.
+- Local releases validate the integrated branch against merge evidence, build a versioned Linux executable and inventory its dependencies. Installation and rollback have disposable smoke tests. Named build checks can publish multiple programs and asset trees. Owners can start releases and record delivery from the desk. Deployment adapters remain deferred.
 
 ## Delivery order
 
