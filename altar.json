@@ -1,9 +1,10 @@
 {
+  "release": { "check": "window build", "programs": ["altar", "altar-desk", "altar-web"], "assets": ["altar-page", "desk.lock"] },
   "checks": [
     { "name": "CLI build, merge and acceptance tests", "run": "blood build altar.main -o altar && tests/merge.sh && tests/acceptance.sh && tests/recover.sh && tests/install.sh && tests/release.sh" },
     { "name": "window tests", "run": "desk/build test", "reads": ["~/.local/wgpu-native"] },
     { "name": "window lint", "run": "desk/build lint", "reads": ["~/.local/wgpu-native"] },
-    { "name": "window build", "run": "desk/build", "reads": ["~/.local/wgpu-native"] }
+    { "name": "window build", "run": "blood build altar.main -o altar && desk/build && cp desk/package.lock desk.lock", "reads": ["~/.local/wgpu-native"] }
   ],
   "guard": ["desk/build", "desk/wgpu-cc", "tests/merge.sh", "tests/acceptance.sh", "tests/recover.sh", "tests/repair.sh", "tests/release.sh", "tests/install.sh", "tools/install-release"]
 }

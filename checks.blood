@@ -29,6 +29,7 @@ pub struct Check {
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Project {
+    pub release: Option<Artifacts> = .None,
     pub prove: Vec<str> = [],
     pub profiles: Vec<str> = [],
     pub checks: Vec<Check> = [],
@@ -45,6 +46,7 @@ pub fn read_project(text: str) -> Project fails { Broken } {
             fail Broken { why: "$GATE_FILE, line $line$place: expected $expected" }
         },
     }
+    if p.release is .Some(a) { let _ = a.build(p)? }
     valid_profiles(p.profiles)?
     validate_targets(p.prove)?
     let names: Set<str> = Set.new()
@@ -129,4 +131,32 @@ pub fn validate_targets(names: Vec<str>) fails { Broken } {
             }
         }
     }
+}
+
+/// A checked build may publish only its explicitly named top-level outputs.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Artifacts { pub check: str, pub programs: Vec<str>, pub assets: Vec<str> = [] }
+
+pub fn Artifacts.build(a: Artifacts, project: Project) -> Check fails { Broken } {
+    if a.programs.is_empty() { fail Broken { why: "release needs at least one program" } }
+    let names: Set<str> = Set.new()
+    for name in ["package.blood", "package.lock", "provenance.json", "runtime.txt", "SHA256SUMS"] { names.insert(name.clone()) }
+    for group in [a.programs.clone(), a.assets.clone()] {
+        for name in group {
+            if !version_ok(name) || !names.insert(name.clone()) { fail Broken { why: "invalid, reserved or duplicate release name: $name" } }
+        }
+    }
+    for c in project.checks {
+        if c.name == a.check && c.block && c.skip.is_empty() && c.services.is_empty() { return c.clone() }
+    }
+    fail Broken { why: "release must name a required build check without services" }
+}
+
+test "release outputs cannot escape the bundle or replace metadata" {
+    for name in ["../other", "runtime.txt", "app", "-f"] {
+        let text = "{\"checks\":[{\"name\":\"build\",\"run\":\"true\"}],\"release\":{\"check\":\"build\",\"programs\":[\"app\"],\"assets\":[\"$name\"]}}"
+        assert (try read_project(text)) is .Err(_)
+    }
+    assert (try read_project(r#"{"release":{"check":"missing","programs":["app"]}}"#)) is .Err(_)
 }

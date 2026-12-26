@@ -51,7 +51,7 @@ sh -ec "$1"
 
 /// A project's own check in a sandbox like that. It may write to its files, but nothing that it
 /// writes lasts, and no other check sees it.
-pub fn check_box(tools: Tools, source: str, check: Check) -> std.sys.Command {
+pub fn check_box(tools: Tools, source: str, check: Check, output: str = "", artifacts: Vec<str> = []) -> std.sys.Command {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = walls(tools)
     for r in check.reads {
@@ -59,7 +59,10 @@ pub fn check_box(tools: Tools, source: str, check: Check) -> std.sys.Command {
         for a in ["--ro-bind", from, to] { c.args.push(a.clone()) }
     }
     for a in ["--overlay-src", source.clone(), "--tmp-overlay", "/work", "--chdir", "/work"] { c.args.push(a.clone()) }
-    if check.services.contains("postgres") {
+    if !output.is_empty() {
+        for a in ["--bind", output.clone(), "/out", "sh", "-ec", r#"sh -ec "$1"; shift; cp -R -- "$@" /out/"#, "export", check.run.clone()] { c.args.push(a.clone()) }
+        for name in artifacts { c.args.push(name.clone()) }
+    } else if check.services.contains("postgres") {
         if tools.postgres != "/usr" && !tools.postgres.starts_with("/usr/") {
             for a in ["--ro-bind", tools.postgres.clone(), tools.postgres.clone()] { c.args.push(a.clone()) }
         }

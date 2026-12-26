@@ -38,7 +38,7 @@ pub fn mandatory(checks: Vec<Check>) fails { Broken } {
 }
 
 pub fn combine(root: Policy, local: Project) -> Project fails { Broken } {
-    let p = Project { prove: local.prove.clone(), checks: root.checks.clone(), guard: root.guard.clone() }
+    let p = Project { release: local.release.clone(), prove: local.prove.clone(), checks: root.checks.clone(), guard: root.guard.clone() }
     mandatory(root.checks)?
     conventions(mut p, root, local)?
     for c in local.checks { p.checks.push(c.clone()) }

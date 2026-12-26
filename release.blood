@@ -3,6 +3,7 @@ namespace altar
 /// The bundle intentionally omits private task text, host settings and acceptance scripts.
 @derive(std.Json)
 pub struct Provenance {
+    pub programs: Vec<str> = ["program"], pub assets: Vec<str> = [],
     pub job: str, pub version: str, pub commit: str, pub base: str, pub branch: str,
     pub merged_at: u64, pub validated_at: u64, pub blood: str, pub rules: u64,
     pub integrated_checks: Vec<str>, pub integrated_assay_sha256: str,
@@ -54,17 +55,42 @@ priv fn validate_release(j: Job, tools: Tools) -> Provenance needs { std.sys.Clo
         assay_sha256: v.subject.assay_sha256.clone(), outcome: v.outcome.clone() }
 }
 
-/// Copy a single regular binary. Inspect ELF metadata without executing the candidate on the host.
+/// Discard undeclared build output and reject links and special files before copying.
 priv const PACKAGE: str = r#"
-set -eu
-cd "$1"
-test -f output/program && test ! -L output/program && test -x output/program || exit 1
-install -m 755 output/program bundle/program
-cd bundle
-readelf -d program > runtime.txt
-sha256sum program package.blood runtime.txt provenance.json > SHA256SUMS
-if test -f package.lock; then sha256sum package.lock >> SHA256SUMS; fi
-sha256sum -c SHA256SUMS
+import hashlib, json, os, pathlib, shutil, subprocess, sys
+stage = pathlib.Path(sys.argv[1])
+bundle = stage / "bundle"
+info = json.loads((bundle / "provenance.json").read_text())
+with (bundle / "runtime.txt").open("w") as runtime:
+    for name in info["programs"] + info["assets"]:
+        path = stage / "output" / name
+        if path.is_symlink():
+            sys.exit("symlink output: " + name)
+        if name in info["programs"]:
+            if not path.is_file() or not os.access(path, os.X_OK):
+                sys.exit("missing executable: " + name)
+            print(name, file=runtime, flush=True)
+            subprocess.run(["/usr/bin/readelf", "-d", path], check=True, stdout=runtime)
+        files = [path] if not path.is_dir() else list(path.rglob("*"))
+        if not any(f.is_file() for f in files):
+            sys.exit("empty output: " + name)
+        for f in files:
+            if f.is_symlink() or not (f.is_file() or f.is_dir()):
+                sys.exit("unsafe output: " + str(f))
+            if f.is_dir():
+                continue
+            dest = bundle / f.relative_to(stage / "output")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, dest)
+            dest.chmod(0o755 if name in info["programs"] else 0o644)
+paths = sorted((str(f.relative_to(bundle)) for f in bundle.rglob("*") if f.is_file()), key=os.fsencode)
+with (bundle / "SHA256SUMS").open("w") as sums:
+    for name in paths:
+        if any(ord(c) in (10, 13, 92) for c in name):
+            sys.exit("unsafe checksum filename")
+        with (bundle / name).open("rb") as f:
+            print(hashlib.file_digest(f, "sha256").hexdigest(), name, sep="  ", file=sums)
+subprocess.run(["/usr/bin/sha256sum", "-c", "SHA256SUMS"], cwd=bundle, check=True)
 "#
 
 priv fn checked(args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
@@ -86,7 +112,16 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
     defer drop_dir(stage)
     export_commit(j.repo, j.commit, "$stage/source")?
     std.sys.Fs.make_dir_all("$stage/output")?
-    let built = std.sys.Process.run_status(release_box(tools, "$stage/source", "$stage/output"))?
+    let project = read_project(gate_file(j.repo, j.commit)? ?? "{}")?
+    let cmd = release_box(tools, "$stage/source", "$stage/output")
+    if project.release is .Some(plan) {
+        info.programs = plan.programs.clone()
+        info.assets = plan.assets.clone()
+        let names = plan.programs.clone()
+        for name in plan.assets { names.push(name.clone()) }
+        cmd = check_box(tools, "$stage/source", plan.build(project)?, "$stage/output", names)
+    }
+    let built = std.sys.Process.run_status(cmd)?
     if built.status != .Code(0) { fail Broken { why: "release build failed: ${built.stderr.trim()} ${built.stdout.trim()}" } }
     let bundle = "$stage/bundle"
     std.sys.Fs.make_dir_all(bundle)?
@@ -96,7 +131,7 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
             std.sys.write_text("$bundle/$file", git(j.repo, ["show", "${j.commit}:$file"])?)?
         }
     }
-    checked(["/usr/bin/sh", "-c", PACKAGE, "package", stage.clone()])?
+    checked(["/usr/bin/python3", "-I", "-c", PACKAGE, stage.clone()])?
     let bound = tools.clone()
     bound.spec = j.spec.clone()
     let .Some(old) = j.merge_verdict else { fail Broken { why: "missing merge evidence" } }

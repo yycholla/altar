@@ -23,7 +23,13 @@ git commit -qm base
 base=$(git rev-parse HEAD)
 git switch -qc altar/demo
 echo '// candidate' >> lib.blood
-echo '{"checks":[{"name":"adopted","run":"test -f main.blood"}]}' > altar.json
+if [[ ${MULTI:-0} == 1 ]]; then
+    cat > altar.json <<'JSON'
+{"checks":[{"name":"adopted","run":"blood build -o tool && cp tool worker && mkdir -p web/js && echo hello > web/js/main.js"}],"release":{"check":"adopted","programs":["tool","worker"],"assets":["web"]}}
+JSON
+else
+    echo '{"checks":[{"name":"adopted","run":"test -f main.blood"}]}' > altar.json
+fi
 git add altar.json
 git commit -qam candidate
 candidate=$(git rev-parse HEAD)
@@ -48,9 +54,15 @@ echo '{"guard":["lib.blood"]}' > "$policy"
 # An uncommitted edit must not leak into the bundle.
 echo broken > main.blood
 bundle=$("$bin" release demo v1)
-test -x "$bundle/program"
 "$installer" "$tmp/install" --bundle "$bundle"
-"$tmp/install/current/program"
+if [[ ${MULTI:-0} == 1 ]]; then
+    "$tmp/install/current/tool"
+    "$tmp/install/current/worker"
+    grep -qx hello "$tmp/install/current/web/js/main.js"
+    test ! -x "$tmp/install/current/web/js/main.js"
+else
+    "$tmp/install/current/program"
+fi
 (cd "$bundle" && sha256sum -c SHA256SUMS)
 python3 - "$bundle" "$candidate" <<'PY'
 import json, sys, pathlib
