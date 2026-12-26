@@ -373,6 +373,19 @@ The window reads the job folder and runs `altar` for everything that changes som
 
 ## In a browser
 
+To run the web desk as a daemon, keep `altar`, `altar-web` and `altar-page` together in a permanent directory. From source, build the CLI and run `desk/build page` first. With a running systemd user manager and a signed-in Tailscale client, preview the setup and then apply it with your own Tailscale login.
+
+```sh
+./altar setup --user you@example.com --tailscale --dry-run
+./altar setup --user you@example.com --tailscale
+```
+
+Setup writes `altar-web.service` under `$XDG_CONFIG_HOME/systemd/user` (normally `~/.config/systemd/user`), enables it for future logins and restarts it now. It waits for the server to bind to loopback before running Tailscale Serve. The local port defaults to 8790 (`--port`) and the tailnet HTTPS port to 10443 (`--https`). Omit `--tailscale` and `--https` to set up just the service. The same login checks apply. Setup accepts the owner and operator flags described below.
+
+Rerun setup with the complete list of logins to replace a generated unit. It leaves hand-written units alone. Check failures with `journalctl --user -u altar-web.service`. If Serve fails, the local service stays running. Existing Serve routes persist independently. Before changing ports or stopping the service, remove the old route with `tailscale serve --https=10443 off` using the original HTTPS port. Stop automatic starts and the current server with `systemctl --user disable --now altar-web.service`.
+
+To run the server and proxy manually, use separate terminals for the last two commands.
+
 ```sh
 desk/build page     # makes ./altar-web and ./altar-page, which stay beside ./altar
 ./altar web --port 8790 --user you@example.com

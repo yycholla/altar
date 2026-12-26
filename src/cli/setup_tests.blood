@@ -1,0 +1,35 @@
+namespace altar
+
+test "setup keeps the web daemon local unless explicitly published" {
+    let .Some(a) = parse(["setup","--user","owner@example.com"]) else { assert false; return }
+    assert a.verb == "setup" && !a.setup.dry_run
+    let unit = web_unit("/opt/My 100% Desk",a.setup)?
+    assert unit.contains("Type=notify\nNotifyAccess=all")
+    assert unit.contains("ExecStart=\":/opt/My 100%% Desk/altar-web\" --systemd --port 8790 --user owner@example.com\n")
+    let commands = setup_commands(a.setup)
+    assert commands.len() == 3
+    assert commands[0] == ["systemctl","--user","daemon-reload"]
+    assert commands[1] == ["systemctl","--user","enable","altar-web.service"]
+    assert commands[2] == ["systemctl","--user","restart","altar-web.service"]
+}
+
+test "setup routes Tailscale Serve to the configured port and preserves roles" {
+    let .Some(a) = parse(["setup","--operator","worker","--user","one","--tailscale","--user","two+desk@example.com","--operator","other","--dry-run","--https","443","--port","9876"]) else { assert false; return }
+    assert a.setup.dry_run
+    assert web_unit("/opt",a.setup)?.contains("--port 9876 --user one --user two+desk@example.com --operator worker --operator other\n")
+    assert setup_commands(a.setup)[3] == ["tailscale","serve","--bg","--https=443","http://127.0.0.1:9876"]
+    let .Some(b) = parse(["setup","--user","owner","--tailscale"]) else { assert false; return }
+    assert setup_commands(b.setup)[3] == ["tailscale","serve","--bg","--https=10443","http://127.0.0.1:8790"]
+}
+
+test "setup rejects missing owners, unsafe unit arguments and ambiguous flags" {
+    let cases: Vec<Vec<str>> = [["setup"],["setup","--operator","worker"],["setup","--user"],["setup","--user","--tailscale"],
+                 ["setup","--user",""],["setup","--user","a\nExecStart=/bin/sh"],["setup","--user","a --user b"],
+                 ["setup","--user","a","--operator","a"],["setup","--user","a","--https","443"],
+                 ["setup","--user","a","--port","0"],["setup","--user","a","--port","bad"],
+                 ["setup","--user","a","--tailscale","--https","65536"],["setup","--user","a","--port","1","--port","2"],
+                 ["setup","--user","a","--json"],["agents","--tailscale"]]
+    for args in cases {
+        assert parse(args) is .None
+    }
+}

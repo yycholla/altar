@@ -98,11 +98,12 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, opera
     }
 }
 
-priv struct Post { priv port: u16 = 0, priv users: Vec<str> = [], priv operators: Vec<str> = [] }
+priv struct Post { priv systemd: bool = false, priv port: u16 = 0, priv users: Vec<str> = [], priv operators: Vec<str> = [] }
 
 priv fn post_of(argv: Vec<str>) -> Option<Post> {
     let p = Post {}
     let i: u64 = 0
+    if !argv.is_empty() && argv[0] == "--systemd" { p.systemd = true; i = 1 }
     while i+1 < argv.len() {
         match argv[i] {
             "--port" => {
@@ -122,7 +123,7 @@ priv fn post_of(argv: Vec<str>) -> Option<Post> {
 /// Serves the desk until the process ends. Returns the exit status.
 pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host, Grammar } {
     let .Some(post) = post_of(argv) else {
-        std.sys.Stdio.eprintln("usage: altar-web --port PORT --user TAILSCALE_LOGIN [--user ...] [--operator TAILSCALE_LOGIN ...]")
+        std.sys.Stdio.eprintln("usage: altar-web [--systemd] --port PORT --user TAILSCALE_LOGIN [--user ...] [--operator TAILSCALE_LOGIN ...]")
         return 2
     }
     let .Some(root) = std.sys.state_dir() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
@@ -138,6 +139,15 @@ pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host, Grammar } {
             defer { std.sys.Net.close(move listener) ?? () }
             let signals = std.sys.Signals.open([.Int,.Term])?
             defer { signals.close() ?? () }
+            // Only let setup publish the port once we own the listener.
+            if post.systemd {
+                let notify = std.sys.command("/usr/bin/systemd-notify")
+                notify.args = ["--ready"]
+                if std.sys.Process.run_status(notify)?.status != .Code(0) {
+                    std.sys.Stdio.eprintln("could not notify systemd")
+                    return 2
+                }
+            }
             // This takes seconds, and meanwhile the pages wait in line instead of being turned away.
             let trouble = carry_out(state,"$home/altar",Order { verb: "agents" })
             if !trouble.is_empty() { std.sys.Stdio.eprintln(trouble) }
@@ -169,4 +179,11 @@ test "operators can direct jobs but only owners can change settings and merge" {
     assert may_order(.Some("worker"),p.users,p.operators,"run")
     assert !may_order(.Some("worker"),p.users,p.operators,"unknown")
     assert !may_order(.None,p.users,p.operators,"run")
+}
+
+
+test "only managed web servers notify systemd" {
+    assert post_of(["--systemd","--port","8790","--user","owner"]) is .Some(p) && p.systemd
+    assert post_of(["--port","8790","--user","owner"]) is .Some(q) && !q.systemd
+    assert post_of(["--systemd","--port","8790","--operator","worker"]) is .None
 }
