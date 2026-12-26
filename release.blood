@@ -5,6 +5,7 @@ namespace altar
 pub struct Provenance {
     pub job: str, pub version: str, pub commit: str, pub base: str, pub branch: str,
     pub merged_at: u64, pub validated_at: u64, pub blood: str, pub rules: u64,
+    pub integrated_checks: Vec<str>, pub integrated_assay_sha256: str,
     pub assay_sha256: str, pub outcome: str,
 }
 
@@ -36,7 +37,19 @@ priv fn validate_release(j: Job, tools: Tools) -> Provenance needs { std.sys.Clo
         (v.outcome == "ask" && j.approval_reason.trim().is_empty()) {
         fail Broken { why: "post-merge evidence differs from the approved judgment" }
     }
-    Provenance { job: j.id.clone(), version: "", commit: j.commit.clone(), base: j.base.clone(), branch: j.into.clone(),
+    // The original gate deliberately uses the base configuration. Newly adopted
+    // checks must also pass before publishing a release.
+    let integrated_checks = v.passed.clone()
+    let integrated_assay_sha256 = v.subject.assay_sha256.clone()
+    if gate_file(j.repo, j.base)? != gate_file(j.repo, j.commit)? {
+        let active = run_gate(j.repo, j.commit, j.commit, tools, "")?
+        if active.outcome != "pass" || active.subject.policy != v.subject.policy {
+            fail Broken { why: "integrated project rules did not pass: ${std.text.join(active.fails, "; ")} ${std.text.join(active.asks, "; ")}" }
+        }
+        integrated_checks = active.passed.clone()
+        integrated_assay_sha256 = active.subject.assay_sha256.clone()
+    }
+    Provenance { integrated_checks, integrated_assay_sha256, job: j.id.clone(), version: "", commit: j.commit.clone(), base: j.base.clone(), branch: j.into.clone(),
         merged_at: j.merged_at, validated_at: now(), blood: v.subject.blood.clone(), rules: v.subject.rules,
         assay_sha256: v.subject.assay_sha256.clone(), outcome: v.outcome.clone() }
 }
@@ -84,6 +97,12 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
         }
     }
     checked(["/usr/bin/sh", "-c", PACKAGE, "package", stage.clone()])?
+    let bound = tools.clone()
+    bound.spec = j.spec.clone()
+    let .Some(old) = j.merge_verdict else { fail Broken { why: "missing merge evidence" } }
+    std.sys.Fs.make_dir_all("$stage/recheck")?
+    let fresh = subject(j.repo, j.commit, j.base, bound, "$stage/recheck")?
+    if fresh != old.subject { fail Broken { why: "release inputs changed during build" } }
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let current = load_job(state, id)?
         integrated(current)?

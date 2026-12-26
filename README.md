@@ -334,7 +334,7 @@ Use `altar delivery JOB delivered --reason "Staging smoke passed"` after a merge
 
 ## Local releases
 
-For a merged single-executable Blood project, `altar release JOB VERSION` reruns the gate on the exact integrated commit and its original base. Altar compares the result to the evidence recorded at merge. It refuses changed evidence, a moved target branch, a reported revert, a duplicate version or a legacy job without the merge snapshot. Rejudging cannot replace the merge snapshot.
+For a merged single-executable Blood project, `altar release JOB VERSION` reruns the gate on the exact integrated commit and its original base. Altar compares the result to the evidence recorded at merge. If the project rules changed in the merge, the integrated commit must also pass the newly adopted rules. It refuses changed evidence, a moved target branch, a reported revert, a duplicate version or a legacy job without the merge snapshot. Rejudging cannot replace the merge snapshot.
 
 The command builds offline in a fresh sandbox and prints the versioned directory under the Altar state folder. It contains the program, package manifest, lockfile if present, ELF dynamic dependency information, SHA-256 checksums and provenance linking the artifact to its job, commit, base and toolchain. The bundle omits the prompt, acceptance scripts and operator credentials. This supports Linux ELF executables with a root package and a default entry point. Multi-program installations such as Altar's own desk and web assets need separate packaging.
 

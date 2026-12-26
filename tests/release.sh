@@ -23,6 +23,8 @@ git commit -qm base
 base=$(git rev-parse HEAD)
 git switch -qc altar/demo
 echo '// candidate' >> lib.blood
+echo '{"checks":[{"name":"adopted","run":"test -f main.blood"}]}' > altar.json
+git add altar.json
 git commit -qam candidate
 candidate=$(git rev-parse HEAD)
 git switch -q main
@@ -54,6 +56,7 @@ python3 - "$bundle" "$candidate" <<'PY'
 import json, sys, pathlib
 p = json.loads((pathlib.Path(sys.argv[1]) / "provenance.json").read_text())
 assert p['commit'] == sys.argv[2] and p['version'] == 'v1' and p['job'] == 'demo'
+assert p['integrated_checks'] == ['adopted']
 assert p['outcome'] == 'ask' and p['validated_at'] >= p['merged_at']
 PY
 expect_code 2 release demo v1
