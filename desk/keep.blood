@@ -66,6 +66,7 @@ pub fn desk_restore(handle: u64, data: [u8]) -> bool {
     true
 }
 
+/// Reloading restores the selected job, tab and draft without replaying a pending action.
 test "a page comes back as it was, but not in the middle of an order" {
     let p = page_open(390.0,760.0,true)
     let prefs = Prefs {}

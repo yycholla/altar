@@ -287,6 +287,7 @@ priv fn redact_log(path: str, token: str) -> str needs { std.sys.Fs } fails { st
     safe
 }
 
+/// Polling waits for the rest of a partial line, and redaction masks the secret in both the returned text and the saved log.
 test "log polling resumes at a complete line and redaction preserves offsets" {
     provide { std.sys.MemFs } {
         std.sys.write_text("/log", "one\ntw")?

@@ -14,6 +14,7 @@ priv fn bench(status: str, outcome: str) -> Desk {
 
 priv fn bar() -> ui.Id { main_id().child("bar") }
 
+/// A merge requires an eligible verdict and a second click to confirm the action.
 test "only a job that may merge offers it, and it asks once more" {
     provide { std.sys.Host, Grammar } {
         for (outcome,offered) in [("pass",true),("ask",true),("fail",false),("",false)] {
@@ -36,6 +37,7 @@ test "only a job that may merge offers it, and it asks once more" {
     }
 }
 
+/// If submission fails, the user can edit and resend the original draft.
 test "a message that altar did not take stays in its field" {
     provide { std.sys.Host, Grammar } {
         let s = bench("running","")
@@ -52,6 +54,7 @@ test "a message that altar did not take stays in its field" {
     }
 }
 
+/// Editing line breaks and switching away from the composer must preserve the full draft.
 test "a message keeps its text when it is typed, split, joined and left for a while" {
     provide { std.sys.Host, Grammar } {
         let s = bench("stopped","")
@@ -78,6 +81,7 @@ test "a message keeps its text when it is typed, split, joined and left for a wh
     }
 }
 
+/// A reader can follow the conversation across jobs without losing earlier messages.
 test "follow-ups are one chat" {
     let s = bench("committed","fail")
     let next = Job { id: "b", after: "a", task: "Repair it", ..s.rows[0].job.clone() }
@@ -85,6 +89,7 @@ test "follow-ups are one chat" {
     assert chats(s.rows) == [0u64] && chain(s.rows,"b") == ["a","b"] && chat_name(s,"b") == "Add a thing"
 }
 
+/// Changing preferences must send the selected value without disturbing a draft in progress.
 test "the settings send what is clicked, and leaving them leaves the message alone" {
     provide { std.sys.Host, Grammar } {
         for wide in [1360.0f32,390.0] {
@@ -120,6 +125,7 @@ test "the settings send what is clicked, and leaving them leaves the message alo
     }
 }
 
+/// On desktop and phone layouts, reviewers can see descriptions and retry a failed test from its open row.
 test "the gate's page shows every rule and test, and opens what needs a look" {
     let report = GateReport { began: 10, ended: 72, blood: "blood 0", rules: [
         Rule { name: "Lint", state: "pass", said: "nothing to say", run: "blood lint" }
@@ -174,6 +180,7 @@ test "the gate's page shows every rule and test, and opens what needs a look" {
     }
 }
 
+/// Opening the gate starts one request and a late response for another job cannot replace the current report.
 test "a report is asked for only while its page is open, and once" {
     let s = bench("committed","pass")
     let job = s.rows[0].job.clone()
@@ -195,6 +202,7 @@ test "a report is asked for only while its page is open, and once" {
     assert s.report.rules.is_empty()
 }
 
+/// A rerun must not inflate the project’s first-pass rate or pull in work from another repository.
 test "project summary uses the first verdict and only finished attempts on this project" {
     let s = bench("merged","pass")
     s.rows[0].job.first_outcome = "fail"
@@ -205,6 +213,7 @@ test "project summary uses the first verdict and only finished attempts on this 
     assert project_summary(bench("running","").rows,"/p/thing") == "No completed attempts yet."
 }
 
+/// Release and evidence controls must stay unavailable to users without owner permissions.
 test "merged gate controls start a release and record evidence only for owners" {
     for wide in [1360.0f32,390.0] {
         let s = bench("merged","pass")
@@ -238,6 +247,7 @@ test "merged gate controls start a release and record evidence only for owners" 
         assert s.version.value.is_empty() && s.evidence.value.is_empty() && !s.publishing
     }
 }
+/// Project settings show where a rule came from and allow an override to revert to the global default.
 test "project instructions, inheritance and policy provenance" {
     let s = bench("merged","pass")
     s.setup = true
@@ -251,6 +261,7 @@ test "project instructions, inheritance and policy provenance" {
     assert origin(p.root.guard,p.project.guard,"lock") == "Root"
 }
 
+/// The agent gets the task text while Altar receives separate requirements to enforce at review time.
 test "new tasks send structured checks and review criteria separately from chat" {
     let s = bench("merged","pass")
     s.open = ""
@@ -267,6 +278,7 @@ test "new tasks send structured checks and review criteria separately from chat"
     assert s.criteria.is_empty()
 }
 
+/// Keeping the target and release in distinct arguments prevents a deployment from confusing the two.
 test "deployment orders use separate environment and version arguments" {
     let o = Order { verb: "deploy", job: "a", text: "v1", key: "staging" }
     assert order_args(o) == .Some(["deploy","a","v1","--environment","staging"])
@@ -274,6 +286,7 @@ test "deployment orders use separate environment and version arguments" {
     assert order_args(o) is .None
 }
 
+/// Review actions must identify the displayed round so feedback stays attached to the right revision.
 test "owners can submit inline comments and approve a manual item in the displayed round" {
     for wide in [1360.0f32,390.0] {
         let s = bench("committed","ask")
@@ -316,6 +329,7 @@ test "owners can submit inline comments and approve a manual item in the display
     }
 }
 
+/// A user can inspect project reports, recover from a failed request and return to a draft.
 test "dashboard opens outside settings and drills into a project's quality, policy and decisions" {
     for wide in [1360.0f32,390.0] {
         let s = bench("merged","pass")

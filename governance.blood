@@ -63,6 +63,7 @@ pub fn compliance(state: str, repo: str) -> Compliance needs { std.sys.Fs } fail
     report
 }
 
+/// A temporary exemption applies only to its original repository and base before its expiry time.
 test "exceptions expire at the boundary and never travel to another base or project" {
     let root = Policy { checks: [Check { name: "build", run: "make" }], exceptions: [Exception { repo: "/p", base: "b", check: "build", reason: "incident", expires: 20 }] }
     assert effective_policy(scoped(root,"/p","b",19),Project {})?.checks[0].skip.contains("incident")

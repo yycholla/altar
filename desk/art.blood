@@ -506,6 +506,7 @@ priv fn omen(mut c: ui.canvas.Ctx, beat: u64, stage: Stage) {
 
 priv fn bone(light: f32) -> ui.Color { ui.Color.srgb(246,241,232,light) }
 
+/// Compares the rendered illustrations and checks that each leaves open space around its red accents.
 test "every plate is distinct, mostly open and carries red" {
     let known: Vec<Vec<u8>> = []
     for p in PLATES {

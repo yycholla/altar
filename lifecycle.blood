@@ -80,6 +80,7 @@ pub fn Job.clear_verdict(mut j: Job) {
     j.passed = []
 }
 
+/// Stale records must not consume job slots, and recovery must leave active owners in control.
 test "admission counts only live jobs and recovery refuses a living owner" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("altar-recover")?

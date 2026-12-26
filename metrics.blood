@@ -66,6 +66,7 @@ pub fn metrics(state: str, repo: str) -> Metrics needs { std.sys.Fs } fails { st
     m
 }
 
+/// Project statistics must use the original decision even after a rerun and ignore incomplete or unrelated attempts.
 test "metrics preserve first judgment and exclude unrelated and unfinished work" {
     provide { std.sys.MemFs } {
         let j = Job { id: "a", repo: "/p", base: "base", commit: "c", branch: "b", status: "committed", task: "x", why: "", turns: 1, cost_usd: 0.5 }
@@ -132,6 +133,7 @@ pub fn Job.observe(mut j: Job, v: Verdict) {
     j.observed = v.observations.clone()
 }
 
+/// A result flip signals instability only when the same job was judged under equivalent conditions.
 test "only comparable reruns identify unstable checks and tests" {
     let j = Job { id: "a", repo: "/p", base: "b", commit: "c", branch: "b", status: "committed", task: "x", why: "", turns: 1, cost_usd: 0.5 }
     let r = GateReport { rules: [Rule { name: "build", about: "", run: "make", state: "pass" }], tests: [TestRun { name: "tiny", state: "fail" }] }

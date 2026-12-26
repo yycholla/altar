@@ -196,6 +196,7 @@ priv fn line_up(mut s: Desk) {
     if !same { s.parts = [Part { id: id.clone() } for id in ids]; s.grown += 1 }
 }
 
+/// Only recognized actions with valid inputs may turn into CLI arguments.
 test "an order becomes the arguments of altar, and nonsense becomes nothing" {
     let o = Order { verb: "run", text: "--help me", repo: "/p", budget: "2", minutes: "30" }
     assert order_args(o) == Option.Some(["run"," --help me","--budget","2","--minutes","30","--repo","/p"])
@@ -212,6 +213,7 @@ test "an order becomes the arguments of altar, and nonsense becomes nothing" {
     }
 }
 
+/// A failed refresh must leave the most recent successful diff on screen.
 test "live changes replace older ones, and a look that failed keeps them" {
     let p = page_open(390.0,760.0,true)
     let job = std.json.decode<Job>("{\"id\":\"one\",\"repo\":\"/p\",\"base\":\"b\",\"task\":\"x\",\"status\":\"running\",\"why\":\"\",\"branch\":\"\",\"commit\":\"\",\"cost_usd\":0.0,\"turns\":0,\"into\":\"main\"}")?
@@ -236,6 +238,7 @@ priv fn valid_version(name: str) -> bool {
     true
 }
 
+/// Invalid release paths or delivery evidence must be rejected before the CLI runs.
 test "release and delivery orders validate paths, outcomes and evidence" {
     let o = Order { verb: "release", job: "a", text: "v2.1" }
     assert order_args(o) == .Some(["release","a","v2.1"])

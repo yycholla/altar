@@ -298,6 +298,7 @@ pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 
     p.surface.copy_surfaces(mut out[0..len])
 }
 
+/// A pending request blocks duplicate submissions and a failed request restores the draft.
 test "the page sends one order at a time, and gives the message back if it fails" {
     let p = page_open(390.0,760.0,true)
     page_take(mut p,Look { now: 5 })

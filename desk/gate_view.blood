@@ -278,6 +278,7 @@ priv fn facts(s: Desk, r: Row) -> str {
     out
 }
 
+/// A period inside a test title must survive when the gate separates the title from its namespace.
 test "a name comes apart where its title begins" {
     assert split_name("app.lib_tests.reads a.b and c") == ("app.lib_tests", "reads a.b and c")
     assert split_name("t.one") == ("t", "one") && split_name("plain") == ("", "plain")

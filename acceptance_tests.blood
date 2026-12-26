@@ -1,5 +1,6 @@
 namespace altar.acceptance_tests
 
+/// An allowed folder excludes similarly named siblings and denied subfolders. The agent sees the goal without the private check command.
 test "scope is path-aware and exclusions win, while the agent sees only behavior" {
     let a = altar.acceptance(r#"{"allow":["src"],"deny":["src/vendor"],"checks":[{"name":"prints help","run":"private-oracle"}],"review":["wording"]}"#)?
     assert a.brief().contains("prints help") && !a.brief().contains("private-oracle")
@@ -11,6 +12,7 @@ test "scope is path-aware and exclusions win, while the agent sees only behavior
     assert f.passed == ["acceptance: prints help"]
 }
 
+/// A task cannot request host access, escape its scope or weaken a required acceptance check.
 test "invalid or privileged acceptance requirements are refused" {
     for text in [r#"{}"#, r#"{"review":["a"],"allow":["../x"]}"#, r#"{"review":["a","a"]}"#, r#"{"checks":[{"name":"a","skip":"no"}]}"#, r#"{"checks":[{"name":"a","run":"true","reads":["/"]}]}"#, r#"{"checks":[{"name":"a","run":"true","block":false}]}"#, r#"{"reviews":["typo"]}"#] {
         assert (try altar.acceptance(text)) is .Err(_)

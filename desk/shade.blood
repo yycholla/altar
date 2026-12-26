@@ -122,6 +122,7 @@ priv fn tone_color(tone: u8, plain: ui.Color, bright: bool) -> ui.Color {
 
 priv fn lift(n: u64, bright: bool) -> u8 { (if bright { n+(255-n)*2/5 } else { n }).to_u8() }
 
+/// Highlighting must handle multiline strings and incomplete Blood source while an agent edits it.
 test "Blood code gets its tones, also in a string over several lines and in half a file" {
     provide { Grammar } {
         assert shade(["pub fn main() {}"],"blood") == ["b7h4"]
@@ -133,6 +134,7 @@ test "Blood code gets its tones, also in a string over several lines and in half
     }
 }
 
+/// Each supported parser must recognize meaningful tokens in a sample of its language.
 test "each language gets its tones" {
     provide { Grammar } {
         // A language whose package is missing stays plain, so this also says which one to install.
@@ -149,6 +151,7 @@ test "each language gets its tones" {
     }
 }
 
+/// The highlighter uses the file name first and falls back to the interpreter line for scripts.
 test "a file's name says its language, or else its first line" {
     for (path,language) in [("a/b.blood","blood"),("a.b/C.PY","python"),("x.test.tsx","tsx"),("a.d.ts","typescript"),(".bashrc","bash"),("a.json","json"),("a.md",""),("Makefile",""),("a.py/x",""),("",""),("a/","")] {
         assert language_of(path,"let a = 1") == language
@@ -156,6 +159,7 @@ test "a file's name says its language, or else its first line" {
     assert language_of("desk/build","#!/bin/bash") == "bash" && language_of("x","#!/usr/bin/env python3") == "python" && language_of("x","# nothing") == ""
 }
 
+/// Reviewers get syntax colors on both sides of a supported diff while unknown formats stay plain.
 test "only files in a known language are shaded, both versions of them" {
     provide { Grammar } {
         let all = shade_files("diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n-let\n+fn\ndiff --git a/y.blood b/y.blood\n--- a/y.blood\n+++ b/y.blood\n@@ -1 +1 @@\n-const A: u64 = 1\n+// gone\n")
@@ -163,6 +167,7 @@ test "only files in a known language are shaded, both versions of them" {
     }
 }
 
+/// A malformed color code must not break rendering when spans overlap line annotations.
 test "tones cross the marks of a line, and a wrong code does no harm" {
     let parts = dye([Piece { text: "let a", changed: false },Piece { text: "bc = 1", changed: true }],"b3a7f1")
     assert [p.text.clone() for p in parts] == ["let"," a","bc = ","1"]

@@ -58,6 +58,7 @@ priv fn job_with(h: altar.Harness, script: str, limit_ns: u64, meanwhile: str, l
     }
 }
 
+/// An agent’s edits must land on a separate branch so the original checkout remains available.
 test "a change becomes a commit on its own branch" {
     provide { std.sys.Host } {
         let r = job("echo two > a.txt; echo new > b.txt; $DONE", MINUTE)?
@@ -69,6 +70,7 @@ test "a change becomes a commit on its own branch" {
     }
 }
 
+/// Empty files created incidentally by Claude Code must stay out of the submitted change.
 test "empty files left by Claude Code are not committed" {
     provide { std.sys.Host } {
         let r = job("touch .env package.json; mkdir sub; touch sub/keep; : > a.txt; $DONE", MINUTE)?
@@ -76,6 +78,7 @@ test "empty files left by Claude Code are not committed" {
     }
 }
 
+/// A successful run with no edits must leave the repository history alone.
 test "no change makes no commit" {
     provide { std.sys.Host } {
         let r = job("touch .env; $DONE", MINUTE)?
@@ -83,6 +86,7 @@ test "no change makes no commit" {
     }
 }
 
+/// An agent that reports failure must not publish its unfinished edits.
 test "an error result makes no commit" {
     provide { std.sys.Host } {
         let r = job(r#"echo two > a.txt; echo '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key","num_turns":1}'"#, MINUTE)?
@@ -90,6 +94,7 @@ test "an error result makes no commit" {
     }
 }
 
+/// The job deadline must end a stalled agent without waiting for a reply.
 test "an agent that never ends is stopped" {
     provide { std.sys.Host } {
         let r = job("echo two > a.txt; sleep 300", 2_000_000_000)?
@@ -98,6 +103,7 @@ test "an agent that never ends is stopped" {
     }
 }
 
+/// A user can steer an active job without restarting the agent or losing the message.
 test "a message reaches the agent while it works" {
     provide { std.sys.Host } {
         let r = job_with(.Claude, "read -r task; read -r more; echo \"$$more\" > a.txt; $DONE", MINUTE, "echo '[\"Use tabs\"]' > inbox.json")?
@@ -117,6 +123,7 @@ echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
 read -r end || echo closed >> a.txt
 "#
 
+/// The Codex session must process both the initial request and the follow-up before finishing.
 test "Codex gets its task and a message, and ends when it has answered both" {
     provide { std.sys.Host } {
         let r = job_with(.Codex, CODEX, MINUTE, "echo '[\"Use tabs\"]' > inbox.json")?
@@ -125,6 +132,7 @@ test "Codex gets its task and a message, and ends when it has answered both" {
     }
 }
 
+/// Spending the available budget must end the pi session before it can continue working.
 test "pi is stopped when its budget is spent" {
     provide { std.sys.Host } {
         let script = r#"
@@ -136,6 +144,7 @@ sleep 300"#
     }
 }
 
+/// Reading a credential from a mounted file must not allow the agent to publish it in a change.
 test "a login that an agent reads from its file is not committed" {
     provide { std.sys.Host } {
         let script = r#"
@@ -147,6 +156,7 @@ echo '{"type":"agent_settled"}'"#
     }
 }
 
+/// Stopping a job must keep any partial work off the project’s branches.
 test "a stopped agent leaves no commit" {
     provide { std.sys.Host } {
         let r = job_with(.Claude, "echo two > a.txt; sleep 300", MINUTE, "touch stop")?
@@ -155,6 +165,7 @@ test "a stopped agent leaves no commit" {
     }
 }
 
+/// A merge must refuse stale approval if either the reviewed change or its target has moved.
 test "a job merges only as judged, onto the base it was judged on" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("altar-merge")?
@@ -211,6 +222,7 @@ test "a job merges only as judged, onto the base it was judged on" {
     }
 }
 
+/// Altar must detect an unsupported project before spending time on an agent run.
 test "a project that the gate can't judge is refused before an agent starts" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("altar-other")?
@@ -232,6 +244,7 @@ test "a project that the gate can't judge is refused before an agent starts" {
     }
 }
 
+/// A follow-up must retain earlier edits and compare the cumulative change with the original starting point.
 test "a follow-up goes on from the last files, and is judged from the first base" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("altar-follow")?
@@ -286,6 +299,7 @@ test "a follow-up goes on from the last files, and is judged from the first base
     }
 }
 
+/// Reviewers can see modified and new files without adding objects to the project or exposing ignored files.
 test "a working agent's changes show without touching the repository" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("altar-diff")?
@@ -328,6 +342,7 @@ priv fn refusal(state: str, approved: bool) -> str needs { std.sys.Env, std.sys.
     }
 }
 
+/// Altar must build the commit from the submitted files independently of the agent’s Git metadata.
 test "the agent's own Git folder is not used" {
     provide { std.sys.Host } {
         let r = job("mv .git /tmp/old; echo junk > .git; echo two > a.txt; $DONE", MINUTE)?
@@ -335,6 +350,7 @@ test "the agent's own Git folder is not used" {
     }
 }
 
+/// An embedded repository must stop publication before Altar creates a branch.
 test "a nested Git folder is refused" {
     provide { std.sys.Host } {
         let r = job("mkdir -p sub/.git; echo two > a.txt; $DONE", MINUTE)?
@@ -343,6 +359,7 @@ test "a nested Git folder is refused" {
     }
 }
 
+/// If a secret appears in the proposed files, the job must fail before the change reaches Git.
 test "a leaked login is not committed" {
     provide { std.sys.Host } {
         let r = job("echo \"x$$CLAUDE_CODE_OAUTH_TOKEN\" > a.txt; $DONE", MINUTE)?
@@ -351,6 +368,7 @@ test "a leaked login is not committed" {
     }
 }
 
+/// The sandbox must run without elevated capabilities and expose only the loopback network interface.
 test "the agent has no privileges and no other way out" {
     provide { std.sys.Host } {
         let script = r#"
@@ -365,6 +383,7 @@ ls /home; test -e /run && echo run; head -n 1 | grep -o 'Change a.txt'
     }
 }
 
+/// A log that exceeds its limit must stop publication, and normal output must hide credentials.
 test "excess output refuses the job and ordinary logs mask the login" {
     provide { std.sys.Host } {
         let loud = job_with(.Claude, "echo two > a.txt; echo too-long; $DONE", MINUTE, ":", 5)?
@@ -374,6 +393,7 @@ test "excess output refuses the job and ordinary logs mask the login" {
     }
 }
 
+/// Rejudging must preserve job history and costs and keep the previous verdict if the gate cannot finish.
 test "judging again replaces the verdict and nothing else" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("altar-again")?
@@ -421,6 +441,7 @@ priv fn again(state: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
     v.outcome
 }
 
+/// Another repair requires fewer outstanding failures and enough remaining time and money.
 test "repairs require strict progress and a known unspent allowance" {
     let subject = altar.Subject { commit: "c", base: "b", blood: "v", rules: 1, policy: "{}" }
     let old = altar.Verdict { subject, outcome: "fail", fails: ["a", "b"], asks: [], passed: ["build"] }

@@ -2,6 +2,7 @@ namespace altar.proof_tests
 
 priv fn report(code: u8, out: str) -> altar.Run { altar.Run { code: .Some(code), out: out.clone(), err: "" } }
 
+/// A concrete counterexample blocks the change while a lost guarantee or new assumption needs review.
 test "Assay distinguishes lost proofs, new assumptions, unsupported code and counterexamples" {
     let before = altar.proof_report(report(0, "a.f\n  proved    never: overflow\n"), ["a.f"])?
     let now = altar.proof_report(report(2, "a.g\n  UNKNOWN   loop\na.f\n  UNPROVED  overflow\n  REFUSED   trap with a = 4\n  assumes   a.h\n"), ["a.f", "a.g"])?
@@ -14,6 +15,7 @@ test "Assay distinguishes lost proofs, new assumptions, unsupported code and cou
     assert ok.outcome() == .Pass && ok.passed.len() == 1
 }
 
+/// Every requested target needs a result consistent with the verifier’s process status.
 test "Assay requires a complete report and matching exit status" {
     for text in ["", "a.f\n", "a.f\n  assumes   a.g\n", "a.f\n  UNKNOWN   unsupported\n", "a.f\n  other   result\n", "wrong\n  proved    ok\n"] {
         assert (try altar.proof_report(report(0, text), ["a.f"])) is .Err(_)
@@ -22,6 +24,7 @@ test "Assay requires a complete report and matching exit status" {
     assert (try altar.read_project(r#"{"prove":["--help"]}"#)) is .Err(_)
 }
 
+/// Replacing the verifier must change the recorded identity of the binary used for judgment.
 test "the verdict identifies the exact Assay executable copied for the sandbox" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("altar-verifier")?

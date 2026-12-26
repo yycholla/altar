@@ -59,6 +59,7 @@ priv fn same_lines(a: Vec<Line>, b: Vec<Line>) -> bool {
     true
 }
 
+/// Resizing the composer must preserve the draft and the cursor position within the original text.
 test "wrapping never changes the message, and the caret keeps its place" {
     for text in ["","one","one two three four","averyveryverylongword and more","a\n\n b","ends with space ","zażółć gęślą jaźń","1234567890"] {
         for cols in 4..14 {

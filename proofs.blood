@@ -189,6 +189,7 @@ pub fn regression_tests(claims: Vec<Claim>) -> Vec<str> {
     tests
 }
 
+/// A required second verifier must confirm the finding before the gate can accept it.
 test "required referee fails closed on disagreement or missing output" {
     let t = Tools { home: "", blood: "", packages: "", skill: "", referee: "/referee" }
     let r = Run { out: "p.f\n  proved   safe\n", err: "", code: .Some(0) }
@@ -213,6 +214,7 @@ pub fn check_coverage(claims: Vec<Claim>, minimum: u64, mut f: Findings) {
     f.rules.push(Rule { name: "Proof coverage", about: message, state: if ok { "pass" } else { "fail" } })
 }
 
+/// Generated regression tests must reproduce negative numbers and truth values from the failing inputs.
 test "regression snippets retain signed and Boolean literals" {
     let cases = regression_tests([Claim { function: "tiny.probe", status: "REFUSED", detail: "trap with n = -2, flag = false" }])
     assert cases.len() == 1 && cases[0].contains("tiny.probe(-2, false)")
@@ -231,6 +233,7 @@ pub fn adopt(repo: str, verdict: Verdict, index: u64) -> str needs { std.sys.Pro
     path
 }
 
+/// A proof threshold needs actual evidence and must not credit assumptions as verified claims.
 test "coverage excludes assumptions and requires nonempty evidence" {
     let f = Findings { fails: [], asks: [] }
     let claims: Vec<Claim> = [Claim { function: "p.f", status: "proved", detail: "" }, Claim { function: "p.f", status: "assumes", detail: "" }, Claim { function: "p.f", status: "UNKNOWN", detail: "" }]

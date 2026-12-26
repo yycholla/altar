@@ -23,8 +23,10 @@ priv fn clean() -> altar.Evidence {
     }
 }
 
+/// Complete evidence with no failures or review requests should allow an automatic pass.
 test "a clean change passes" { assert altar.judge(clean()).outcome() == .Pass }
 
+/// A compiler error, lint warning or interrupted command must explain why the gate stopped.
 test "each failed command fails the change" {
     let a = clean()
     a.check = answer(1, "bad type")
@@ -37,6 +39,7 @@ test "each failed command fails the change" {
     assert altar.judge(c).fails == ["blood check: it was stopped"]
 }
 
+/// An exit code of zero cannot compensate for missing or invalid test evidence.
 test "a success status without a full report is not a pass" {
     let e = clean()
     for out in ["", "{}", "{\"choices\":[]}", "{\"choices\":[{\"name\":\"t.one\"}],\"refusals\":[\"x\"],\"picked\":1,\"passed\":1,\"omitted\":0}"] {
@@ -45,6 +48,7 @@ test "a success status without a full report is not a pass" {
     }
 }
 
+/// The gate needs a nonempty suite with every selected case accounted for and passing.
 test "no tests, a failed test and an omitted test fail" {
     let e = clean()
     e.base_tests = answer(2, report([]))
@@ -56,18 +60,21 @@ test "no tests, a failed test and an omitted test fail" {
     assert altar.judge(e).fails == ["1 of 1 tests passed"]
 }
 
+/// Individual test results must support the reported pass count before a change can merge.
 test "a test that never ran fails even when the totals look right" {
     let e = clean()
     e.tests = answer(0, "{\"choices\":[{\"name\":\"t.one\",\"observation\":null}],\"refusals\":[],\"picked\":1,\"passed\":1,\"omitted\":0}")
     assert altar.judge(e).fails == ["test failed: t.one"]
 }
 
+/// Comparing test names catches removals even when the candidate adds more tests than it deletes.
 test "a test that disappears fails even when the count grows" {
     let e = clean()
     e.tests = answer(0, report(["t.two", "t.three", "t.four"]))
     assert altar.judge(e).fails == ["test is gone: t.one"]
 }
 
+/// Reviewers should be asked only about permissions the package did not already need.
 test "new access asks, known access does not" {
     let e = clean()
     e.map = sigs("fn f() needs { std.sys.Net, std.sys.Fs } fails { E }", "app.f")
@@ -75,6 +82,7 @@ test "new access asks, known access does not" {
     assert altar.judge(e).asks == ["app now needs std.sys.Net"]
 }
 
+/// A program with no explicit capability limits needs review even when its other checks pass.
 test "a program without caps asks" {
     let e = clean()
     e.map = sigs("fn main()", "app.main")
@@ -84,6 +92,7 @@ test "a program without caps asks" {
     assert altar.judge(e).outcome() == .Pass
 }
 
+/// Missing baseline evidence must prompt review because the gate cannot establish what changed.
 test "an unreadable base asks" {
     let e = clean()
     e.base_tests = answer(1, "")
@@ -91,6 +100,7 @@ test "an unreadable base asks" {
     assert altar.judge(e).asks.len() == 2
 }
 
+/// A blocking failure must still prevent a merge when guarded edits also need approval.
 test "guarded files ask and failure wins over asking" {
     let e = clean()
     e.changed = ["package.blood", "x/package.lock", "workspace.blood", "blood-lint.json", "my_package.blood"]
@@ -100,12 +110,14 @@ test "guarded files ask and failure wins over asking" {
     assert altar.judge(e).outcome() == .Fail
 }
 
+/// A checked-in compiler store could supply stale results, so the gate rejects it.
 test "a committed store fails" {
     let e = clean()
     e.files = ["app/.blood/pkgs/x"]
     assert altar.judge(e).outcome() == .Fail
 }
 
+/// Comments, string literals, dependencies and test permissions cannot stand in for package capabilities.
 test "only a package's own caps count" {
     assert altar.declares_caps("Package {\n    name: \"a\"\n    caps: []\n}")
     assert !altar.declares_caps("Package { deps: [Dep { name: \"h\", caps: [.Net] }] }")
@@ -114,6 +126,7 @@ test "only a package's own caps count" {
 
 priv fn broken(text: str) -> str { altar.read_project(text) catch { altar.Broken { why } => return why }; "" }
 
+/// Typos, duplicate checks, unsafe paths and invalid limits must surface as configuration errors.
 test "a gate file with a mistake is refused" {
     assert broken("{}") == "" && broken("{\"checks\":[{\"name\":\"a\",\"run\":\"true\"}],\"guard\":[\"tools\"]}") == ""
     assert broken("{\"cheks\":[]}") != ""
@@ -125,6 +138,7 @@ test "a gate file with a mistake is refused" {
     assert broken("{\"guard\":[\"tools/*\"]}").contains("guard")
 }
 
+/// Editing protected paths or either gate file needs review, while invalid configuration blocks the change.
 test "guarded paths and the gate file ask, and a broken gate file fails" {
     let e = clean()
     e.project.guard = ["tools/", "bench.txt"]
@@ -134,6 +148,7 @@ test "guarded paths and the gate file ask, and a broken gate file fails" {
     assert altar.judge(e).outcome() == .Fail
 }
 
+/// The report must distinguish a blocking error from an advisory failure or an explicitly skipped check.
 test "a check that fails stops the merge, asks, or was not run" {
     let p = altar.read_project("{\"checks\":[{\"name\":\"good\",\"run\":\"a\"},{\"name\":\"live\",\"skip\":\"needs Docker\"},{\"name\":\"slow\",\"run\":\"b\",\"block\":false},{\"name\":\"bad\",\"run\":\"c\"}]}")?
     let f = altar.Findings { fails: [], asks: [] }
@@ -146,6 +161,7 @@ test "a check that fails stops the merge, asks, or was not run" {
     assert g.passed.is_empty() && g.fails.len() == 2
 }
 
+/// Combining profiles must preserve mandatory checks without duplicates or project overrides.
 test "profiles combine mandatory rules once and reject shadowing" {
     let cli = altar.Project { profiles: ["cli", "server"] }
     let root = altar.Policy { profiles: ["cli"], bundles: [altar.Bundle { name: "server", checks: [altar.Check { name: "load", run: "test -f load" }] }] }
@@ -159,6 +175,7 @@ test "profiles combine mandatory rules once and reject shadowing" {
     assert (try altar.combine(root, cli)) is .Err(_)
 }
 
+/// Reviewers need to see public API changes and native code edits that can affect library consumers.
 test "a library asks about changed public signatures and native code" {
     let e = clean()
     e.project = altar.combine(altar.Policy {}, altar.Project { profiles: ["library"] })?
@@ -169,6 +186,7 @@ test "a library asks about changed public signatures and native code" {
     assert altar.judge(e).asks == ["native code changed: native.c", "public signature removed or changed: app.f"]
 }
 
+/// Each built-in rule must appear exactly once with a status consistent with the overall decision.
 test "a report has every rule once, and none disagrees with the verdict" {
     let e = clean()
     let good = altar.judge(e)
@@ -192,6 +210,7 @@ priv fn uncompiled() -> altar.Findings {
     altar.judge(e)
 }
 
+/// Reviewers need current source, prior code for edits and base locations for deleted tests.
 test "a report shows each test with its text and what the commit did to it" {
     let e = clean()
     e.tests = answer(0, report(["t.one", "t.two", "t.same"]))
@@ -205,11 +224,13 @@ test "a report shows each test with its text and what the commit did to it" {
     assert f.tests[0].text.ends_with("assert 2 == 2\n}") && f.tests[0].before.contains("1 == 1") && f.tests[2].before.is_empty()
 }
 
+/// An escaped quotation mark inside a title must not cut off the name used to find its source.
 test "a title may have quotes in it" {
     let found = altar.tests_in([("a.blood", "namespace t\ntest \"says \\\"hi\\\"\" { assert true }\n")])
     assert found.contains("t.says \"hi\"")
 }
 
+/// Only runnable checks may request a private PostgreSQL instance, and duplicate or unknown services are rejected.
 test "services only run on executable checks" {
     let p = altar.read_project(r#"{"checks":[{"name":"db","run":"psql","services":["postgres"]}]}"#)?
     assert p.checks[0].services == ["postgres"]
@@ -230,6 +251,7 @@ test "check descriptions are optional and preserve rule details" {
     assert !broken(r#"{"checks":[{"name":"build","description":42,"run":"make"}]}"#).is_empty()
 }
 
+/// The report uses current documentation for surviving tests and base documentation for removals without treating comment edits as code changes.
 test "test descriptions follow the reported revision and leave the code unchanged" {
     let e = clean()
     e.tests = answer(0, report(["t.one", "t.two"]))

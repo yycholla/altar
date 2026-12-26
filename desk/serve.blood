@@ -151,12 +151,14 @@ pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host, Grammar } {
     0
 }
 
+/// Access requires an exact match on the user list, even when another address shares the same prefix.
 test "only the named people get in" {
     let users: Vec<str> = ["ada@example.com"]
     assert allowed(.Some("ada@example.com"),users)
     for other in [Option<str>.None,.Some(""),.Some("bob@example.com"),.Some("ADA@example.com.evil")] { assert !allowed(other,users) }
 }
 
+/// The web server checks each action against the caller’s role and rejects unknown actions.
 test "operators can direct jobs but only owners can change settings and merge" {
     let .Some(p) = post_of(["--port","8790","--user","owner","--operator","worker"]) else { assert false; return }
     for verb in ["merge","set","add","forget","release","delivery"] {

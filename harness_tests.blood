@@ -6,6 +6,7 @@ priv fn worker(h: altar.Harness) -> altar.Agent {
 
 priv fn heard(mut t: altar.Talk, lines: Vec<str>) { for l in lines { t.hear(l) } }
 
+/// Intermediate replies must keep the Claude Code session active while reported charges accumulate.
 test "Claude Code rests only after its last answer, and its costs add up as it says" {
     let t = altar.Talk { harness: .Claude }
     assert !t.resting(1)
@@ -19,6 +20,7 @@ test "Claude Code rests only after its last answer, and its costs add up as it s
     assert t.said == "Two" && t.turns == 3 && t.cost_usd == 0.75
 }
 
+/// Codex must receive queued input through the correct request for an idle or active turn.
 test "Codex gets a message when it can take one, as a new turn or into the one at work" {
     let a = worker(.Codex)
     let t = altar.Talk { harness: .Codex }
@@ -39,6 +41,7 @@ test "Codex gets a message when it can take one, as a new turn or into the one a
     assert t.refused == [1u64] && t.resting(2) && (t.pass(a, 2, "More") ?? "").contains("turn/start")
 }
 
+/// The job summary must recover the final response, token usage and failure details from Codex events.
 test "Codex's log gives its last word, its tokens and its errors" {
     let done = [
         "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"text\":\"All done.\"}}}",
@@ -54,6 +57,7 @@ test "Codex's log gives its last word, its tokens and its errors" {
     assert t.broken.contains("no such model")
 }
 
+/// A running pi session can accept guidance while its events supply the job’s spending total.
 test "pi steers while it works, and its log gives the cost" {
     let a = worker(.Pi)
     let t = altar.Talk { harness: .Pi }
@@ -71,6 +75,7 @@ test "pi steers while it works, and its log gives the cost" {
     assert !t.ok && t.said == "401"
 }
 
+/// Agent launch options must prevent a sandbox from inheriting personal integrations.
 test "every program starts without the user's connected tools" {
     let codex = altar.agent_args(worker(.Codex))
     for name in ["apps", "plugins", "browser_use", "computer_use"] { assert codex.contains(name) }
@@ -81,6 +86,7 @@ test "every program starts without the user's connected tools" {
     for name in ["--strict-mcp-config", "{\"fastMode\":true}", "--effort", "high"] { assert claude.contains(name) }
 }
 
+/// The model picker needs each provider’s identifiers, defaults and supported effort or speed options.
 test "the programs name their models" {
     let claude = altar.read_models(.Claude, "{\"type\":\"control_response\",\"response\":{\"response\":{\"models\":[{\"value\":\"default\",\"displayName\":\"Default\",\"description\":\"Opus 9 · For all\",\"supportedEffortLevels\":[\"low\"],\"supportsFastMode\":true},{\"value\":\"haiku\",\"displayName\":\"Haiku\"}]}}}") ?? []
     assert claude.len() == 2 && claude[0].id.is_empty() && claude[0].title == "Default, Opus 9" && claude[0].fast && claude[0].efforts == ["low"]
@@ -93,6 +99,7 @@ test "the programs name their models" {
     assert altar.read_models(.Pi, "{\"type\":\"agent_start\"}") is .None
 }
 
+/// Sandbox credentials must omit refresh tokens and unrelated provider keys.
 test "a login goes into the sandbox without what renews it" {
     let codex = altar.slim_codex(std.json.Value.parse("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"AAA\",\"refresh_token\":\"RRR\",\"id_token\":\"III\",\"account_id\":\"x\"}}")?) ?? ""
     assert codex.contains("AAA") && codex.contains("III") && !codex.contains("RRR")
@@ -104,6 +111,7 @@ test "a login goes into the sandbox without what renews it" {
     assert altar.token_end("x.eyJleHAiOjE3OTgyMzE0ODZ9.y") == 1798231486 && altar.token_end("opaque") == 0
 }
 
+/// Saved preferences must reject invalid values and clear incompatible options when switching models.
 test "settings take only what makes sense, and a new model drops what it can't do" {
     let known: Vec<altar.AgentInfo> = [altar.AgentInfo { name: "codex", title: "Codex", models: [altar.Model { id: "a", title: "A", efforts: ["low"] }, altar.Model { id: "b", title: "B", efforts: ["ultra"], fast: true }] }]
     let p = altar.Prefs {}

@@ -164,6 +164,7 @@ pub fn Artifacts.build(a: Artifacts, project: Project) -> Check fails { Broken }
     fail Broken { why: "release must name a required build check without services" }
 }
 
+/// A release must name a real build check and keep its files inside the bundle, clear of reserved metadata.
 test "release outputs cannot escape the bundle or replace metadata" {
     for name in ["../other", "runtime.txt", "app", "-f"] {
         let text = "{\"checks\":[{\"name\":\"build\",\"run\":\"true\"}],\"release\":{\"check\":\"build\",\"programs\":[\"app\"],\"assets\":[\"$name\"]}}"

@@ -58,6 +58,7 @@ pub fn recommendations(mut m: Metrics) {
     if m.unpriced > 0 { m.actions.push("Check missing costs before comparing agents") }
 }
 
+/// Weekly summaries must avoid counting duplicate failures or treating unpriced work as free.
 test "quality reports order weeks, deduplicate failures and exclude unknown prices" {
     let m = Metrics { repo: "/p" }
     let j = Job { id: "a", repo: "/p", base: "", commit: "", branch: "", status: "failed", task: "", why: "", turns: 0, cost_usd: 0.5, started: 1500000 }
@@ -121,6 +122,7 @@ priv fn history(mut m: Metrics, j: Job) {
     }
 }
 
+/// Repeated failures in one attempt count once, and a later revert belongs to the week it happened.
 test "group failures once per attempt and count later reverts in their own week" {
     let j = Job { id: "x", repo: "/p", base: "", branch: "", commit: "", task: "", status: "merged", why: "", cost_usd: 0.0, turns: 0, merged_at: 500000 }
     j.fails = ["Assay one","Assay two"]

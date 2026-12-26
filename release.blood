@@ -197,6 +197,7 @@ pub fn release(state: str, id: str, version: str, tools: Tools) -> str needs { s
     target
 }
 
+/// Version labels must keep release operations inside their job directory and avoid command options.
 test "release names cannot escape or replace a job folder" {
     assert version_ok("1.2.3-rc1") && version_ok("v1")
     assert !version_ok("..") && !version_ok("../other") && !version_ok("") && !version_ok("-f")

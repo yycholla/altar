@@ -166,6 +166,7 @@ priv fn wrap(parts: Vec<Piece>, width: u64) -> Vec<Vec<Piece>> {
     out
 }
 
+/// The review view must reconstruct both file versions and pair corresponding lines.
 test "both versions of a file are read back and aligned" {
     let text = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,4 +1,5 @@\n one\n-two\n+2\n+more\n \n four\ndiff --git a/e b/e\nnew file mode 100644\nindex 0..1\n"
     let files = read_files(text)
@@ -175,22 +176,26 @@ test "both versions of a file are read back and aligned" {
     assert files[0].added == 2 && files[0].removed == 1 && files[1].path == "e" && files[1].note == "New and empty"
 }
 
+/// Patch text embedded in a file must stay part of that file’s diff.
 test "a diff inside a changed file does not start a new one" {
     let files = read_files("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+diff --git a/y b/y\n+--- a/y\n")
     assert files.len() == 1 && files[0].new == ["diff --git a/y b/y","--- a/y"] && files[0].old.is_empty()
 }
 
+/// Folding long unchanged sections must leave enough context around each edit.
 test "only what is far from a change is hidden" {
     let rows = [Pair { left: i, right: i, changed: i == 10 } for i in 0u64..20]
     assert stretches(rows) == [Stretch { from: 0, to: 7, hidden: true },Stretch { from: 7, to: 14, hidden: false },Stretch { from: 14, to: 20, hidden: true }]
 }
 
+/// Highlight individual word edits only when the paired lines are similar enough to compare.
 test "changed words are marked, and unlike lines are not" {
     let marked = pieces("let total = one + 2","let total = one + 3")
     assert marked.len() == 2 && marked[0].text == "let total = one + " && marked[1].text == "2" && marked[1].changed
     assert pieces("completely new","fn other(x: u64)").len() == 1
 }
 
+/// Wrapping a long diff line must keep the highlights attached to the words they describe.
 test "a marked line wraps between words and keeps its marks" {
     let rows = wrap([Piece { text: "one two ", changed: false },Piece { text: "three", changed: true }],8)
     assert rows.len() == 2 && rows[0][0].text == "one two " && rows[1][0].text == "three" && rows[1][0].changed

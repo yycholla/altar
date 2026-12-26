@@ -302,11 +302,13 @@ priv fn find_branches(repo: str) -> Vec<Choice> needs { std.sys.Process } {
     if out.status == .Code(0) { read_branches(out.stdout) } else { [] }
 }
 
+/// The branch picker prioritizes the current checkout and hides temporary job branches.
 test "branches are offered with the checked out one first, and without those of jobs" {
     let list = read_branches(" \tfix\t2 days ago\n \taltar/ab\t1 hour ago\n \tfoundry/cd\t1 hour ago\n*\tmain\t3 days ago\n")
     assert [c.value.clone() for c in list] == ["","fix","main"] && list[0].note == "main" && list[1].note == "2 days ago"
 }
 
+/// Switching repositories clears the previous branch so a task cannot inherit the wrong target.
 test "another project forgets the branch, and a choice closes the list" {
     let s = Desk { state: "", program: "" }
     s.settings = blank_settings("/p/a")
@@ -319,6 +321,7 @@ test "another project forgets the branch, and a choice closes the list" {
     assert setting(s,BRANCH).is_empty() && setting_text(s,PROJECT) == "b" && setting_text(s,2) == "$$2"
 }
 
+/// A delayed response must not overwrite the choices in a newly opened menu.
 test "an offer that comes late is not shown for another list" {
     let s = Desk { state: "", program: "" }
     s.settings = blank_settings("/p/a")
@@ -341,6 +344,7 @@ priv fn stocked() -> Desk {
     s
 }
 
+/// Switching providers restores their model selection and clears unsupported options.
 test "another agent brings its own model, and another model drops what it can't do" {
     let s = stocked()
     heed(mut s,Prefs { agent: "claude", budget: "5", picks: [Pick { name: "codex", model: "g-luna", effort: "ultra", fast: true }] })
@@ -360,6 +364,7 @@ test "another agent brings its own model, and another model drops what it can't 
     assert setting(s,AGENT) == "codex"
 }
 
+/// Keyboard selection must support both a filtered choice and a manually entered value.
 test "typing narrows a list, and Enter takes what is left or the text itself" {
     let s = stocked()
     toggle(mut s,MODEL)
@@ -372,6 +377,7 @@ test "typing narrows a list, and Enter takes what is left or the text itself" {
     assert choices(s).len() == 5 && meant(s) == "1"
 }
 
+/// Selecting a preference must issue the command that saves it.
 test "in the settings a choice is an order" {
     let s = stocked()
     s.setup = true
@@ -381,6 +387,7 @@ test "in the settings a choice is an order" {
     assert setting(s,MODEL).is_empty()
 }
 
+/// A repository override applies only to that project, with global defaults filling any gaps.
 test "project choices inherit globals and follow the selected repository" {
     let s = stocked()
     heed(mut s,Prefs { overrides: [Override { repo: "/p/a", key: "agent", value: "codex" },Override { repo: "/p/a", key: "branch", value: "next" }] })
