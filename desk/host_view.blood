@@ -206,7 +206,7 @@ priv fn host_composer(s: Desk, h: Host, main: f32, mut v: ui.View<Action>) {
             let hint = match method { "start" => "Describe the change for ${h.socket}", "tell" => "Tell the agent something", _ => "Ask for something else, or for a correction" }
             type_lines(s,s.hosts.draft,hint,1,false,mut v)
             v.row("foot",ui.Box { align: .Center, pad: ui.Insets { left: 8.0, right: 0.0, top: 2.0, bottom: 0.0 } }) { mut v =>
-                v.text("keys",if method == "tell" { "Goes to the agent at work" } else { "Starts an agent there, with the host's own settings and limits" },ink(mut v,12.0,grey(105)))
+                v.text("keys",if method == "tell" { "Goes to the agent at work" } else { "Uses host budget and may open or update a GitHub PR" },ink(mut v,12.0,grey(105)))
                 v.space()
                 action(mut v,s.print,"send","Send to ${cut(h.server,16)}",true,.Submit)
             }

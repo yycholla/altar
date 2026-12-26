@@ -782,7 +782,9 @@ tools/altar-host rex studio work --name thing gate HEAD
 - `--agents` enables `start MESSAGE`, `follow JOB MESSAGE`, `tell JOB MESSAGE` and
   `stop JOB`. Start and follow can spend money and run the normal job gate, even
   without standalone checks. They use the host's settings and wait for completion.
-  No method approves, merges, publishes, deploys or changes settings.
+  On GitHub-connected projects the normal agent workflow can push a branch
+  and open or update a PR, even for a failed verdict. No host method approves,
+  merges, deploys or changes settings.
 
 The service checks the connecting Unix user and creates a mode 0600 socket in
 `~/.altar-host` (mode 0700). Use `--socket-dir` on both ends for another private

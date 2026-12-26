@@ -201,7 +201,7 @@ def main():
             p.add_argument("repo")
             p.add_argument("--altar", default="altar")
             p.add_argument("--checks", metavar="BASE", help="allow gates against this trusted base")
-            p.add_argument("--agents", action="store_true", help="allow agent work, including paid runs")
+            p.add_argument("--agents", action="store_true", help="allow agent work, including paid runs and automatic GitHub PRs")
             continue
         if mode == "rex":
             p.add_argument("server")
