@@ -65,7 +65,13 @@ An agent reads a message at its next step. With `--after`, the new agent gets th
 
 The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. foundry never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
-Each job keeps `job.json` and the agent's full log in `~/.local/state/foundry/jobs/JOB`. A job that still says `running` when foundry is gone was interrupted.
+Each job keeps `job.json` and the agent's log in `~/.local/state/foundry/jobs/JOB`. A job that still says `running` when foundry is gone was interrupted.
+
+## Agent limits
+
+The runner and desk read new log bytes from the last complete line. The runner stops a job whose stdout or stderr log exceeds `max_log_mib` (default 64, range 1–64). This is checked between polls and after exit, so a burst can exceed it. Foundry masks the exact login token in normal text logs at completion. Live, interrupted, oversized or malformed logs may contain secrets. Protect the state directory.
+
+Root policy can also set `max_file_mib` (size of each regular file) and `max_address_mib` (virtual address space per process). Both default to zero, disabled. Positive values use Linux `prlimit` for the agent sandbox. Runtimes may reserve much more address space than physical memory.
 
 ## Task acceptance
 
@@ -294,7 +300,7 @@ A verdict names the commit, the base commit, the Blood version, root policy and 
 - Anyone who can write to the state folder can write a verdict.
 - The budget is the program's own estimate, checked between replies, so a job can cost a little more. Codex has none.
 - The agent holds its login while it runs, and could send what it can read to the server of its model. The search for the login finds only its plain text.
-- An agent has no limit on memory or disk.
+- Agent limits do not bound total disk or resident memory across processes.
 
 ## Working on it
 

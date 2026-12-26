@@ -159,6 +159,9 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std
     let minutes = minutes_of(if a.minutes.is_empty() { p.minutes } else { a.minutes })?
     root.limit(minutes, budget)?
     let agent = hire(pick_for(a, p, state)?, budget, minutes, tools, state)?
+    agent.max_log_bytes = root.max_log_mib * 1_048_576
+    agent.max_file_bytes = root.max_file_mib * 1_048_576
+    agent.max_address_bytes = root.max_address_mib * 1_048_576
     agent.instructions = "${root.instructions}\n${p.instructions}"
     let j = if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
         else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !p.branch.is_empty() { p.branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state)? }

@@ -23,7 +23,7 @@ priv fn job(script: str, limit_ns: u64) -> After needs { std.sys.Clock, std.sys.
 }
 
 /// The same, while the shell runs `meanwhile` in the job's folder as soon as there is one.
-priv fn job_with(h: foundry.Harness, script: str, limit_ns: u64, meanwhile: str) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
+priv fn job_with(h: foundry.Harness, script: str, limit_ns: u64, meanwhile: str, log_limit: u64 = 67_108_864, file_limit: u64 = 0) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, foundry.GitError, foundry.Broken } {
     let t = std.r#test.TempDir.with_prefix("foundry-job")?
     defer t.close_quiet()
     let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
@@ -37,7 +37,7 @@ priv fn job_with(h: foundry.Harness, script: str, limit_ns: u64, meanwhile: str)
     let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
     std.sys.write_text("$repo/a.txt", "not committed\n")?
     let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
-    let agent = foundry.Agent { harness: h, program, token: TOKEN, login: if h == .Claude { "" } else { "{\"key\":\"$TOKEN\"}" }, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
+    let agent = foundry.Agent { max_log_bytes: log_limit, max_file_bytes: file_limit, harness: h, program, token: TOKEN, login: if h == .Claude { "" } else { "{\"key\":\"$TOKEN\"}" }, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
     let person = std.sys.command("/usr/bin/sh")
     person.args = ["-c", "until cd $state/jobs/*/ 2>/dev/null && test -e agent.jsonl; do sleep 0.05; done; $meanwhile"]
     let quiet = std.sys.SpawnOptions.piped()
@@ -346,5 +346,14 @@ ls /home; test -e /run && echo run; head -n 1 | grep -o 'Change a.txt'
         let r = job("$script$DONE", MINUTE)?
         assert r.job.status == "unchanged"
         assert r.log.starts_with("1000\nCapEff:\t0000000000000000\nlo\nagent\nChange a.txt\n")
+    }
+}
+
+test "excess output refuses the job and ordinary logs mask the login" {
+    provide { std.sys.Host } {
+        let loud = job_with(.Claude, "echo two > a.txt; echo too-long; $DONE", MINUTE, ":", 5)?
+        assert loud.job.status == "failed" && loud.job.why.contains("log limit") && loud.branch.is_empty()
+        let safe = job_with(.Claude, "echo \"$$CLAUDE_CODE_OAUTH_TOKEN\"; echo two > a.txt; $DONE", MINUTE, ":", 1024, 1048576)?
+        assert safe.job.status == "committed" && !safe.log.contains(TOKEN) && safe.log.starts_with("***")
     }
 }

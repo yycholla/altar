@@ -2,6 +2,7 @@ namespace foundry
 
 /// How to start the coding agent.
 pub struct Agent {
+    pub max_log_bytes: u64 = 67_108_864, pub max_file_bytes: u64 = 0, pub max_address_bytes: u64 = 0,
     pub instructions: str = "",
     pub harness: Harness = .Claude,
     pub program: str,
@@ -63,6 +64,15 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
     if a.harness == .Claude {
         for w in ["CLAUDE_CODE_OAUTH_TOKEN=${a.token}", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1"] { env.push(w.clone()) }
     }
+    if a.max_file_bytes > 0 || a.max_address_bytes > 0 {
+        let limited = std.sys.command("/usr/bin/prlimit")
+        if a.max_file_bytes > 0 { limited.args.push("--fsize=${a.max_file_bytes}") }
+        if a.max_address_bytes > 0 { limited.args.push("--as=${a.max_address_bytes}") }
+        limited.args.push("--")
+        limited.args.push("/usr/bin/bwrap")
+        for arg in c.args { limited.args.push(arg.clone()) }
+        c = move limited
+    }
     c.env = .Some(env)
     c
 }
@@ -97,11 +107,7 @@ pub fn inbox(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError
 
 /// Reads what is new in the log. Its last line may be only half written.
 priv fn listen(mut t: Talk, log: str, from: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let bytes = std.sys.Fs.read(log)?
-    let end = bytes.len()
-    while end > from && bytes[end - 1] != 10 { end -= 1 }
-    if end <= from { return from }
-    let news = std.text.from_utf8_slice(bytes[from..end]) ?? ""
+    let (news,end) = fresh_lines(log, from)?
     for line in news.lines() { t.hear(line) }
     end
 }
@@ -126,6 +132,7 @@ priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str) -> Option
         loop {
             // The end of the log is worth a look before the program's own end is.
             let gone = child.wait_within(if sent == 0 { 20_000_000 } else { 250_000_000 })?
+            if excessive(log, a.max_log_bytes)? { cut = .Some("the agent exceeded its log limit"); break }
             read = listen(mut t, log, read)?
             if gone is .Some(_) { break }
             if std.sys.Fs.exists("$home/stop")? { cut = .Some("you stopped the agent"); break }
@@ -164,7 +171,56 @@ pub fn run_agent(tools: Tools, a: Agent, task: str, dir: str, home: str) -> Repl
     let ended = try converse(agent_box(tools, a, dir), a, task, home)
     tunnel.abort()
     let cut = ended?
-    let r = read_reply(a.harness, std.sys.Fs.read_text("$home/agent.jsonl")?)
+    let log = "$home/agent.jsonl"
+    if excessive(log, a.max_log_bytes)? { fail Broken { why: "the agent exceeded its log limit" } }
+    let text = redact_log(log, a.token)?
+    let _ = redact_log("$log.err", a.token)?
+    let r = read_reply(a.harness, text)
     if cut is .Some(why) { r.ok = false; r.why = why.clone() }
     r
+}
+
+/// Return only complete new lines. Byte offsets remain valid across partial UTF-8 writes.
+priv fn fresh_lines(path: str, from: u64) -> (str, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let size = std.sys.Fs.stat_fd(file)?.len
+    if size <= from { return ("", from) }
+    let want = std.num.min(size - from, 67_108_864)
+    let buf = std.bytes.Bytes.with_capacity(want)
+    let got: u64 = 0
+    while got < want {
+        let n = std.sys.Fs.read_at(file, from + got, want - got, mut buf)?
+        if n == 0 { break }
+        got += n
+    }
+    let bytes = buf.view_of()
+    while got > 0 && bytes[got-1] != 10 { got -= 1 }
+    (std.text.from_utf8_slice(bytes[0..got]) ?? "", from + got)
+}
+
+priv fn excessive(log: str, limit: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat(log)?.len > limit || std.sys.Fs.stat("$log.err")?.len > limit
+}
+
+priv fn redact_log(path: str, token: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    if token.is_empty() || !text.contains(token) { return text }
+    let mask = ""
+    while mask.len() < token.len() { mask.push("*") }
+    let safe = text.replace(token, mask)
+    std.sys.Fs.write_atomic(path, safe)?
+    safe
+}
+
+test "log polling resumes at a complete line and redaction preserves offsets" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/log", "one\ntw")?
+        assert fresh_lines("/log", 0)? == ("one\n", 4)
+        assert fresh_lines("/log", 4)? == ("", 4)
+        std.sys.write_text("/log", "one\ntwo\n")?
+        assert fresh_lines("/log", 4)? == ("two\n", 8)
+        assert redact_log("/log", "one")? == "***\ntwo\n"
+        assert std.sys.Fs.read_text("/log")? == "***\ntwo\n"
+    }
 }

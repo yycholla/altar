@@ -7,6 +7,7 @@ pub struct Policy {
     pub assay_path: str = "",
     pub profiles: Vec<str> = [], pub bundles: Vec<Bundle> = [],
     pub checks: Vec<Check> = [], pub guard: Vec<str> = [],
+    pub max_log_mib: u64 = 64, pub max_file_mib: u64 = 0, pub max_address_mib: u64 = 0,
     pub max_minutes: u64 = 1440, pub max_budget: f64 = 1000.0,
     pub instructions: str = "",
 }
@@ -21,6 +22,9 @@ pub fn policy(tools: Tools) -> Policy needs { std.sys.Fs } fails { Broken, std.s
     }
     if p.max_minutes == 0 || p.max_minutes > 1440 || !(p.max_budget > 0.0 && p.max_budget <= 1000.0) {
         fail Broken { why: "$path: invalid time or budget ceiling" }
+    }
+    if p.max_log_mib == 0 || p.max_log_mib > 64 || p.max_file_mib > 1_048_576 || p.max_address_mib > 1_048_576 {
+        fail Broken { why: "$path: invalid resource limit" }
     }
     let _ = combine(p, Project {})?
     p
