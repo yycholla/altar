@@ -9,7 +9,7 @@ priv enum Action {
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     Report(str,str), Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
-    Stop, Recover, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
+    Stop, Recover, Rebase, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -298,6 +298,7 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     if o.verb == "release" && note.is_empty() && s.open == o.job { s.version.set(""); s.publishing = true }
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
     if o.verb == "judge" && note.is_empty() && s.open == o.job { s.asked = true }
+    if o.verb == "rebase" && note.is_empty() && s.open == o.job { s.note = ""; s.starting = true; return }
     if o.verb != "run" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
     // The person may have opened another chat or typed on in the meantime.
     s.kept = s.kept.filter { k => k.id != o.job || k.text.trim() != o.text }
@@ -492,6 +493,10 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             return .Some(Order { verb: "delivery", job: s.open.clone(), key: outcome, text: s.evidence.value.clone() })
         }
         .Recover => return .Some(Order { verb: "recover", job: s.open.clone() })
+        .Rebase => {
+            if s.starting || s.waiting || s.gating { return .None }
+            return .Some(Order { verb: "rebase", job: s.open.clone() })
+        }
         .Rejudge => return .Some(Order { verb: "rejudge", job: s.open.clone() })
         .Retest(name) => return .Some(Order { verb: "retest", job: s.open.clone(), text: name })
         .Judge => { s.note = ""; return .Some(Order { verb: "judge", job: s.open.clone() }) }

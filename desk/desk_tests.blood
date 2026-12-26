@@ -416,3 +416,24 @@ test "archive button sends the selected job on desktop and phone" {
         assert s.order == Order { verb: "archive", job: "a" }
     }
 }
+
+test "rebase from the gate starts a job without sending a prompt" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("unchanged","")
+        s.rows[0].job.after = "previous"
+        s.tab = 2
+        s.page = true
+        let book = ui.Scene.open<Action>(512,wide,1800.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let id = main_id().child("gatea").child("page").child("replay").child("rebase")
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(rect) = book.rect_of(id) else { assert false; return }
+        assert rect.x + rect.w <= wide
+        book.input_with(mut s,.Activate { id },draw,page_update)
+        assert s.order == Order { verb: "rebase", job: "a" }
+        assert order_args(s.order) == Option.Some(["rebase","a"])
+        settle(mut s,s.order.clone(),"")
+        assert s.starting && s.sent.is_empty()
+    }
+}

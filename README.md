@@ -239,6 +239,12 @@ Use `altar adopt COMMIT 0 --base REF` to create the first generated regression i
 
 Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` after building Altar. It exercises a real overflow in a callee, preservation of base policy and invalidation after a verifier change. Omit ANTT_ROOT to exercise Assay alone. Use a build with call support and the ASSAY_REFEREE interface. The referee snapshot follows library file links within the AnTT checkout. The core test suite runs without it.
 
+## Rebasing a job
+
+Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. No agent runs. Jobs requiring an independent agent review need a new agent run.
+
+If Git reports conflicts, Altar stops before creating a job. Resolve the change as one commit directly on the current target in a separate branch, then use `altar rebase JOB --resolved COMMIT`. This judges the entire supplied tree. Review the diff before merging. A later target change still blocks merge.
+
 ## Refreshing a verdict
 
 Merge checks the current verdict against the job and refuses changed findings or an expired verdict. Earlier versions' jobs need a fresh judgment. Choose *Rejudge* or run the following commands.
