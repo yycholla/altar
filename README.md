@@ -85,6 +85,10 @@ Additional root limits default to zero, which disables them.
 
 ## Task acceptance
 
+On the desk's new task screen, choose **+ Acceptance criterion** for each requirement. Enter the behavior and an optional command. A blank command requests human review. Clear both fields to omit a row. The JSON specification below also supports path restrictions, repairs and independent review. Use one input method per task.
+
+Gate JSON includes a `criteria` array. Each entry gives the name, state, command, explanation and available output. Scope lists changed paths. Automated checks retain the last 500 bytes per output stream, and appear as skipped when compilation prevents execution. Manual review stays in the `ask` state until the merge decision, which is stored separately.
+
 Supply an operator-written JSON file with `altar run "Add quiet mode" --spec /path/to/quiet.json`. Keep it outside the repository so the agent cannot see the test code. In the desk or CLI, a new task can instead end with a line containing only `---altar---` followed by the same JSON.
 
 ```json
@@ -364,6 +368,8 @@ After building the CLI, run `tests/merge.sh` for approval, recovery and concurre
 
 ## Project metrics
 
+Choose **Quality report** in a project's desk settings for weekly first-pass and merge counts, mean spend by agent and model, and follow-up suggestions. The CLI reports `weeks` by job start time from Monday at 00:00 UTC, `costs` for priced attempts per agent and model, `failures` ordered by affected attempts and `actions` for repeated failures, unstable results, missing prices and delivery problems. Each failed named check or test counts once per attempt's latest observations. A later successful rejudge can remove it from this snapshot. Mean costs exclude zero and incomplete reports. Compare similar workloads and check the sample counts.
+
 `altar metrics --repo DIR` returns local JSON for finished attempts. Select a project in desk settings for a summary. First-pass counts include original tasks with a recorded first verdict. Rejudging preserves that verdict. The `unstable` list and desk gate flag checks and tests that switched between passing and failing on consecutive judgments of one job with identical commit, base, toolchain, rules, policy, verifier and specification. Skips and approval requests are excluded. These signals warrant investigation. They do not establish a cause. Review seconds count from the first verdict to merge for timed merges. Proof counts cover the latest recorded claims per attempt. Reported dollars per merge divide all reported spend, including failed work, by merged jobs. Unpriced attempts are counted separately. Older records without timing or first verdicts stay out of those denominators.
 
 ## Coming from Foundry
@@ -396,3 +402,39 @@ Altar's own plan includes its CLI, desktop and web programs, browser files and d
 On a merged job's Gate tab, owners can enter a version and select **Validate and build**. The build runs independently of the window or browser. The gate displays progress, the latest result and published versions. Enter evidence and choose **Delivered**, **Failed** or **Reverted** to record an outcome. Web operators can inspect the history. Only owners can publish and record outcomes.
 
 Use `tools/install-release PREFIX --bundle DIRECTORY` for a trusted local bundle. The installer verifies checksums before switching the entire `PREFIX/current` directory link. Reinstalling the same bundle preserves the prior version. `tools/install-release PREFIX --rollback` restores the previous installation. Checksums detect corruption. They do not authenticate a publisher. Neither command starts the installed program or deploys to a service.
+
+## Signed releases and promotion
+
+Set `signing_key` in the root policy to an absolute path to a dedicated SSH signing key before judging the job. The key must work noninteractively with OpenSSH. Keep it outside repositories and sandbox read grants. Altar signs `SHA256SUMS` in the `altar-release` namespace. The manifest covers programs, assets, provenance and `inventory.json`. The inventory lists locked Blood packages with available source, revision and hash fields, plus each ELF program's direct shared library names, byte count and digest. It does not resolve transitive system libraries.
+
+Maintain an operator-owned OpenSSH allowed signers file with principal `altar` and the trusted public key. Pass `--signers /absolute/path/to/allowed_signers` to both install and rollback to require signatures. A signed bundle without configured trust is refused. Keep the previous signer trusted while rollback might need it.
+
+Configure deployment separately in `policy.json.deploy.json` next to the active root policy. Use an operator-owned copy of `tools/install-release` and trusted health and service commands outside the project. Replace the example paths with local paths.
+
+```json
+{
+  "installer": "/opt/altar/install-release",
+  "environments": {
+    "stage": {
+      "repo": "/srv/git/shop",
+      "prefix": "/srv/shop-stage",
+      "signers": "/etc/altar/allowed_signers",
+      "health": ["/opt/altar/check-shop"]
+    },
+    "production": {
+      "from": "stage",
+      "repo": "/srv/git/shop",
+      "prefix": "/srv/shop",
+      "signers": "/etc/altar/allowed_signers",
+      "adapter": ["/opt/altar/restart-shop"],
+      "health": ["/opt/altar/check-shop"]
+    }
+  }
+}
+```
+
+Use `altar deploy JOB VERSION --environment stage` or enter an existing release version and target environment on the merged job's Gate tab. Web deployment requires an owner. Promote with the same job and version in the next environment. Altar checks the signed job, commit and version. A configured source must still have the identical signed release active and marked healthy. Environment locks serialize activation and promotion.
+
+The built-in adapter switches the local `current` symlink. An optional command then applies the change to a service. Hooks run in the environment prefix with a minimal PATH, `ALTAR_ENVIRONMENT`, `ALTAR_CURRENT` and `ALTAR_EVENT` (`activate`, `health` or `rollback`). Each command has 25 seconds to exit successfully. The required health command should check readiness and retry within that window. On failure the installer restores the previous signed version, calls the rollback adapter and checks health again. A failed first deployment removes the active link and invokes rollback with no current release. Failed recovery needs operator attention. Hooks must handle external state such as migrations themselves.
+
+`SIGNED=1 MULTI=1 tests/release.sh` exercises disposable signing, tamper rejection, staged promotion and rollback with multiple programs and assets.

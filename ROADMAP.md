@@ -9,15 +9,15 @@ Work down this list in order. Keep the human merge decision and independent eval
 - Altar checks its own CLI build alongside desktop and web builds. Six profiles add entry builds, native and public signature review, guarded paths and shared checks. Changed contract text, prohibited locked dependencies, new cross-boundary calls and benchmark regressions now have gate checks.
 - Assay compares listed functions and their assumed callees, records both reports and binds verdicts to the binary. Optional discovery includes reverse callers. AnTT agreement and unsigned regression snippets are supported. Validate against a live AnTT checkout before rollout.
 
-- Task specifications snapshot independent acceptance checks, manual review items and path scope for CLI and desk jobs. Follow-ups retain the specification until merge.
+- Task specifications snapshot independent acceptance checks, manual review items and path scope for CLI and desk jobs. Follow-ups retain the specification until merge. The desk edits automated and manual criteria, and judgments include structured evidence per criterion.
 
 - Agent admission, per-process resource limits, incremental log reads, token masking, recovery and web operator permissions are implemented. Root policy can divide process-tree memory and sampled disk limits across slots, reserve cumulative spend and expire finished logs with `altar prune`. Hard filesystem quotas remain a deployment concern.
 
 - Optional independent review uses a fresh sandbox and requires human approval in the CLI and desk. Automatic repairs share a time and spending allowance and stop on repeated failures or regression.
 
-- Project metrics cover attempts, first verdicts, repairs, follow-ups, reported spend per merge, approvals, review time, verdict changes and proof counts. Project settings show a summary. The gate and metrics flag inconsistent reruns of individual checks and tests. Operator-reported deliveries, failures and reverts appear in gate history and project totals.
+- Project metrics cover attempts, first verdicts, repairs, follow-ups, reported spend per merge, approvals, review time, verdict changes and proof counts. Project settings show a summary and a quality report with weekly results, recurring failures, agent and model costs, and follow-up actions. The gate and metrics flag inconsistent reruns of individual checks and tests. Operator-reported deliveries, failures and reverts appear in gate history and project totals.
 
-- Local releases validate the integrated branch against merge evidence, build a versioned Linux executable and inventory its dependencies. Installation and rollback have disposable smoke tests. Named build checks can publish multiple programs and asset trees. Owners can start releases and record delivery from the desk. Deployment adapters remain deferred.
+- Local releases validate the integrated branch against merge evidence, build a versioned Linux executable and inventory its dependencies. Installation and rollback have disposable smoke tests. Named build checks can publish multiple programs and asset trees. Owners can start releases and record delivery from the desk. Optional SSH signatures cover artifact checksums, provenance and dependency inventory. Named environments require signed releases and support promotion, health checks, command adapters and automatic rollback from the CLI and owner desk.
 
 ## Delivery order
 
