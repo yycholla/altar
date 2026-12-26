@@ -53,7 +53,16 @@ expect_code 2 release demo changed
 echo '{"guard":["lib.blood"]}' > "$policy"
 # An uncommitted edit must not leak into the bundle.
 echo broken > main.blood
-bundle=$("$bin" release demo v1)
+"$bin" release demo v1 > "$tmp/bundle" &
+builder=$!
+for ((i=0; i<500; i++)); do
+    if grep -q '"version":"v1"' "$(dirname "$job")/release.json" && grep -q '"error":""' "$(dirname "$job")/release.json"; then break; fi
+    sleep 0.02
+done
+expect_code 2 release demo competing
+wait "$builder"
+bundle=$(cat "$tmp/bundle")
+test ! -e "$XDG_STATE_HOME/altar/releases/demo/competing"
 grep -q '"version":"v1"' "$(dirname "$job")/release.json"
 grep -q '"error":""' "$(dirname "$job")/release.json"
 "$installer" "$tmp/install" --bundle "$bundle"
