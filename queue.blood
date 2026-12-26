@@ -55,6 +55,7 @@ priv fn pull_request(state: str, id: str) -> PullRequest needs { std.sys.Fs, std
 /// A ticket grants permission only for this exact revision and review round.
 priv fn require_head(state: str, expected: Job) needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
     let j = load_job(state,expected.id)?
+    check_decision(j)?
     if j.status != "committed" || j.outcome != "pass" || !j.asks.is_empty() || !j.fails.is_empty() ||
         j.judged_subject.is_empty() || j.review_round != expected.review_round || j.commit != expected.commit ||
         j.base != expected.base || j.spec != expected.spec || j.judged_subject != expected.judged_subject ||

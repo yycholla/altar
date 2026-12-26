@@ -399,6 +399,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "", queued: Opti
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let j = load_job(state, id)?
         if j.status != "committed" { fail Broken { why: "job $id has nothing to merge" } }
+        check_decision(j)?
         if queued is .Some(expected) { require_head(state,expected)? }
         let target = "refs/heads/${j.into}"
         if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }

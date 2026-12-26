@@ -543,9 +543,16 @@ In Changes, select a candidate line in a changed text file to leave a comment. T
 ```sh
 altar reviews JOB
 altar comment JOB "Explain the zero case" --file lib.blood --line 8 --round 2
+altar delete-comment JOB 0 --round 2
+altar request-changes JOB "Handle an empty input" --round 2
+altar approve-pr JOB --round 2
 altar approve JOB "acceptance: check docs" --round 2 --reason "Read the updated examples"
 altar merge JOB --approve
 ```
+
+PR approval records a review without merging. A request for changes blocks direct and queued merges until approval in the same round. Each new round starts without a PR decision. PR approval never overrides gate failures or substitutes for manual criteria.
+
+For deletion, use the comment number from `altar pr JOB` or the zero-based review index from `altar reviews JOB`. Deletion clears the comment text and leaves the other indices intact. Only line comments on open revisions can be deleted.
 
 Use the exact ask and round from `altar reviews`. Rejudging starts a new round, preserves the discussion and invalidates earlier approvals. Existing jobs judged before rounds were recorded can be rejudged to start round one. A failed check still blocks merging.
 

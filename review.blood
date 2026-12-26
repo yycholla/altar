@@ -2,6 +2,7 @@ namespace altar
 
 @derive(std.Json)
 pub struct Review {
+    pub kind: str = "",
     pub round: u64, pub commit: str, pub operator: str, pub at: u64,
     pub criterion: str = "", pub file: str = "", pub line: u64 = 0, pub note: str = "",
 }
@@ -14,13 +15,40 @@ pub fn approved_item(j: Job, item: str) -> bool {
     j.reviews.any({ r => r.commit == j.commit && r.round == j.review_round && r.criterion == item })
 }
 
+/// A decision belongs only to the reviewed revision. Comments and manual criteria
+/// do not change it, even when appended after a request for changes.
+pub fn pr_decision(j: Job) -> str {
+    let decision = ""
+    for r in j.reviews {
+        if r.commit == j.commit && r.round == j.review_round && (r.kind == "approval" || r.kind == "changes") {
+            decision = r.kind.clone()
+        }
+    }
+    decision
+}
+
+priv fn check_decision(j: Job) fails { Broken } {
+    if pr_decision(j) == "changes" { fail Broken { why: "changes requested on ${j.id}, review and approve this PR first" } }
+}
+
 pub fn review(state: str, id: str, r: Review) needs { std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let j = load_job(state,id)?
         if j.id != id || j.status != "committed" || j.commit != r.commit || r.round != j.review_round || j.judged_subject.is_empty() {
             fail Broken { why: "review requires the current judged commit and round" }
         }
-        if !r.criterion.is_empty() {
+        if r.kind == "deleted" {
+            // Keep indices stable for other open desks. A deleted note cannot be recovered from this record.
+            let .Some(old) = j.reviews.get_cloned(r.line) else { fail Broken { why: "unknown comment" } }
+            if !old.kind.is_empty() || !old.criterion.is_empty() || old.file.is_empty() || old.commit != j.commit {
+                fail Broken { why: "only a line comment can be deleted" }
+            }
+            j.reviews[r.line] = Review { kind: "deleted", round: r.round, commit: r.commit.clone(), operator: r.operator.clone(), at: r.at }
+        } else if r.kind == "approval" || r.kind == "changes" {
+            if r.kind == "changes" && r.note.trim().is_empty() { fail Broken { why: "explain the requested changes" } }
+            if r.kind == "approval" && pr_decision(j) == "approval" { fail Broken { why: "already approved this round" } }
+        } else if !r.kind.is_empty() { fail Broken { why: "unknown review action" } }
+        else if !r.criterion.is_empty() {
             if j.outcome != "ask" || !j.fails.is_empty() || !manual(r.criterion) || !j.asks.contains(r.criterion) || approved_item(j,r.criterion) {
                 fail Broken { why: "expected a pending manual criterion" }
             }
@@ -31,10 +59,29 @@ pub fn review(state: str, id: str, r: Review) needs { std.sys.Fs, std.sys.Proces
             let content = git(j.repo,["show","${j.commit}:${r.file}"])?
             if r.line > content.lines().len() { fail Broken { why: "line outside candidate file" } }
         }
-        j.reviews.push(r.clone())
+        if r.kind != "deleted" { j.reviews.push(r.clone()) }
         j.save(state)?
     }?
 }
 
 @derive(std.Json)
 priv struct ReviewInfo { priv round: u64, priv commit: str, priv asks: Vec<str>, priv reviews: Vec<Review> }
+
+/// Legacy line notes still decode and neither a comment nor a criterion approval
+/// may clear a change request. A new verdict starts a fresh review.
+test "PR decisions follow the commit and review round" {
+    let note = std.json.decode<Review>(r#"{"commit":"head","round":1,"operator":"owner","at":1,"file":"a","line":4,"note":"why"}"#)?
+    let j = Job {
+        id: "demo", repo: "/repo", base: "base", task: "edit", status: "committed",
+        why: "", branch: "topic", commit: "head", cost_usd: 0.0, turns: 0, review_round: 1,
+    }
+    let decision = Review { kind: "changes", commit: "head", round: 1, operator: "owner", at: 2 }
+    j.reviews = [decision.clone(),note,Review { kind: "", criterion: "acceptance: docs", ..decision.clone() }]
+    assert pr_decision(j) == "changes"
+    j.reviews.push(Review { kind: "approval", commit: "elsewhere", ..decision.clone() })
+    assert pr_decision(j) == "changes"
+    j.reviews.push(Review { kind: "approval", ..decision.clone() })
+    assert pr_decision(j) == "approval"
+    j.review_round = 2
+    assert pr_decision(j).is_empty()
+}
