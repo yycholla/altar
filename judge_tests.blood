@@ -263,3 +263,25 @@ test "test descriptions follow the reported revision and leave the code unchange
     assert [t.description.clone() for t in f.tests] == ["Checks the current version.", "", "Removed test."]
     assert f.tests[0].change.is_empty() && f.tests[0].line == 4 && f.tests[0].text == one
 }
+
+test "a read-only package cache error tells the operator how to prepare the host" {
+    let p = altar.Project { checks: [altar.Check { name: "window", run: "desk/build" }] }
+    let f = altar.Findings { fails: [], asks: [] }
+    let r = altar.Run { code: .Some(1), out: "built altar", err: "pkg: package errno 30\n" }
+    altar.judge_checks(p, [r], mut f)
+    assert f.fails.len() == 1 && f.fails[0].contains("pkg: package errno 30")
+    assert f.fails[0].contains("blood pkg fetch") && f.rules[0].out.contains("read-only")
+    let g = altar.Findings { fails: [], asks: [] }
+    altar.judge_checks(p, [answer(1, "pkg: package errno 301")], mut g)
+    assert g.fails == ["window failed with 1: pkg: package errno 301"]
+}
+
+/// A failed package check can report both the host remedy and the specific dependency problem.
+test "read-only cache advice preserves the package diagnostic" {
+    let p = altar.Project { checks: [altar.Check { name: "window", run: "desk/build", block: false }] }
+    let f = altar.Findings { fails: [], asks: [] }
+    altar.judge_checks(p, [answer(1, "pkg: package errno 30")], mut f, "Missing locked dependency")
+    let out = f.rules[0].out
+    assert out.contains("blood pkg fetch") && out.contains("Missing locked dependency")
+    assert f.asks == ["window failed with 1: $out"] && f.fails.is_empty()
+}

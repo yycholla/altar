@@ -461,7 +461,9 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
     prepare(j.repo, j.handed(), dir)?
     // Without them the gate says what is missing.
     let (ready, _) = with_packages(j.repo, j.handed(), j.base, tools)?
-    let r = run_agent(ready, a, "$RULES_FOR_AGENT${a.instructions}\n\nThe task:\n\n$prompt\n", dir, home)?
+    let warm = job_tools(ready, j, dir, false) ?? ready.clone()
+    defer release_store(warm)
+    let r = run_agent(warm, a, "$RULES_FOR_AGENT${a.instructions}\n\nThe task:\n\n$prompt\n", dir, home)?
     j.cost_usd = r.cost_usd
     j.turns = r.turns
     j.tokens = r.tokens
