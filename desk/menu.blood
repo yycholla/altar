@@ -42,6 +42,7 @@ priv fn defaults_for(p: Prefs, repo: str) -> Prefs {
         match o.key {
             "auto_archive" => out.auto_archive = o.value == "on" || o.value == "true"
             "clear_worktrees" => out.clear_worktrees = o.value == "on" || o.value == "true"
+            "auto_rebase" => out.auto_rebase = o.value != "off" && o.value != "false"
             "instructions" => out.instructions = o.value.clone()
             "branch" => out.branch = if o.value == "default" { "" } else { o.value.clone() }
             "agent" => out.agent = o.value.clone()

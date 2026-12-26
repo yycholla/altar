@@ -261,6 +261,7 @@ priv fn revisions(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
 priv fn github_panel(s: Desk, j: Job, mut v: ui.View<Action>) {
     let f = j.forge
     prose(s,mut v,"githubStatus",if f.summary.is_empty() { "Preparing GitHub PR…" } else { f.summary.clone() },if f.status == "error" || f.status == "changed" { accent() } else { grey(210) })
+    if !f.note.is_empty() { prose(s,mut v,"rebaseNote",f.note,grey(190)) }
     if !f.url.is_empty() { prose(s,mut v,"githubLink",f.url,grey(170)) }
     for i in 0..f.discussion.len() { prose(s,mut v,"githubNote$i",f.discussion[i],grey(190)) }
 }

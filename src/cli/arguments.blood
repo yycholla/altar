@@ -78,7 +78,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
   agents  ask Claude Code, Codex and pi which models they have
   set     change what `run` does unless told otherwise. NAME is agent, budget, minutes,
           branch, instructions or a program’s model, small_model, effort or speed, such as codex.small_model
-          auto_archive and clear_worktrees accept on or off
+          auto_archive, clear_worktrees and auto_rebase accept on or off
           --repo DIR changes one project. Use inherit to remove that override.
   add     list the project in DIR in the desk. `forget` takes it off the list, no more
 

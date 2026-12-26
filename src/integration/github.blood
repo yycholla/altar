@@ -7,6 +7,8 @@ pub struct Forge {
     pub repo: str = "", pub remote: str = "", pub branch: str = "", pub tip: str = "",
     pub number: u64 = 0, pub url: str = "", pub head: str = "", pub status: str = "",
     pub discussion: Vec<str> = [], pub summary: str = "", pub landed: str = "", pub checked: u64 = 0, pub synced: bool = false,
+    /// Whether the target has other commits than the job was judged on, and why Altar left it so.
+    pub moved: bool = false, pub note: str = "",
 }
 
 /// Git and gh run on the host. No credentials or remote configuration enter /work.
@@ -117,7 +119,7 @@ if f['head'] != commit:
 f.update(head=commit)
 path = '/pulls/'+str(f['number'])
 if mode == 'merge' and not pr['merged_at']:
-    if pr['state']!='open' or pr['base']['sha'] != base or fetch() != base:
+    if pr['state']!='open' or fetch() != base:
         sys.exit('GitHub PR closed or target moved. Rebase and rerun the gate.')
     settings = api('')
     method = next((m for m in ('merge','squash','rebase') if settings.get('allow_merge_commit' if m=='merge' else 'allow_'+m+'_merge')),None)
@@ -132,7 +134,12 @@ if mode == 'merge' and not pr['merged_at']:
 if not pr['merged_at']:
     state = pr['state']
     detail = pr.get('mergeable_state') or 'unknown'
-    note = ' · target moved, rebase required' if pr['base']['sha'] != base else ''
+    # GitHub updates base.sha only when the PR itself changes, so ask for the branch.
+    tip = git('ls-remote','--refs','--',remote,ref).split()
+    f['moved'] = bool(tip) and tip[0] != base
+    if not f['moved']:
+        f['note'] = ''
+    note = ' · target moved' if f['moved'] else ''
     summary = f"GitHub #{pr['number']} · {state} · {detail} · {pr['comments']} comments"
     # A missing Checks permission must not prevent reading the core PR.
     info = run('gh','pr','view',str(f['number']),'--repo','github.com/'+repo,

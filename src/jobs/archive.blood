@@ -76,6 +76,10 @@ test "archive preferences default off, validate values and inherit per project" 
     assert p.for_repo("/b")?.auto_archive && !p.for_repo("/b")?.clear_worktrees
     p.set_for("/a","auto_archive","inherit")?
     assert p.for_repo("/a")?.auto_archive
+    p.set_for("/a","auto_rebase","off")?
+    assert p.auto_rebase && !p.for_repo("/a")?.auto_rebase
+    p.set_for("/a","auto_rebase","default")?
+    assert p.for_repo("/a")?.auto_rebase
     let invalid: Option<bool> = try { p.put("clear_worktrees","sometimes",[])?; true }
     assert invalid is .None && !p.clear_worktrees
 }

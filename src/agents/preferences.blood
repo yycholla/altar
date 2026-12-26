@@ -12,6 +12,8 @@ pub struct Override { pub repo: str, pub key: str, pub value: str }
 @derive(std.Json)
 pub struct Prefs {
     pub auto_archive: bool = false, pub clear_worktrees: bool = false,
+    /// Rebase GitHub pull requests and judge them again when their target moves.
+    pub auto_rebase: bool = true,
     pub overrides: Vec<Override> = [],
     pub branch: str = "", pub instructions: str = "",
     pub agent: str = "claude",
@@ -43,13 +45,14 @@ pub fn minutes_of(text: str) -> u64 fails { Broken } {
 /// such as `codex.model`. `known` says what the programs can do, as far as anyone has asked.
 pub fn Prefs.put(mut p: Prefs, key: str, value: str, known: Vec<AgentInfo>) fails { Broken } {
     match key {
-        "auto_archive" | "clear_worktrees" => {
+        "auto_archive" | "clear_worktrees" | "auto_rebase" => {
             let on = match value {
                 "true" | "on" => true
-                "false" | "off" | "default" => false
+                "false" | "off" => false
+                "default" => key == "auto_rebase"
                 _ => fail Broken { why: "$key expects on or off" }
             }
-            if key == "auto_archive" { p.auto_archive = on } else { p.clear_worktrees = on }
+            if key == "auto_archive" { p.auto_archive = on } else if key == "auto_rebase" { p.auto_rebase = on } else { p.clear_worktrees = on }
             return
         }
         "branch" => { p.branch = if value == "default" { "" } else { value.clone() }; return }
