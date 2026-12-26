@@ -20,7 +20,7 @@ priv fn owner(pid: u64) -> str needs { std.sys.Fs } {
 }
 
 priv fn working_here(j: Job) -> bool needs { std.sys.Fs } {
-    if j.status != "running" && j.status != "judging" { return false }
+    if j.status != "running" && j.status != "judging" && j.status != "merging" { return false }
     let current = owner(j.pid)
     !current.is_empty() && (j.owner.is_empty() || current == j.owner)
 }

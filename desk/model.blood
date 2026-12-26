@@ -68,7 +68,7 @@ pub enum Stage { Working, Judging, Ready, Ask, Refused, Merged, Failed, Stopped,
 priv fn stage_of(j: Job, alive: bool) -> Stage {
     match j.status {
         "running" => if alive { .Working } else { .Lost }
-        "judging" => if alive { .Judging } else { .Lost }
+        "merging" | "judging" => if alive { .Judging } else { .Lost }
         "committed" => match j.outcome { "pass" => .Ready, "ask" => .Ask, "fail" => .Refused, _ => .Unjudged }
         "merged" => .Merged
         "stopped" => .Stopped

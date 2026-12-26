@@ -320,7 +320,7 @@ pub fn load_job(state: str, id: str) -> Job needs { std.sys.Fs } fails { Broken 
     std.json.decode<Job>(stored) catch { std.json.Bad { .. } => fail Broken { why: "there is no job $id" } }
 }
 
-pub fn Job.working(j: Job) -> bool { j.status == "running" || j.status == "judging" }
+pub fn Job.working(j: Job) -> bool { j.status == "running" || j.status == "judging" || j.status == "merging" }
 
 /// Sends a message to the agent while it works.
 pub fn tell(state: str, id: str, message: str) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
@@ -364,8 +364,14 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
         }
         j.merged_by = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
         j.merge_verdict = .Some(v.clone())
-        advance(j, target)?
+        // Persist the authorized decision before Git can move the target.
+        j.status = "merging"
+        j.pid = std.sys.Process.pid().to_u64()
+        j.owner = owner(j.pid)
         j.merged_at = now()
+        j.save(state)?
+        advance(j, target)?
+        if commit_id(j.repo, target)? != j.commit { fail Broken { why: "target changed during merge; recover job $id" } }
         j.status = "merged"
         j.save(state)?
         j

@@ -247,7 +247,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
     let detail = match r.stage {
         .Ready => "It passed every rule of the gate.", .Ask => "Nothing failed, but you have to approve this:\n${listed(j.asks)}"
         .Refused => "The gate refused the commit:\n${listed(j.fails)}", .Merged => "${j.into} has this change now."
-        .Unchanged => "The agent left the files as they were.", .Lost => "altar ended before the agent did. Its changes are gone."
+        .Unchanged => "The agent left the files as they were.", .Lost => "This job was interrupted. Recover it to reconcile its state."
         .Unjudged => "There is no verdict, so it can't merge.", .Stopped => "You stopped the agent. Its changes are gone."
         _ => head(plain(j.why),6)
     }
@@ -818,7 +818,7 @@ priv fn project_summary(rows: Vec<Row>, repo: str) -> str {
     let spent: f64 = 0.0
     for r in rows {
         let j = r.job
-        if j.repo != repo || j.status == "running" || j.status == "judging" { continue }
+        if j.repo != repo || j.status == "running" || j.status == "judging" || j.status == "merging" { continue }
         count += 1
         spent += j.cost_usd
         if j.repair { repairs += 1 }

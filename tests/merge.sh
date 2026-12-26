@@ -70,3 +70,24 @@ assert [e['outcome'] for e in job['deliveries']] == ['delivered', 'reverted']
 assert metrics['reverted'] == 1 and metrics['delivered'] == metrics['unreported'] == 0
 assert metrics['merged'] == 1 and metrics['approvals'] == 1
 PY
+# Reconstruct both crash boundaries from an authentic approval snapshot.
+python3 - "$job" <<'PY'
+import json, sys, pathlib
+p=pathlib.Path(sys.argv[1])
+j=json.loads(p.read_text())
+for name in ["before","after","diverged"]:
+    d=p.parents[1]/name
+    d.mkdir()
+    (d/"job.json").write_text(json.dumps(dict(j,id=name,into=name,status="merging",pid=0)))
+PY
+git branch before "$base"
+git branch after "$candidate"
+git branch diverged "$(git commit-tree "$base^{tree}" -p "$base" -m unrelated)"
+expect_code 0 recover before
+expect_code 0 recover after
+expect_code 2 recover diverged
+grep -q '"status":"committed"' ../state/altar/jobs/before/job.json
+grep -q '"outcome":""' ../state/altar/jobs/before/job.json
+grep -q '"status":"merged"' ../state/altar/jobs/after/job.json
+grep -q '"status": *"merging"' ../state/altar/jobs/diverged/job.json
+test "$(git rev-parse before)" = "$base"
