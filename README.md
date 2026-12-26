@@ -877,9 +877,8 @@ diff. Scroll with j/k or Page Up/Down. Press q to return to the list.
 This workspace is read-only. Use a private session because it can show
 tasks, reports and source changes across **all projects** for the account.
 
-Press a for the gallery, starting with the selected job's stage. Use j/k
-to see the other pictures and m to switch modes. Press q to return to the
-job list. The block remembers the mode.
+The gate view shows an illustration of the verdict when there is room.
+Press m there to change the rendering mode. The job list stays text-only.
 
 * `blocks` prints two pixels in each cell with `▀`, one in the foreground
   and one in the background color. It needs truecolor and is the default.

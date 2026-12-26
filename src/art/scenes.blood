@@ -350,8 +350,6 @@ priv fn plate_eye(kind: Plate) -> Eye {
 /// A picture without the dot screen, which would beat against the coarser grid of a terminal.
 pub struct Proof { pub w: u64, pub h: u64, pub pixels: Vec<u8> }
 
-/// The plates in the order of `plate_index`, and then the two wide scenes.
-pub const GALLERY: [str; 9] = ["Altar", "Sealed gate", "Open gate", "Chalice", "Broken altar", "Snuffed candles", "Moonrise", "Shrine", "Gate hall"]
 pub const SHRINE: u64 = 7
 
 pub fn proof(n: u64) -> Proof {

@@ -1,0 +1,240 @@
+namespace workspace
+
+/// Convert paired inline markers into spans. Leave unmatched delimiters visible.
+priv fn inline_parts(s: str) -> Vec<Span> {
+    let parts: Vec<Span> = []
+    let i = 0u64
+    let start = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let mark = if b == '`' { "`" } else if b == '[' { "[" }
+            else if b == '*' && i+1 < s.len() && s.byte(i+1) == '*' { "**" }
+            else if b == '*' { "*" } else { i += 1; continue }
+        let at = i+mark.len()
+        let close = if mark == "[" { "](" } else { mark.clone() }
+        let end = s.find_from(close,at) ?? s.len()
+        if end == s.len() || end == at { i = at; continue }
+        let finish = end+close.len()
+        let url = ""
+        if mark == "[" {
+            let stop = s.find_from(")",finish) ?? s.len()
+            if stop == s.len() { i = at; continue }
+            url = s[finish..stop].clone()
+            finish = stop+1
+        }
+        if i > start { parts.push(Span { text: s[start..i].clone() }) }
+        let kind = match mark { "`" => "code", "**" => "bold", "*" => "italic", _ => "link" }
+        parts.push(Span { text: s[at..end].clone(), kind })
+        if !url.is_empty() && !url.starts_with("data:") {
+            parts.push(Span { text: " ($url)", kind: "muted" })
+        }
+        start = finish
+        i = finish
+    }
+    if start < s.len() { parts.push(Span { text: s[start..s.len()].clone() }) }
+    parts
+}
+
+/// Wrap the visible string first so formatting cannot split a word or a grapheme.
+priv fn wrap_parts(mut rows: Vec<Row>, parts: Vec<Span>, width: u64, style: str) {
+    let text = ""
+    for p in parts { text.push(p.text) }
+    if text.is_empty() { rows.push(Row { text: "", style: style.clone() }); return }
+    let start = 0u64
+    let index = 0u64
+    let offset = 0u64
+    while start < text.len() {
+        let cut = ui.tokens.wrap_break(text,start,text.len(),std.num.max(1,width))
+        let spans: Vec<Span> = []
+        while index < parts.len() && offset < cut.end {
+            let p = parts[index]
+            let stop = offset+p.text.len()
+            if stop > start {
+                let a = std.num.max(start,offset)-offset
+                let b = std.num.min(stop,cut.end)-offset
+                spans.push(Span { text: p.text[a..b].clone(), kind: p.kind.clone() })
+            }
+            if stop > cut.end { break }
+            offset = stop
+            index += 1
+        }
+        rows.push(Row { text: text[start..cut.end].clone(), spans, style: style.clone() })
+        start = cut.next
+    }
+}
+
+/// Split on unescaped pipes outside code spans. Outer pipes are optional.
+priv fn cells(line: str) -> Vec<str> {
+    let s = line.trim()
+    let parts: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == '\\' && i+1 < s.len() { i += 2; continue }
+        if s.byte(i) == '`' {
+            let end = s.find_from("`",i+1) ?? s.len()
+            if end < s.len() { i = end+1; continue }
+        }
+        if s.byte(i) == '|' {
+            if i > 0 { parts.push(s[start..i].trim().replace("\\|","|")) }
+            start = i+1
+        }
+        i += 1
+    }
+    if start == 0 { return [] }
+    if start < s.len() { parts.push(s[start..s.len()].trim().replace("\\|","|")) }
+    move parts
+}
+
+priv fn divider(fields: Vec<str>) -> bool {
+    for s in fields {
+        let value = s.replace(":","")
+        if value.is_empty() || !value.replace("-","").is_empty() { return false }
+    }
+    true
+}
+
+/// Preserve every cell on narrow screens, using the column name as a label.
+priv fn table(mut rows: Vec<Row>, lines: Vec<str>, at: u64, width: u64) -> u64 {
+    if at+1 >= lines.len() || !lines[at].contains("|") { return at }
+    let names = cells(lines[at])
+    let rule = cells(lines[at+1])
+    if names.len() < 2 || names.len() != rule.len() || !divider(rule) { return at }
+    let widths: Vec<u64> = []
+    for _ in names { widths.push(0) }
+    let data: Vec<Vec<str>> = []
+    let i = at
+    while i < lines.len() {
+        if i == at+1 { i += 1; continue }
+        let fields = cells(terminal.sanitize(lines[i]))
+        if fields.len() != names.len() { break }
+        for k in 0..fields.len() {
+            let plain = ""
+            for p in inline_parts(fields[k]) { plain.push(p.text) }
+            fields[k] = plain
+            widths[k] = std.num.max(widths[k],ui.tokens.str_width_with(fields[k],.Unicode))
+        }
+        data.push(fields)
+        i += 1
+    }
+    let total = (names.len()-1)*3
+    for w in widths { total += w }
+    for r in 0..data.len() {
+        if total > width && data.len() > 1 {
+            if r == 0 { continue }
+            for k in 0..names.len() {
+                wrap_parts(mut rows,[Span { text: "${data[0][k]}  ", kind: "bold" },
+                    Span { text: data[r][k].clone() }],width,"prose")
+            }
+            rows.push(Row { text: "" })
+            continue
+        }
+        let text = ""
+        for k in 0..names.len() {
+            let value = data[r][k]
+            text.push(value)
+            if k+1 < names.len() {
+                for _ in ui.tokens.str_width_with(value,.Unicode)..widths[k] { text.push(" ") }
+                text.push(" │ ")
+            }
+        }
+        wrap_parts(mut rows,[Span { text }],width,if r == 0 { "heading" } else { "prose" })
+    }
+    i
+}
+
+priv fn markdown(mut rows: Vec<Row>, body: str, width: u64) {
+    let fence = ""
+    let lines = body.lines()
+    let index = 0u64
+    while index < lines.len() {
+        let raw = lines[index]
+        if fence.is_empty() {
+            let next = table(mut rows,lines,index,width)
+            if next > index { index = next; continue }
+        }
+        index += 1
+        let line = terminal.sanitize(raw.replace("\t","    "))
+        let s = line.trim()
+        if !fence.is_empty() {
+            if s == fence { fence = ""; continue }
+            wrap_parts(mut rows,[Span { text: line.clone() }],width,"block")
+            continue
+        }
+        if s.starts_with("```") || s.starts_with("~~~") {
+            fence = s[0..3].clone()
+            let language = s[3..s.len()].trim()
+            if !language.is_empty() { rows.push(Row { text: language.clone(), style: "language" }) }
+            continue
+        }
+        let text = line.clone()
+        let style = "prose"
+        let hashes = 0u64
+        while hashes < s.len() && s.byte(hashes) == '#' { hashes += 1 }
+        if hashes > 0 && hashes <= 6 && hashes < s.len() && s.byte(hashes) == ' ' {
+            style = "heading"
+            text = s[hashes+1..s.len()].clone()
+        } else if s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") {
+            let indent = line.find(s) ?? 0
+            text = "${line[0..indent]}• ${s[2..s.len()]}"
+        } else if s.starts_with("> ") {
+            style = "quote"
+            text = "│ ${s[2..s.len()]}"
+        }
+        wrap_parts(mut rows,inline_parts(text),width,style)
+    }
+}
+
+priv fn output_row(row: Row, mut v: tui.View<u8>) {
+    let accent = tui.Color.rgb(244,184,119)
+    let blue = tui.Color.rgb(131,207,229)
+    let slate = tui.Color.rgb(35,39,47)
+    let block = row.style == "block" || row.style == "language"
+    let heading = row.style == "heading" || row.style == "title"
+    let ink = if heading { accent } else if row.style == "response" { blue } else { tui.Color.rgb(224,227,233) }
+    let bg = if block { slate } else { tui.Color.default() }
+    if row.spans.is_empty() {
+        v.text_untrusted(row.text,.{ foreground: ink, background: bg, bold: heading || row.style == "response",
+            dim: row.style == "language", width: .fill(), height: .fixed(1) })
+        return
+    }
+    v.rich(tui.TextOptions { height: .fixed(1), width: .fill(), background: bg }) { mut v =>
+        for part in row.spans {
+            let code = part.kind == "code"
+            let link = part.kind == "link"
+            v.span(terminal.sanitize(part.text),tui.Style {
+                foreground: if code { tui.Color.rgb(155,221,173) } else if link { blue } else { ink },
+                background: if code { slate } else { bg },
+                bold: heading || part.kind == "bold", italic: part.kind == "italic",
+                underline: link, dim: row.style == "quote" || part.kind == "muted"
+            })
+        }
+    }
+}
+
+test "chat prose wraps words and keeps paired emphasis, code and links" {
+    let rows: Vec<Row> = []
+    markdown(mut rows,"## Changes\n- **Added** `x_y`\n> [Guide](guide.md)\n```sh\necho **literal**\n```",40)
+    assert rows[0].style == "heading" && rows[0].text == "Changes"
+    assert rows[1].text == "• Added x_y" && rows[1].spans[1].kind == "bold"
+    assert rows[2].text == "│ Guide (guide.md)"
+    assert rows[4].style == "block" && rows[4].text == "echo **literal**"
+    rows.clear()
+    markdown(mut rows,"green **blue sky**",11)
+    assert rows[0].text == "green blue" && rows[1].text == "sky"
+    assert rows[1].spans[0].kind == "bold"
+    rows.clear()
+    markdown(mut rows,"猫犬🦊",4)
+    assert rows[0].text == "猫犬" && rows[1].text == "🦊"
+}
+
+
+test "tables align cells or stack them without dropping values" {
+    let rows: Vec<Row> = []
+    let text = "| Item | Result |\n| --- | --- |\n| **lint** | passed |"
+    markdown(mut rows,text,30)
+    assert rows.len() == 2 && rows[1].text == "lint │ passed"
+    rows.clear()
+    markdown(mut rows,text,10)
+    assert rows.any({ row => row.text.contains("passed") })
+}

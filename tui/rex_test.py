@@ -52,7 +52,8 @@ case "$1" in
     if [ "$3" = --repo ]; then id=one; after=""; else id=two; after="$4"; fi
     d="$XDG_STATE_HOME/altar/jobs/$id"
     mkdir -p "$d"
-    printf '{"id":"%s","pid":%s,"started":%s,"repo":"test","task":"%s","status":"committed","after":"%s","why":"Agent response"}' "$id" "$$" "$(date +%s)" "$2" "$after" > "$d/job.json" ;;
+    echo '{"id":2,"result":{"model":"sample-42"}}' > "$d/agent.jsonl"
+    printf '{"id":"%s","pid":%s,"started":%s,"repo":"test","task":"%s","status":"committed","after":"%s","why":"**Agent response**","agent":"codex","effort":"high","base":"","branch":"","commit":"","turns":1,"cost_usd":0}' "$id" "$$" "$(date +%s)" "$2" "$after" > "$d/job.json" ;;
   *) exit 2 ;;
 esac
 """)
@@ -75,7 +76,8 @@ esac
                                "--shell=none", "--", "/usr/bin/env", f"XDG_STATE_HOME={tmp}",
                                root / "altar-tui", cli, tmp))["block_ids"][0]
         resize(130)
-        expect("New chat", "Enter send")
+        blank = expect("New chat", "Enter send")
+        assert any("\u2801" <= c <= "\u28ff" for c in blank), blank
         rex("send", "-b", block, "/")
         expect("› /chats", "/new", "/quit")
         rex("send-key", "-b", block, "down")
@@ -99,7 +101,15 @@ esac
         rex("send-key", "-b", block, *["backspace"] * 4)
         rex("send", "-b", block, "fix x jobs")
         rex("send-key", "-b", block, "enter")
-        expect("Chat   one", "fix x jobs", "Agent response")
+        answer = expect("Chat   one", "fix x jobs", "Agent response", "sample-42", "high effort")
+        assert "**Agent response**" not in answer
+        rex("block", "call", "-b", block, "resize", '{"columns":100,"rows":26}')
+        expect("Chat   one", "Agent response")
+        deadline = time.monotonic() + 8
+        while not any("\u2801" <= c <= "\u28ff" for c in rex("capture", "-b", block)):
+            assert time.monotonic() < deadline, "No reply illustration"
+            time.sleep(.1)
+        resize(130)
         rex("send", "-b", block, "follow up")
         rex("send-key", "-b", block, "enter")
         expect("Chat   two", "fix x jobs", "follow up")
@@ -107,6 +117,7 @@ esac
         rex("send", "-b", block, "/ch")
         rex("send-key", "-b", block, "enter")
         view = expect("Chats   1/3", "Preview   two", "fix x jobs", "earlier instruction", "follow up")
+        assert "sample-42" in view and "**Agent response**" not in view
         assert view.index("earlier instruction") < view.index("follow up")
         assert view.splitlines()[0].index("Preview") > 40
         assert "> fix x jobs" in view
@@ -150,7 +161,8 @@ esac
         job("newest", 3)
         expect("3/3", "Report   second")
         rex("send-key", "-b", block, "g")
-        expect("Gate   second", "PASS   Example check")
+        gate = expect("Gate   second", "PASS   Example check")
+        assert any("\u2801" <= c <= "\u28ff" for c in gate), gate
         resize(72)
         expect("Gate   second", "Example check")
         rex("send-key", "-b", block, "q")

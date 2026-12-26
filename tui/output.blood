@@ -1,0 +1,83 @@
+namespace workspace
+
+priv fn field(v: std.json.Value, key: str) -> str {
+    let .Some(t) = v.get_view(key) else { return "" }
+    t.as_str() ?? ""
+}
+
+/// Read complete records at either end of a log. Tool output can be many megabytes.
+priv fn records(path: str, tail: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path,.Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let size = std.sys.Fs.stat_fd(file)?.len
+    let want = std.num.min(size,131072)
+    let from = if tail { size-want } else { 0u64 }
+    let buf = std.bytes.Bytes.with_capacity(want)
+    let got = 0u64
+    while got < want {
+        let n = std.sys.Fs.read_at(file,from+got,want-got,mut buf)?
+        if n == 0 { break }
+        got += n
+    }
+    let bytes = buf.view_of()
+    let start = 0u64
+    if from > 0 { while start < got && bytes[start] != 10 { start += 1 } }
+    while got > start && bytes[got-1] != 10 { got -= 1 }
+    std.text.from_utf8_slice(bytes[start..got]) ?? ""
+}
+
+priv fn recorded_model(log: str) -> str {
+    for line in log.lines() {
+        if !line.contains("\"model\"") { continue }
+        let v = std.json.Value.parse(line) ?? continue
+        if field(v,"type") == "system" && !field(v,"model").is_empty() { return field(v,"model") }
+        if v.get_view("result") is .Some(r) && !field(r,"model").is_empty() { return field(r,"model") }
+        if v.get_view("message") is .Some(m) && field(m,"role") == "assistant" && !field(m,"model").is_empty() {
+            return field(m,"model")
+        }
+    }
+    ""
+}
+
+/// Only display public assistant text, never reasoning, tool inputs or raw command output.
+priv fn latest_reply(log: str) -> str {
+    let last = ""
+    for line in log.lines() {
+        let v = std.json.Value.parse(line) ?? continue
+        if field(v,"method") == "item/completed" && v.get_view("params") is .Some(p)
+            && p.get_view("item") is .Some(item) && field(item,"type") == "agentMessage" {
+            if !field(item,"text").is_empty() { last = field(item,"text") }
+        }
+        if (field(v,"type") == "assistant" || field(v,"type") == "message_end")
+            && v.get_view("message") is .Some(m) && field(m,"role") == "assistant"
+            && m.get_view("content") is .Some(.List { items }) {
+            let text = ""
+            for i in 0..items.len() {
+                let part = items[i]
+                if field(part,"type") == "text" { text.push(field(part,"text")); text.push("\n") }
+            }
+            if !text.trim().is_empty() { last = text.trim().clone() }
+        }
+    }
+    last
+}
+
+priv fn identity(j: Job, actual: str) -> str {
+    let label = match j.agent { "codex" => "Codex", "claude" => "Claude Code", "pi" => "Pi", _ => j.agent.clone() }
+    if !actual.is_empty() { label.push(" · $actual") }
+    else if !j.model.is_empty() { label.push(" · ${j.model} (configured)") }
+    else { label.push(" · default model") }
+    if !j.effort.is_empty() { label.push(" · ${j.effort} effort") }
+    label
+}
+
+test "model and reply come from assistant events, not tool payloads" {
+    let log = r#"{"id":2,"result":{"model":"sample-model"}}
+{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"**Working**"}}}
+{"method":"item/completed","params":{"item":{"type":"reasoning","text":"hidden"}}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","text":"private"}]}}"#
+    assert recorded_model(log) == "sample-model"
+    assert latest_reply(log) == "**Working**"
+    let pi = r#"{"type":"message_end","message":{"role":"assistant","model":"local","content":[{"type":"text","text":"Done"}]}}"#
+    assert recorded_model(pi) == "local" && latest_reply(pi) == "Done"
+}

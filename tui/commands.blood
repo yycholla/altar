@@ -9,7 +9,7 @@ priv fn matches(text: str) -> Vec<Command> {
     if !text.starts_with("/") { return out }
     let prefix = std.text.ascii_lower_str(text)
     for (name,hint) in [("/chats","Preview and resume chats"),("/new","Start a new chat"),
-        ("/jobs","Inspect runs, gates and diffs"),("/art","Open the gallery"),("/quit","Exit Altar")] {
+        ("/jobs","Inspect runs, gates and diffs"),("/quit","Exit Altar")] {
         if name.starts_with(prefix) { out.push(Command { name: name.clone(), hint: hint.clone() }) }
     }
     out
@@ -81,7 +81,7 @@ priv fn reload(mut p: Picker, root: str, selected: str) needs { std.sys.Fs } {
     for i in 0..p.items.len() { if p.items[i].id == selected { p.index = i; break } }
 }
 
-priv fn picker_view(mut p: Picker, mut v: tui.View<u8>) needs { std.sys.Fs } {
+priv fn picker_view(mut p: Picker, mut v: tui.View<u8>) needs { std.sys.Fs, std.sys.Process } {
     let w = v.width().to_u64()
     let h = v.height().to_u64()
     let split = w >= 64
@@ -119,7 +119,7 @@ priv fn picker_view(mut p: Picker, mut v: tui.View<u8>) needs { std.sys.Fs } {
         let marker = if i == p.index { "> " } else { "  " }
         list.push(Row { text: "$marker$name", style: if i == p.index { "selected" } else { "" } })
     }
-    let rows: Vec<Row> = [Row { text: "Preview   ${current.id}   ${current.repo}", style: "title" }]
+    let rows: Vec<Row> = [Row { text: "Preview   ${current.id}   ${p.preview.speaker}   ${current.repo}", style: "title" }]
     let room = std.num.max(2,preview_height)-1
     let n = p.preview.history.len()
     p.preview.scroll = std.num.min(p.preview.scroll,std.num.max(room,n)-room)
@@ -170,7 +170,7 @@ priv fn picker_key(mut s: State, ev: terminal.Event) -> tui.Action {
 }
 
 test "slash menu filters prefixes and permits a literal leading slash" {
-    assert matches("/").len() == 5
+    assert matches("/").len() == 4
     assert matches("/Ch")[0].name == "/chats"
     assert matches("/j").len() == 1
     assert matches("/unknown").is_empty()

@@ -33,6 +33,14 @@ and reports. It does not stream individual tokens. Closing the window
 leaves the job running. Press Escape to browse jobs across this account's
 projects and i to resume one. New chats always use the startup project.
 
+On roomy terminals, a new chat shows the shrine and each reply has
+an illustration for its stage. The job list and chat picker stay text-only.
+Altar reads the model from the beginning of the agent log when available,
+otherwise it labels the configured model or provider default. Running
+jobs show the last complete assistant message in the recent log. Finished
+jobs show the saved report. Replies and previews support headings, lists,
+quotes, links, emphasis, code blocks and tables.
+
 Type `/` at the start of the prompt to open the command menu. Keep typing
 to narrow it down, use ↑/↓ to select, Tab to complete, Enter to run, or
 Escape to cancel. Start a literal slash message with `//`.
@@ -47,14 +55,13 @@ to go back. Below 64 columns the preview appears under the list.
 | /chats | Preview and resume conversations |
 | /new | Start a fresh chat |
 | /jobs or Escape | Browse jobs |
-| /art | Open the illustration gallery |
 | /quit | Close the client |
 | Page Up / Page Down | Scroll the conversation |
 
 ## Job browser
 
 At 108 columns or wider the list and selected report share the screen.
-The gallery starts in Braille. Press m in the gallery to cycle through full-color blocks, ASCII and Braille.
+Press m on the gate screen to cycle through Braille, full-color blocks and ASCII.
 Little Arms 0.1.2 may brighten dark half-block glyphs. Switch back to
 Braille if full-color pictures show bright horizontal lines.
 Narrower terminals show the active view. Resize at any time. The screen
@@ -69,7 +76,7 @@ the last readable frame on screen while the client retries.
 | Tab | Switch between list and detail |
 | Enter or r | Read the report |
 | g / d | Show gate findings or diff |
-| a / m | Open the gallery or cycle illustration mode when supported by the CLI |
+| m | Cycle illustration modes on the gate screen |
 | q or Escape | Return to jobs |
 | x or Ctrl+C | Exit the terminal client |
 

@@ -206,17 +206,18 @@ if native:
             assert time.monotonic() < until, (name, view)
             time.sleep(.1)
 
-    # Artwork only appears in the gallery, even on wide terminals.
+    # Gate artwork follows the verdict and stays off the job list.
     assert "\u2580" not in rex("capture", "-b", app)
-    rex("send-key", "-b", app, "a")
-    expect_view(app, "ALTAR   Art")
-    drawn(app, "mode (blocks)", ["\u2580", "38;2;", "48;2;"])
+    rex("block", "call", "-b", app, "resize", '{"columns":100,"rows":40}')
+    rex("send-key", "-b", app, "g")
+    expect_view(app, "ALTAR   Gate")
+    drawn(app, "m blocks", ["\u2580", "38;2;", "48;2;"])
     rex("send-key", "-b", app, "m")
-    view = drawn(app, "mode (ascii)", ["@"])
+    view = drawn(app, "m ascii", ["@"])
     assert not any("\u2800" <= c <= "\u28ff" or c == "\u2580" for c in view), view
     rex("block", "call", "-b", app, "resize", '{"columns":100,"rows":40}')
     rex("send-key", "-b", app, "m")
-    view = drawn(app, "mode (braille)", ["38;2;246;46;73"])
+    view = drawn(app, "m braille", ["38;2;246;46;73"])
     assert any("\u2801" <= c <= "\u28ff" for c in view), view
     rex("send-key", "-b", app, "q")
     view = expect_view(app, f"> {selected}")
@@ -224,8 +225,8 @@ if native:
     first = json.loads(rex("block", "new", "-s", session, "com.altar.workspace",
                            '{"art":"ascii"}', "--json"))["block_ids"][0]
     rex("block", "call", "-b", first, "resize", '{"columns":80,"rows":24}')
-    rex("send-key", "-b", first, "a")
-    expect_view(first, "mode (ascii)")
+    rex("send-key", "-b", first, "g")
+    expect_view(first, "m ascii")
     shell = json.loads(rex("window", "new", "-s", session, "Bridge", "--json",
                            "--shell=none", "--", sys.executable, bridge, session,
                            "com.altar.workspace", addr))["block_ids"][0]

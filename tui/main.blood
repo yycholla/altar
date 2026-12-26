@@ -3,7 +3,7 @@ namespace workspace
 @derive(std.Json)
 priv struct Event { priv version: u64 = 1, priv options: str = "{\"art\":\"braille\"}", priv width: u64, priv height: u64, priv key: str, priv state: str }
 @derive(std.Json)
-priv struct Span { priv text: str, priv fg: str = "", priv bg: str = "" }
+priv struct Span { priv text: str, priv kind: str = "", priv fg: str = "", priv bg: str = "" }
 @derive(std.Json)
 priv struct Row {
     priv text: str, priv style: str = "", priv skip: u64 = 0, priv spans: Vec<Span> = []
@@ -57,14 +57,13 @@ priv fn refresh(mut s: State, key: str) -> bool needs { std.sys.Process } {
     let height = if s.height > 3 { s.height-1 } else { s.height }
     let opening = key == "g" || key == "d" || key == "r" || key == "enter"
     let detail = opening || (s.detail && key != "q")
-    let gallery = key == "a" || (selection(s.model).tab == "Art" && !opening && key != "q")
-    let width = if !split || gallery { s.width } else if detail { s.width-left-2 } else { left }
+    let width = if !split { s.width } else if detail { s.width-left-2 } else { left }
     let e = Event { width, height, key: key.clone(), state: s.model.clone() }
     let .Some(f) = request(s.binary,e) else { return false }
     let current = selection(f.state)
     let focused = current.tab != "Jobs"
     // Commit a complete pair only after both requests have succeeded.
-    if split && current.tab != "Art" && !current.id.is_empty() {
+    if split && !current.id.is_empty() {
         let other = Event { width: if focused { left } else { s.width-left-2 }, height,
             key: if focused { "q" } else { "r" }, state: f.state.clone() }
         let .Some(preview) = request(s.binary,other) else { return false }
@@ -121,6 +120,11 @@ priv fn pane(rows: Vec<Row>, width: u16, active: bool, mut v: tui.View<u8>) {
     let ink = tui.Color.rgb(235,230,216)
     v.col(tui.Box { width: .fixed(width), height: .fill(), clip: true }) { mut v =>
         for row in rows {
+            if row.style == "prose" || row.style == "heading" || row.style == "block" ||
+                row.style == "quote" || row.style == "language" || row.style == "response" {
+                output_row(row,mut v)
+                continue
+            }
             if !row.spans.is_empty() { picture(row,width,mut v); continue }
             let selected = row.style == "selected"
             let title = row.style == "title"
@@ -165,11 +169,12 @@ priv fn draw(mut s: State, mut v: tui.View<u8>) needs { std.sys.Process, std.sys
     let now = v.now()
     if s.picking { picker_view(mut s.picker,mut v); return }
     if s.composing {
-        if w != s.width || s.last == 0 || now >= s.last+1_900_000_000 {
+        if w != s.width || h != s.height || s.last == 0 || now >= s.last+1_900_000_000 {
             s.last = now
             s.width = w
+            s.height = h
             receipt(mut s.chat)
-            transcript(mut s.chat,w)
+            transcript(mut s.chat,w,h,s.binary)
         }
         chat_view(mut s.chat,mut v)
         return

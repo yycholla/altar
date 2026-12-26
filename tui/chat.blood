@@ -5,11 +5,21 @@ priv struct Job {
     priv id: str, priv repo: str, priv task: str, priv status: str
     priv why: str = "", priv agent: str = "agent", priv after: str = ""
     priv title: str = "", priv archived: bool = false
+    priv model: str = "", priv effort: str = ""
+    priv outcome: str = "", priv rebased: str = "", priv turns: u64 = 0
     priv planning: bool = false, priv pid: u64 = 0, priv started: u64 = 0
 }
 
+priv struct Reply { priv first: u64, priv end: u64, priv icon: Vec<Row> }
+
 priv struct Chat {
     priv choice: u64 = 0
+    priv models: Map<str,str> = Map.new()
+    priv speaker: str = ""
+    priv illustration: Vec<Row> = []
+    priv scene: str = ""
+    priv plates: Map<str,Vec<Row>> = Map.new()
+    priv blocks: Vec<Reply> = []
     priv root: str = "", priv project: str = ".", priv id: str = ""
     priv input: tui.TextInputState = tui.TextInputState.multiline()
     priv note: str = "", priv launch: str = "", priv sent: str = ""
@@ -120,7 +130,15 @@ priv fn cleanup(mut c: Chat, command: std.sys.Command) needs { std.sys.Process }
     if out.status != .Code(0) { c.note.push("  Could not remove launch receipt.") }
 }
 
-priv fn transcript(mut c: Chat, width: u64) needs { std.sys.Fs } {
+priv fn illustration(binary: str, id: str, width: u64, height: u64) -> Vec<Row> needs { std.sys.Process } {
+    let e = Event { width, height, key: "illustration", state: std.json.encode(Selection { id: id.clone() }) }
+    if request(binary,e) is .Some(frame) && frame.rows.any({ row => !row.spans.is_empty() }) {
+        return frame.rows.clone()
+    }
+    []
+}
+
+priv fn transcript(mut c: Chat, width: u64, height: u64 = 0, binary: str = "") needs { std.sys.Fs, std.sys.Process } {
     let chain: Vec<Job> = []
     let id = c.id.clone()
     while !id.is_empty() && chain.len() < 64 {
@@ -130,6 +148,15 @@ priv fn transcript(mut c: Chat, width: u64) needs { std.sys.Fs } {
         chain.push(j)
     }
     c.history.clear()
+    c.speaker = ""
+    c.blocks.clear()
+    if chain.is_empty() && c.sent.is_empty() && width >= 36 && height >= 16 {
+        let scene = "$width/$height"
+        if scene != c.scene {
+            c.illustration = illustration(binary,"",std.num.min(width,96),std.num.min(23,height-10))
+            c.scene = scene
+        }
+    }
     for i in 0..chain.len() {
         let j = chain[chain.len()-1-i]
         c.project = j.repo.clone()
@@ -137,7 +164,34 @@ priv fn transcript(mut c: Chat, width: u64) needs { std.sys.Fs } {
         let saved = std.sys.Fs.read_text("${c.root}/jobs/${j.id}/inbox.json") ?? "[]"
         let inbox = std.json.decode<Vec<str>>(saved) ?? []
         for text in inbox { message(mut c,"You",text.trim(),width) }
-        message(mut c,"${j.agent} · ${j.status}",j.why,width)
+        let path = "${c.root}/jobs/${j.id}/agent.jsonl"
+        let busy = j.status == "running"
+        let actual = c.models.get(j.id) ?? ""
+        if !c.models.contains(j.id) {
+            actual = recorded_model(records(path,false) ?? "")
+            if !busy || !actual.is_empty() { c.models.insert(j.id.clone(),actual.clone()) }
+        }
+        let automatic = !j.rebased.is_empty() && j.turns == 0 && actual.is_empty()
+        if !automatic { c.speaker = identity(j,actual) }
+        let author = if automatic { "Altar · rebase" } else { c.speaker.clone() }
+        let reply = if busy { latest_reply(records(path,true) ?? "") } else { "" }
+        let body = if !reply.is_empty() { reply } else { j.why.clone() }
+        let first = c.history.len()
+        let icon: Vec<Row> = []
+        if width >= 72 && height >= 20 {
+            let stage = "${j.status}/${j.outcome}"
+            if !c.plates.contains(stage) {
+                c.plates.insert(stage.clone(),illustration(binary,j.id,16,6))
+            }
+            icon = c.plates.get(stage) ?? []
+        }
+        c.history.push(Row { text: "$author · ${j.status}", style: "response" })
+        markdown(mut c.history,body,if icon.is_empty() { width } else { width-18 })
+        if !icon.is_empty() {
+            while c.history.len()-first < icon.len() { c.history.push(Row { text: "" }) }
+            c.blocks.push(Reply { first, end: c.history.len(), icon })
+        }
+        c.history.push(Row { text: "" })
     }
     if !c.sent.is_empty() { message(mut c,"You",c.sent,width) }
 }
@@ -145,20 +199,14 @@ priv fn transcript(mut c: Chat, width: u64) needs { std.sys.Fs } {
 priv fn message(mut c: Chat, label: str, body: str, width: u64) {
     c.history.push(Row { text: label.clone(), style: "title" })
     for line in body.lines() {
-        let text = ""
-        let count: u64 = 0
-        for ch in line.chars() {
-            if count >= width { c.history.push(Row { text }); text = ""; count = 0 }
-            std.text.push_scalar(mut text,ch)
-            count += 1
-        }
-        c.history.push(Row { text })
+        wrap_parts(mut c.history,[Span { text: terminal.sanitize(line) }],width,"prose")
     }
     c.history.push(Row { text: "" })
 }
 
 priv fn chat_view(mut c: Chat, mut v: tui.View<u8>) {
     let h = v.height().to_u64()
+    let w = v.width().to_u64()
     let reserved = if c.note.is_empty() { 6u64 } else { 7u64 }
     let draft = c.input.text()
     let showing = command_entry(draft)
@@ -168,13 +216,32 @@ priv fn chat_view(mut c: Chat, mut v: tui.View<u8>) {
     c.scroll = std.num.min(c.scroll,std.num.max(n,room)-room)
     let end = n-c.scroll
     let start = std.num.max(room,end)-room
-    let label = if c.id.is_empty() { "New chat   ${c.project}" } else { "Chat   ${c.id}   ${c.project}" }
+    let label = if c.id.is_empty() { "New chat   ${c.project}" } else { "Chat   ${c.id}   ${c.speaker}   ${c.project}" }
     v.col(tui.Box { width: .fill(), height: .fill(), clip: true }) { mut v =>
         v.text_untrusted("ALTAR   $label",.{ bold: true, foreground: tui.Color.rgb(244,184,119), height: .fixed(1) })
         v.col(tui.Box { height: .fill(), width: .fill(), clip: true }) { mut v =>
+            if n == 0 && !showing && w >= 36 && h >= 16 && !c.illustration.is_empty() {
+                let size = std.num.min(w,96)
+                v.spacer(.fill(),.fill())
+                for row in c.illustration {
+                    let centered = row.clone()
+                    centered.skip += (w-size)/2
+                    picture(centered,w.to_u16(),mut v)
+                }
+                v.spacer(.fill(),.fill())
+            }
+            let k = 0u64
             for i in start..end {
-                let row = c.history[i]
-                v.text_untrusted(row.text,.{ bold: row.style == "title", height: .fixed(1) })
+                while k < c.blocks.len() && i >= c.blocks[k].end { k += 1 }
+                if k < c.blocks.len() && i >= c.blocks[k].first {
+                    let offset = i-c.blocks[k].first
+                    v.row(tui.Box { width: .fill(), height: .fixed(1), gap: 2, background: tui.Color.rgb(22,26,32) }) { mut v =>
+                        v.col(tui.Box { width: .fixed(16), height: .fixed(1) }) { mut v =>
+                            if offset < c.blocks[k].icon.len() { picture(c.blocks[k].icon[offset],16,mut v) }
+                        }
+                        output_row(c.history[i],mut v)
+                    }
+                } else { output_row(c.history[i],mut v) }
             }
         }
         if !c.note.is_empty() { v.text_untrusted(c.note,.{ height: .fixed(1), bold: true }) }
@@ -236,10 +303,10 @@ priv fn chat_key(mut s: State, ev: terminal.Event, bytes: [u8]) -> tui.Action ne
         }
         if text == "/quit" { return .Quit }
         if text == "/new" && !s.chat.launch.is_empty() { s.chat.note = "Waiting for the agent to start"; return .Redraw }
-        if text == "/jobs" || text == "/art" {
+        if text == "/jobs" {
             s.chat.input.clear()
             s.composing = false
-            s.pending.push(if text == "/jobs" { "q" } else { "a" })
+            s.pending.push("q")
         } else if text == "/new" && s.chat.launch.is_empty() {
             s.chat = Chat { root: s.chat.root.clone(), project: s.project.clone() }
         } else {
