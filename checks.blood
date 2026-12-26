@@ -31,6 +31,8 @@ pub struct Check {
 pub struct Project {
     pub release: Option<Artifacts> = .None,
     pub prove: Vec<str> = [],
+    pub deny_dependencies: Vec<str> = [],
+    pub boundaries: Vec<Boundary> = [], pub benchmarks: Vec<Benchmark> = [], pub prove_changed: bool = false,
     pub profiles: Vec<str> = [],
     pub checks: Vec<Check> = [],
     /// Files and folders that a person has to approve changes to.
@@ -47,6 +49,12 @@ pub fn read_project(text: str) -> Project fails { Broken } {
         },
     }
     if p.release is .Some(a) { let _ = a.build(p)? }
+    for rule in p.boundaries {
+        if rule.caller.trim().is_empty() || rule.forbidden.trim().is_empty() { fail Broken { why: "boundary needs two symbol prefixes" } }
+    }
+    for b in p.benchmarks {
+        if b.name.trim().is_empty() || b.run.trim().is_empty() { fail Broken { why: "benchmark needs name and run" } }
+    }
     valid_profiles(p.profiles)?
     validate_targets(p.prove)?
     let names: Set<str> = Set.new()

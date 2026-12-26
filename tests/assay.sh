@@ -50,6 +50,25 @@ cat "$tmp/bad"
 test "$result" = 1
 grep -q '"status":"REFUSED"' "$tmp/bad"
 grep -q 'lost proof' "$tmp/bad"
+# Discover the modified helper and its unchanged caller without a target list.
+echo '{"prove_changed":true}' > altar.json
+git add altar.json
+git commit -qm auto
+auto=$(git rev-parse HEAD)
+sed -i 's/(a + b) \/ 2/a + (b - a) \/ 2/' lib.blood
+git commit -qam fix
+result=0
+"$bin" gate HEAD --base "$auto" --json > "$tmp/auto" || result=$?
+test "$result" = 3
+python3 - "$tmp/auto" "$tmp/bad" <<'PYTEST'
+import json,sys,pathlib
+auto,bad = [json.load(open(x)) for x in sys.argv[1:]]
+assert not auto["fails"] and all(x.startswith("lost proof in tiny.middle") for x in auto["asks"])
+assert {'tiny.middle','tiny.probe'} <= {x['function'] for x in auto['claims']}
+assert bad['regressions']
+pathlib.Path('regression_tests.blood').write_text(bad['regressions'][0])
+PYTEST
+BLOOD_DB="$tmp/store" blood test
 echo changed >> "$tmp/assay"
 result=0
 "$bin" status main --base main || result=$?

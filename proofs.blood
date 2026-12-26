@@ -16,6 +16,9 @@ pub fn verifier_copy(path: str, dir: str) -> str needs { std.sys.Process } fails
 pub fn proof_box(tools: Tools, source: str, program: str, names: Vec<str>) -> std.sys.Command {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = walls(tools)
+    if !tools.referee.is_empty() {
+        for x in ["--ro-bind",tools.referee.clone(),"/referee","--setenv","ASSAY_REFEREE","/referee"] { c.args.push(x.clone()) }
+    }
     for a in ["--ro-bind", program.clone(), "/assay", "--ro-bind", source.clone(), "/work", "--tmpfs", "/work/.blood", "--chdir", "/work", "/assay"] { c.args.push(a.clone()) }
     for name in names { c.args.push(name.clone()) }
     c.timeout_ns = LIMIT_NS
@@ -100,6 +103,91 @@ pub fn check_callees(tools: Tools, source: str, program: str, targets: Vec<str>,
         let run = run_all([proof_box(tools, source, program, next)])?
         if run.is_empty() { fail Broken { why: "missing Assay callee report" } }
         start = claims.len()
-        for c in proof_report(run[0], next)? { claims.push(c.clone()) }
+        for c in verified_report(tools,run[0], next)? { claims.push(c.clone()) }
     }
+}
+
+pub fn verify_targets(tools: Tools, source: str, program: str, required: Vec<str>, discovered: Vec<str>) -> Vec<Claim> needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let names = required.clone()
+    for name in discovered { if !names.contains(name) { names.push(name.clone()) } }
+    if names.is_empty() { return [] }
+    validate_targets(names)?
+    let runs = run_all([proof_box(tools,source,program,names)])?
+    if runs.is_empty() { fail Broken { why: "missing Assay result" } }
+    let claims = verified_report(tools,runs[0], names)?
+    check_callees(tools,source,program,names,mut claims)?
+    claims
+}
+
+/// Snapshot the independent checker and its standard library together.
+pub fn copy_referee(root: str, dir: str) -> str needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    if !root.starts_with("/") { fail Broken { why: "expected absolute referee_path" } }
+    let script = r#"
+import hashlib, pathlib, shutil, sys
+src,dst = map(pathlib.Path,sys.argv[1:])
+(dst/'target/release').mkdir(parents=True)
+shutil.copy2(src/'target/release/antt',dst/'target/release/antt')
+shutil.copytree(src/'lib',dst/'lib',symlinks=True)
+h=hashlib.sha256()
+for p in sorted(dst.rglob('*')):
+    if p.is_symlink(): sys.exit('referee library contains links')
+    if p.is_file():
+        h.update(str(p.relative_to(dst)).encode()+bytes(1))
+        h.update(hashlib.sha256(p.read_bytes()).digest())
+print(h.hexdigest())
+"#
+    let cmd = std.sys.command("/usr/bin/python3")
+    cmd.args = ["-I","-c",script,root.clone(),"$dir/referee"]
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) || out.stdout.trim().len() != 64 { fail Broken { why: "cannot snapshot AnTT: ${out.stderr.trim()}" } }
+    out.stdout.trim().clone()
+}
+
+priv fn verified_report(tools: Tools, run: Run, names: Vec<str>) -> Vec<Claim> fails { Broken } {
+    if tools.referee.is_empty() { return proof_report(run,names)? }
+    let line = run.err.trim()
+    if !line.starts_with("referee: ") || line.contains("\n") || !line.ends_with(", only assay 0, only AnTT 0") {
+        fail Broken { why: "independent proof disagreement or missing AnTT result: $line" }
+    }
+    let words = line.split(" ")
+    if words.len() != 12 { fail Broken { why: "malformed referee result" } }
+    let count = std.num.parse_u64(words[1]) ?? fail Broken { why: "invalid referee claim count" }
+    let both = std.num.parse_u64(words[5].split(",")[0]) ?? fail Broken { why: "invalid referee agreement count" }
+    if both > count || line != "referee: $count claims, both prove $both, only assay 0, only AnTT 0" { fail Broken { why: "invalid referee agreement" } }
+    let clean = run.clone()
+    clean.err = ""
+    proof_report(clean,names)?
+}
+
+/// Produce reviewable Blood regression cases only for concrete unsigned arguments.
+pub fn regression_tests(claims: Vec<Claim>) -> Vec<str> {
+    let tests: Vec<str> = []
+    for c in claims {
+        if c.status != "REFUSED" { continue }
+        let parts = c.detail.split(" with ")
+        if parts.len() != 2 { continue }
+        let args: Vec<str> = []
+        for item in parts[1].split(", ") {
+            let pair = item.split(" = ")
+            if pair.len() != 2 { args.clear(); break }
+            let value: Option<u64> = try std.num.parse_u64(pair[1])
+            let .Some(n) = value else { args.clear(); break }
+            args.push("$n")
+        }
+        if args.is_empty() { continue }
+        let space = c.function.split(".")[0].clone()
+        let sample = "namespace $space.regression_tests\n\ntest \"Assay ${c.function} case ${tests.len()}\" { let _ = ${c.function}(${std.text.join(args, ", ")}) }\n"
+        tests.push(sample)
+    }
+    tests
+}
+
+test "required referee fails closed on disagreement or missing output" {
+    let t = Tools { home: "", blood: "", packages: "", skill: "", referee: "/referee" }
+    let r = Run { out: "p.f\n  proved   safe\n", err: "", code: .Some(0) }
+    assert (try verified_report(t,r,["p.f"])) is .Err(_)
+    r.err = "referee: 1 claims, both prove 0, only assay 1, only AnTT 0"
+    assert (try verified_report(t,r,["p.f"])) is .Err(_)
+    r.err = "referee: 1 claims, both prove 1, only assay 0, only AnTT 0"
+    assert verified_report(t,r,["p.f"])?.len() == 1
 }

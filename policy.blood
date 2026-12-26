@@ -4,7 +4,10 @@ namespace altar
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Policy {
+    pub referee_path: str = "",
     pub assay_path: str = "",
+    pub deny_dependencies: Vec<str> = [],
+    pub boundaries: Vec<Boundary> = [], pub benchmarks: Vec<Benchmark> = [], pub prove_changed: bool = false,
     pub profiles: Vec<str> = [], pub bundles: Vec<Bundle> = [],
     pub checks: Vec<Check> = [], pub guard: Vec<str> = [],
     pub max_agents: u64 = 0,
@@ -39,6 +42,13 @@ pub fn mandatory(checks: Vec<Check>) fails { Broken } {
 
 pub fn combine(root: Policy, local: Project) -> Project fails { Broken } {
     let p = Project { release: local.release.clone(), prove: local.prove.clone(), checks: root.checks.clone(), guard: root.guard.clone() }
+    p.prove_changed = root.prove_changed || local.prove_changed
+    p.deny_dependencies = root.deny_dependencies.clone()
+    for name in local.deny_dependencies { p.deny_dependencies.push(name.clone()) }
+    p.boundaries = root.boundaries.clone()
+    p.benchmarks = root.benchmarks.clone()
+    for rule in local.boundaries { p.boundaries.push(rule.clone()) }
+    for b in local.benchmarks { p.benchmarks.push(b.clone()) }
     mandatory(root.checks)?
     conventions(mut p, root, local)?
     for c in local.checks { p.checks.push(c.clone()) }

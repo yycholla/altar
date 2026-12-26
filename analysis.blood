@@ -1,0 +1,124 @@
+namespace altar
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Boundary { pub caller: str, pub forbidden: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Benchmark { pub name: str, pub run: str, pub tolerance_percent: u64 = 0 }
+
+@derive(std.Json)
+pub struct Impact {
+    pub asks: Vec<str> = [], pub fails: Vec<str> = [],
+    pub before: Vec<str> = [], pub after: Vec<str> = [],
+}
+
+/// Ask the compiler for complete function sources and call edges in a read-only sandbox.
+/// Only the base policy decides which optional checks run.
+priv const IMPACT: str = r#"
+import json, os, re, subprocess, sys
+cfg = json.loads(sys.argv[1])
+asks, fails = [], []
+if cfg['deny']:
+    import pathlib
+    for name in cfg['locks']:
+        path = pathlib.Path('/head') / name
+        if path.is_symlink(): raise ValueError('indirect dependency inventory')
+        for dep in re.findall(r'\bname\s*:\s*"([^"]+)"',path.read_text()):
+            if dep in cfg['deny']: fails.append('prohibited dependency: '+dep+' in '+name)
+def query(path, *args):
+    env = dict(os.environ, BLOOD_DB='/tmp/db'+path)
+    output = subprocess.check_output(['blood','--json',*args], cwd=path, env=env)
+    return json.loads(output)
+def batch(path, args, names):
+    result = {}
+    for k in range(0,len(names),64):
+        group = names[k:k+64]
+        data = query(path, 'show', *args, *group)
+        rows = data.get('items', [data])
+        if len(rows) != len(group): raise ValueError('incomplete symbol report')
+        for name,row in zip(group,rows):
+            if row.get('target',row.get('name')) != name: raise ValueError('symbol mismatch: '+name)
+            result[name] = row
+    return result
+def symbols(path):
+    rows = query(path,'map','--sig','--all')['sigs']
+    return {x['name']:x for x in rows if x['kind']=='fn' and not x['file'].endswith('_tests.blood')}
+def prefix(name, pat):
+    return name==pat or name.startswith(pat+'.')
+def edges(path, names, transitive):
+    flags = ['--callers','--kind','calls'] + (['--all'] if transitive else [])
+    return {(c['name'],name) for name,row in batch(path,flags,sorted(names)).items()
+            for c in row['callers'] if c['kind']=='fn'}
+old, new = symbols('/base'), symbols('/head')
+changed = set(cfg['files'])
+def snapshot(path, syms):
+    return batch(path,[],sorted(n for n,x in syms.items() if x['file'] in changed))
+a,b = snapshot('/base',old),snapshot('/head',new)
+affected = {n for n in a.keys() | b.keys() if a.get(n,{}).get('text') != b.get(n,{}).get('text')}
+def contracts(text):
+    # The last outer brace pair encloses the function body. Keep all contract blocks.
+    tokens = re.sub(r'//[^\n]*|"(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27',lambda m: ' ' if m[0].startswith('//') else 'L'+m[0].encode().hex(),text)
+    depth=0
+    for i in range(len(tokens)-1,-1,-1):
+        if tokens[i]=='}': depth+=1
+        if tokens[i]=='{':
+            depth-=1
+            if depth==0: return tokens[:i].split('fn ',1)[-1].strip()
+    return tokens
+for n in sorted(affected & a.keys() & b.keys()):
+    left,right = contracts(a[n]['text']),contracts(b[n]['text'])
+    if left!=right and re.search(r'\b(requires|ensures|decreases|invariant)\b',left+right):
+        asks.append('contract changed: '+n)
+for rule in cfg['rules']:
+    def forbidden(path, syms):
+        return {(c,t) for c,t in edges(path,[n for n in syms if prefix(n,rule['forbidden'])],False) if prefix(c,rule['caller'])}
+    for c,t in sorted(forbidden('/head',new)-forbidden('/base',old)):
+        fails.append('new forbidden call: '+c+' -> '+t)
+selected=set()
+if cfg['discover']:
+    selected.update(affected)
+    for path,syms in [('/base',old),('/head',new)]:
+        selected.update(c for c,t in edges(path,affected & syms.keys(),True) if c in syms)
+    for n in sorted(selected-new.keys()): asks.append('proof target removed: '+n)
+print(json.dumps(dict(asks=asks,fails=fails,before=sorted(selected & old.keys()),after=sorted(selected & new.keys()))))
+"#
+
+@derive(std.Json)
+priv struct Selection { priv locks: Vec<str>, priv deny: Vec<str>, priv files: Vec<str>, priv rules: Vec<Boundary>, priv discover: bool }
+
+pub fn impact(tools: Tools, dir: str, e: Evidence) -> Impact needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let p = e.project
+    if !e.check.ok() || (!p.prove_changed && p.boundaries.is_empty() && p.deny_dependencies.is_empty() && p.profiles.is_empty()) { return Impact {} }
+    let files = e.changed.filter { name => name.ends_with(".blood") }
+    if files.is_empty() && p.deny_dependencies.is_empty() { return Impact {} }
+    let options = Selection { locks: e.files.filter { name => base_name(name) == "package.lock" }, deny: p.deny_dependencies.clone(), files, rules: p.boundaries.clone(), discover: p.prove_changed }
+    let c = std.sys.command("/usr/bin/bwrap")
+    c.args = walls(tools)
+    for name in ["base","head"] {
+        for x in ["--ro-bind","$dir/$name","/$name","--tmpfs","/$name/.blood"] { c.args.push(x.clone()) }
+    }
+    for x in ["/usr/bin/python3","-I","-c",IMPACT,std.json.encode(options)] { c.args.push(x.clone()) }
+    c.timeout_ns = LIMIT_NS
+    let out = std.sys.Process.run_status(c)?
+    if out.status != .Code(0) { fail Broken { why: "compiler impact analysis failed: ${out.stderr.trim()}" } }
+    std.json.decode<Impact>(out.stdout) catch { std.json.Bad { .. } => fail Broken { why: "invalid compiler impact report" } }
+}
+
+pub fn compare_performance(tools: Tools, dir: str, p: Project, mut f: Findings) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    for b in p.benchmarks {
+        let check = Check { name: b.name.clone(), run: b.run.clone() }
+        let values: Vec<f64> = []
+        for rev in ["base","head"] {
+            let out = std.sys.Process.run_status(check_box(tools,"$dir/$rev",check))?
+            let n = std.num.parse_f64(out.stdout.trim()) ?? 0.0
+            if out.status != .Code(0) || !(n > 0.0 && n < 1.0e100) { fail Broken { why: "benchmark ${b.name} must return one positive measurement on $rev" } }
+            values.push(n)
+        }
+        let bad = values[1] > values[0] * (1.0 + b.tolerance_percent.to_f64()/100.0)
+        let detail = "${b.name}: ${values[0]} to ${values[1]}, tolerance ${b.tolerance_percent}%"
+        if bad { f.fails.push("performance regression: $detail") }
+        f.rules.push(Rule { name: "Benchmark ${b.name}", about: detail, state: if bad { "fail" } else { "pass" }, run: b.run.clone() })
+    }
+}

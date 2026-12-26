@@ -1,14 +1,14 @@
 namespace altar
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 7
+pub const RULES: u64 = 8
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
-pub struct Subject { pub spec: str = "", pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str, pub assay_sha256: str = "" }
+pub struct Subject { pub referee_sha256: str = "", pub spec: str = "", pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str, pub assay_sha256: str = "" }
 
 @derive(std.Json)
-pub struct Verdict { pub observations: Vec<Observation> = [], pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
+pub struct Verdict { pub regressions: Vec<str> = [], pub observations: Vec<Observation> = [], pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
 
 /// The gate could not run, which says nothing about the commit.
 @derive(Show)
@@ -97,9 +97,10 @@ pub fn subject(repo: str, commit: str, base: str, tools: Tools, dir: str) -> Sub
     export_commit(repo, id, "$dir/head")?
     let baseline = commit_id(repo, base)?
     let root = policy(tools)?
-    let project = read_project(gate_file(repo, baseline)? ?? "{}")?
-    let digest = if project.prove.is_empty() { "" } else { verifier_copy(root.assay_path, dir)? }
-    Subject { spec: tools.spec.clone(), base: baseline, assay_sha256: digest, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES, policy: std.json.encode(root) }
+    let project = combine(root, read_project(gate_file(repo, baseline)? ?? "{}")?)?
+    let digest = if project.prove.is_empty() && !project.prove_changed { "" } else { verifier_copy(root.assay_path, dir)? }
+    let referee_sha256 = if digest.is_empty() || root.referee_path.is_empty() { "" } else { copy_referee(root.referee_path, dir)? }
+    Subject { referee_sha256, spec: tools.spec.clone(), base: baseline, assay_sha256: digest, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES, policy: std.json.encode(root) }
 }
 
 /// Read Git blobs directly so a tracked symlink cannot cause host file reads.
@@ -147,18 +148,20 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
         let root = std.json.decode<Policy>(s.policy) catch { std.json.Bad { .. } => fail Broken { why: "invalid policy snapshot" } }
         if (try combine(root, next)) is .Err(bad) { f.fails.push(bad.why.clone()) }
     }
+    let changes = impact(tools, dir, e)?
+    for msg in changes.asks { f.asks.push(msg.clone()) }
+    for msg in changes.fails { f.fails.push(msg.clone()) }
+    if !changes.asks.is_empty() || !changes.fails.is_empty() {
+        f.rules.push(Rule { name: "Contracts and boundaries", about: "Compare changed contracts and call edges.", state: if changes.fails.is_empty() { "ask" } else { "fail" } })
+    }
+    if f.fails.is_empty() { compare_performance(tools, dir, e.project, mut f)? }
     let before: Vec<Claim> = []
     let candidate: Vec<Claim> = []
-    if f.fails.is_empty() && !e.project.prove.is_empty() {
-        let runs = run_all([
-            proof_box(tools, "$dir/base", "$dir/assay", e.project.prove),
-            proof_box(tools, "$dir/head", "$dir/assay", e.project.prove),
-        ])?
-        if runs.len() != 2 { fail Broken { why: "missing Assay results" } }
-        before = proof_report(runs[0], e.project.prove)?
-        candidate = proof_report(runs[1], e.project.prove)?
-        check_callees(tools, "$dir/base", "$dir/assay", e.project.prove, mut before)?
-        check_callees(tools, "$dir/head", "$dir/assay", e.project.prove, mut candidate)?
+    if f.fails.is_empty() && (!e.project.prove.is_empty() || !changes.before.is_empty() || !changes.after.is_empty()) {
+        let verifier = tools.clone()
+        if !s.referee_sha256.is_empty() { verifier.referee = "$dir/referee" }
+        before = verify_targets(verifier, "$dir/base", "$dir/assay", e.project.prove, changes.before)?
+        candidate = verify_targets(verifier, "$dir/head", "$dir/assay", e.project.prove, changes.after)?
         let prior = f.asks.len()
         judge_proofs(before, candidate, mut f)
         f.rules.push(Rule { name: "Assay", about: "Compare verified claims and dependencies with the base.", state: if !f.fails.is_empty() { "fail" } else if f.asks.len() > prior { "ask" } else { "pass" } })
@@ -195,7 +198,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     }
     r.ended = now()
     r.save(notes)?
-    Verdict { observations: observations(r), base_claims: before, claims: candidate, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
+    Verdict { regressions: regression_tests(candidate), observations: observations(r), base_claims: before, claims: candidate, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
 }
 
 priv fn record_path(state: str, s: Subject) -> str { "$state/${s.commit}-${s.base}.json" }
