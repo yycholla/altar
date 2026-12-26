@@ -151,3 +151,19 @@ test "CLI help keeps panel JSON, block and setup alongside installation commands
     assert USAGE.contains("altar install [--system | --bin-dir DIR]")
     assert USAGE.contains("altar update [--from FILE]")
 }
+
+test "profile-test requires a gate and keeps web setup options separate" {
+    let gate = "head:base:123:456"
+    let .Some(a) = parse(["profile-test","job","slow test","--gate",gate.clone()]) else { assert false; return }
+    assert a.subject == "job" && a.text == "slow test" && a.gate == gate
+    assert a.setup.users.is_empty()
+    assert parse(["profile-test","job","slow test"]) is .None
+    assert parse(["setup","--user","owner","--gate",gate.clone()]) is .None
+    assert parse(["profile-test","job","slow test","--gate",gate,"--user","owner"]) is .None
+}
+
+test "profile-test and installation reject each other's options" {
+    assert parse(["install","--gate","head:base:123:456"]) is .None
+    assert parse(["update","--gate","head:base:123:456"]) is .None
+    assert parse(["profile-test","job","slow test","--gate","head:base:123:456","--system"]) is .None
+}

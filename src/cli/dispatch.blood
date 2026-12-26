@@ -90,6 +90,11 @@ priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.E
             std.sys.Stdio.write_out("${j.id} is now ${j.status}\n")?
             return 0
         },
+        "profile-test" => {
+            let p = profile_test(state,a,tools)?
+            std.sys.Stdio.write_out("${std.json.encode(p)}\n")?
+            return match p.state { "pass" => 0, "fail" => 1, _ => 2 }
+        },
         "retest" => {
             let t = retest(state, a.subject, a.text, tools)?
             std.sys.Stdio.write_out(if a.json { "${std.json.encode(t)}\n" } else { "${t.state}  ${t.name} (gate unchanged)\n${t.said}\n${t.out}\n" })?

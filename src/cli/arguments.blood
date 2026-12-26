@@ -27,6 +27,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar archive|restore|clear-worktree JOB
        altar prune
        altar adopt COMMIT CASE [--base REF] [--repo DIR] [--spec FILE]
+       altar profile-test JOB TEST --gate COMMIT:BASE:BEGAN:PID
        altar retest JOB TEST [--json]
        altar remote JOB [--publish TOKEN] [--json]
        altar upstream JOB [--json]
@@ -102,6 +103,7 @@ exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that 
 priv struct CliArguments {
     priv setup: WebSetup = WebSetup {},
     priv bin_dir: str = "", priv update_from: str = "", priv system: bool = false,
+    priv gate: str = "",
     priv more: Vec<str> = [],
     priv resolved: str = "", priv sync: str = "", priv publish: str = "",
     priv image_stdin: bool = false, priv image: str = "",
@@ -124,7 +126,7 @@ priv fn positional_args(verb: str) -> Option<PositionalArgs> {
         "recipe" | "recover" | "reject" | "rejudge" | "remote" | "restore" | "reviews" |
         "run" | "status" | "stop" | "upstream" => .Some(.Subject),
         "adopt" | "approve" | "comment" | "delete-comment" | "delivery" | "deploy" |
-        "release" | "request-changes" | "retest" | "set" | "tell" => .Some(.SubjectAndText),
+        "release" | "request-changes" | "profile-test" | "retest" | "set" | "tell" => .Some(.SubjectAndText),
         "queue" => .Some(.JobList),
         _ => .None,
     }
@@ -163,6 +165,7 @@ priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
             i += 1
             let .Some(value) = argv.get_cloned(i) else { return .None }
             match w {
+                "--gate" => { a.gate = value },
                 "--publish" => { if value.is_empty() { return .None }; a.publish = value },
                 "--sync" => { if value.is_empty() { return .None }; a.sync = value },
                 "--resolved" => { a.resolved = value },
@@ -197,6 +200,7 @@ priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
     }
     if (!a.resolved.is_empty() || a.no_agent) && a.verb != "rebase" { return .None }
     if !a.sync.is_empty() && (a.verb != "rebase" || !a.resolved.is_empty()) { return .None }
+    if (a.verb == "profile-test") == a.gate.is_empty() { return .None }
     if !a.publish.is_empty() && a.verb != "remote" { return .None }
     if a.image_stdin && a.verb != "run" && a.verb != "tell" { return .None }
     if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
