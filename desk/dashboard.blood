@@ -403,7 +403,7 @@ priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
     }
     if !q.selection_reason.is_empty() {
         part(mut v,"choices","Agent selection","")
-        prose(mut v,"basis",q.selection_reason,grey(185))
+        prose(s,mut v,"basis",q.selection_reason,grey(185))
         for i in 0..q.candidates.len() {
             let c = q.candidates[i]
             let model = if c.model.is_empty() { "default" } else { c.model.clone() }
