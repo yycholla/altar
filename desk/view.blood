@@ -169,7 +169,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
 
 /// What a chat is called: the generated title or first line of its first task.
 priv fn chat_name(s: Desk, id: str) -> str {
-    let first = chain(s.rows,id)[0].clone()
+    let first = chain(s.rows,id,false)[0].clone()
     for r in s.rows { if r.job.id == first { return if r.job.title.is_empty() { first_line(r.job.task) } else { r.job.title.clone() } } }
     ""
 }
@@ -271,7 +271,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
             if pending.is_empty() { "All items approved for this round. Confirm the merge separately." }
             else { "Review these items on Gate:\n${listed(pending)}" }
         }
-        .Refused => "The gate refused the commit:\n${listed(j.fails)}", .Merged => "${j.into} has this change now."
+        .Refused => "The gate refused the commit:\n${listed(j.fails)}", .Merged => if j.forge.repo.is_empty() { "${j.into} has this change now." } else { j.forge.summary.clone() }
         .Unchanged => "The agent left the files as they were.", .Lost => "This job was interrupted. Recover it to reconcile its state."
         .Unjudged => "There is no verdict, so it can't merge.", .Stopped => "You stopped the agent. Its changes are gone."
         _ => head(j.why,6)
@@ -282,9 +282,12 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
         v.row("card",ui.Box { w: .Fill, style, pad: ui.Insets { left: 18.0, right: 1.0, top: 1.0, bottom: 1.0 } }) { mut v =>
             v.col("copy",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
                 v.text("stage",std.text.upper(r.stage.name()),ink(mut v,13.0,tone(r.stage)))
-                prose(s,mut v,"detail",detail,grey(201))
+                if r.stage != .Proposed || !s.can_publish || s.methods.is_empty() || s.starting || s.waiting {
+                    prose(s,mut v,"detail",detail,grey(201))
+                }
                 if last && r.stage == .Proposed && !s.starting && !s.waiting {
                     if s.can_publish {
+                        method_rows(s,s.methods,s.draft_reviewer,true,mut v)
                         v.row("accept",ui.Box {}) { mut v => action(mut v,s.print,"yes","Approve and start",true,.DecideCriteria(true)) }
                         v.row("decline",ui.Box {}) { mut v => action(mut v,s.print,"no","Reject criteria",false,.DecideCriteria(false)) }
                     } else { label(mut v,"owner","Waiting for owner approval") }
@@ -358,7 +361,7 @@ priv fn chat(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 for row in s.rows {
                     if row.job.id != part.id { continue }
                     v.col("part$k",ui.Box { gap: 16.0 }) { mut v =>
-                        bubble(s,mut v,"task",row.job.task.trim(),width,false)
+                        if k == 0 || row.job.proposal.is_empty() { bubble(s,mut v,"task",row.job.task.trim(),width,false) }
                         let i: u64 = 0
                         while i < part.events.len() {
                             let e = part.events[i]
@@ -442,12 +445,12 @@ priv fn has_tools(r: Row) -> bool { r.job.status == "committed" || r.stage == .W
 
 priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
     if s.confirm {
-        if !small(mut v) { v.text("sure","${r.job.into} moves to this commit.",ink(mut v,13.0,grey(201))) }
+        if !small(mut v) { v.text("sure",if r.job.forge.repo.is_empty() { "${r.job.into} moves to this commit." } else { "Merge GitHub PR #${r.job.forge.number}?" },ink(mut v,13.0,grey(201))) }
         action(mut v,s.print,"cancel","Cancel",false,.Confirm(false))
         action(mut v,s.print,"merge",if r.stage == .Ask { "Approve and merge" } else { "Merge now" },true,.Merge)
     } else if r.job.status == "committed" {
         action(mut v,s.print,"judge","Rejudge",false,.Rejudge)
-        if mergeable(s,r) { action(mut v,s.print,"merge","Merge into ${r.job.into}",decision(r.job) == "approval",.Confirm(true)) }
+        if mergeable(s,r) { action(mut v,s.print,"merge",if r.job.forge.repo.is_empty() { "Merge into ${r.job.into}" } else { "Merge on GitHub" },decision(r.job) == "approval",.Confirm(true)) }
     }
     else if r.stage == .Lost { action(mut v,s.print,"recover","Recover",false,.Recover) }
     else if r.stage == .Working { action(mut v,s.print,"stop","Stop agent",false,.Stop) }

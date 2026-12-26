@@ -115,3 +115,47 @@ priv fn job_tools(tools: Tools, j: Job, dir: str, rerun: bool) -> Tools needs { 
     }
     seeded(tools, BaseStore { repo: j.repo.clone(), base: j.base.clone(), source, version, lookup_only: rerun })
 }
+
+/// An explicitly guarded hook may prepare build inputs in the release sandbox.
+/// Only the trusted base receives a writable stage. Readers get a private overlay
+/// and must already have exactly the same host reads as the publisher.
+priv fn build_inputs(tools: Tools, dir: str, subject: Subject, project: Project, mut early: Vec<Run>, mut report: GateReport) -> Tools needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let hook = "tools/prepare-build-cache"
+    if tools.seed.is_empty() || !project.guard.contains(hook) { return tools.clone() }
+    let .Some(release) = project.release else { return tools.clone() }
+    let check = release.build(project)?
+    let lease = folder(tools.seed)
+    let slot = folder(lease)
+    let fields: Vec<str> = [subject.base.clone(), subject.blood.clone(), tools.packages.clone(), std.json.encode(check.reads)]
+    let key = std.json.encode(fields)
+    let out = tools.clone()
+    std.sys.Fs.with_lock("$slot/build.lock", .Exclusive) {
+        let saved = std.sys.Fs.read_text("$slot/build/identity") ?? ""
+        let digest = if saved.starts_with("$key\n") { tree_hash("$slot/build/inputs") ?? "" } else { "" }
+        if digest.is_empty() || saved != "$key\n$digest" {
+            let stage = make_dir_in(slot)?
+            defer drop_dir(stage)
+            std.sys.Fs.make_dir_all("$stage/inputs")?
+            check.run = hook.clone()
+            let commands: Vec<std.sys.Command> = [check_box(tools,"$dir/base",check, "", [], "$stage/inputs")]
+            // A leading independent check can run while the trusted base compiles.
+            // Keep its result even if cache publication subsequently fails.
+            let first = project.checks[0]
+            if first.skip.is_empty() && first.services.is_empty() && first.reads != check.reads {
+                commands.push(check_box(tools,"$dir/head",first))
+            }
+            let runs = run_all(commands)?
+            if runs.len() == 2 { early.push(runs[1].clone()) }
+            if runs[0].elapsed_ms is .Some(ms) { report.timings.push(GateTime { name: "Prepare build cache", ms }) }
+            if !runs[0].ok() { fail Broken { why: "build cache preparation failed" } }
+            let hash = tree_hash("$stage/inputs")?
+            std.sys.write_text("$stage/identity", "$key\n$hash")?
+            drop_dir("$slot/build")
+            let _ = store_command(["/usr/bin/mv", "-T", stage.clone(), "$slot/build"])?
+        }
+        let _ = store_command(["/usr/bin/cp", "-al", "--", "$slot/build/inputs", "$lease/inputs"])?
+    }?
+    out.build_seed = "$lease/inputs"
+    out.build_reads = check.reads.clone()
+    out
+}

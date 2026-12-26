@@ -113,7 +113,11 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         }
         "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
         "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
-        "implement" => if o.approve { .Some(["implement",o.job.clone(),"--approve","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]) } else { .None }
+        "implement" => if o.approve {
+            let args: Vec<str> = ["implement",o.job.clone(),"--approve","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]
+            if !o.spec.is_empty() { args.push("--criteria"); args.push(o.spec.clone()) }
+            .Some(args)
+        } else { .None }
         "reject" => .Some(["reject",o.job.clone()])
         "run" | "propose" => {
             if o.verb == "propose" && (!o.job.is_empty() || !o.spec.is_empty() || !o.image.is_empty()) { return .None }
@@ -223,6 +227,13 @@ priv fn take(mut s: Desk, look: Look) {
 
 /// Makes the parts match the open chat, which is empty when it has just been opened.
 priv fn line_up(mut s: Desk) {
+    if s.method_job != s.open { s.methods = []; s.method_job = ""; s.draft_reviewer = "" }
+    if s.method_job.is_empty() && current(s) is .Some(r) && r.stage == .Proposed {
+        if (try std.json.decode<Requirements>(r.job.spec)) is .Ok(draft) {
+            s.method_job = r.job.id.clone()
+            s.methods = [Criterion { name: filled(item) } for item in draft.review]
+        }
+    }
     let ids = if s.open.is_empty() { [] } else { chain(s.rows,s.open) }
     let same = s.parts.len() == ids.len()
     if same { for i in 0..ids.len() { if s.parts[i].id != ids[i] { same = false } } }

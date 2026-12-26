@@ -13,6 +13,7 @@ priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.E
         }
         request.image = std.enc.base64_str(bytes,.Standard)
     }
+    tools.spec = a.criteria.clone()
     if !a.spec.is_empty() {
         if !a.after.is_empty() || !(a.verb == "run" || a.verb == "gate" || a.verb == "status" || a.verb == "adopt") { fail Broken { why: "--spec requires a new run, gate, status or adopt" } }
         tools.spec = std.sys.Fs.read_text(a.spec)?
@@ -29,8 +30,15 @@ priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.E
     }
     if !tools.spec.is_empty() { tools.spec = std.json.encode(acceptance(tools.spec)?) }
     match a.verb {
+        "pr-refresh" => {
+            let _ = refresh_pr(state,a.subject,"refresh")?
+            return 0
+        },
         "pr" => {
-            let pr = pull_request(state,a.subject)?
+            let initial = pull_request(state,a.subject)?
+            let latest = refresh_pr(state,initial.head,"refresh")?
+            let pr = if latest.forge.repo.is_empty() { initial.clone() } else { pull_request(state,a.subject)? }
+            if !a.json && !latest.forge.repo.is_empty() { std.sys.Stdio.write_out("${latest.forge.summary} ${latest.forge.url}\n")? }
             if a.json { std.sys.Stdio.write_out("${std.json.encode(pr)}\n")?; return 0 }
             std.sys.Stdio.write_out("PR ${pr.id} into ${pr.into} · head ${pr.head}\n")?
             for j in pr.revisions {
@@ -105,7 +113,7 @@ priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.E
                 if a.no_agent { fail Broken { why: c.why(a.subject,source.into) } }
                 let who = a.clone()
                 who.after = c.source.clone()
-                let agent = engage(who,source.repo,tools,state)?
+                let agent = engage(who,source.repo,mut tools,state)?
                 if !a.json { std.sys.Stdio.write_out("Conflicts in ${std.text.join(c.paths,", ")}. ${agent.harness.title()} resolves them.\n")? }
                 resolve_job(state,a.subject,c,tools,agent)?
             }
@@ -152,7 +160,7 @@ priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.E
         },
         "merge" => {
             let j = merge(state, a.subject, a.approve, a.reason)?
-            std.sys.Stdio.write_out("${j.into} is now ${j.commit[0..12]}\n")?
+            std.sys.Stdio.write_out(if j.forge.repo.is_empty() { "${j.into} is now ${j.commit[0..12]}\n" } else { "${j.forge.summary} ${j.forge.url}\n" })?
             return 0
         },
         "agents" => {

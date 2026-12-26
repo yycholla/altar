@@ -1,7 +1,7 @@
 namespace altar
 
 /// The folders on this machine that a sandbox may read.
-pub struct Tools { pub stores: str = "", pub seed: str = "", pub referee: str = "", pub postgres: str = "", pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub own_packages: str = "", pub skill: str, pub policy_path: str = "" }
+pub struct Tools { pub build_seed: str = "", pub build_reads: Vec<str> = [], pub reviewer: Option<Agent> = .None, pub stores: str = "", pub seed: str = "", pub referee: str = "", pub postgres: str = "", pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub own_packages: str = "", pub skill: str, pub policy_path: str = "" }
 
 /// The longest one Blood command may run.
 priv const LIMIT_NS: u64 = 600_000_000_000
@@ -61,7 +61,7 @@ priv fn bind_reads(mut args: Vec<str>, tools: Tools, reads: Vec<str>, home: str,
 
 /// A project's own check in a sandbox like that. It may write to its files, but nothing that it
 /// writes lasts, and no other check sees it.
-pub fn check_box(tools: Tools, source: str, check: Check, output: str = "", artifacts: Vec<str> = []) -> std.sys.Command {
+pub fn check_box(tools: Tools, source: str, check: Check, output: str = "", artifacts: Vec<str> = [], staging: str = "") -> std.sys.Command {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = walls(tools)
     bind_reads(mut c.args, tools, check.reads, "/tmp/home", "--ro-bind")
@@ -69,6 +69,14 @@ pub fn check_box(tools: Tools, source: str, check: Check, output: str = "", arti
     if output.is_empty() && !tools.seed.is_empty() {
         // Keep Blood's default per-project lookup for checks that change directory.
         for a in ["--overlay-src", tools.seed.clone(), "--tmp-overlay", "/work/.blood/store", "--setenv", "BLOOD_NO_VERDICT_CACHE", "1"] { c.args.push(a.clone()) }
+    }
+    if output.is_empty() {
+        let target = "/tmp/altar-build-cache"
+        if !staging.is_empty() {
+            for a in ["--bind", staging.clone(), target.clone(), "--setenv", "ALTAR_BUILD_CACHE", target.clone()] { c.args.push(a.clone()) }
+        } else if !tools.build_seed.is_empty() && check.reads == tools.build_reads {
+            for a in ["--overlay-src", tools.build_seed.clone(), "--tmp-overlay", target.clone(), "--setenv", "ALTAR_BUILD_CACHE", target.clone()] { c.args.push(a.clone()) }
+        }
     }
     if !output.is_empty() {
         for a in ["--bind", output.clone(), "/out", "sh", "-ec", r#"sh -ec "$1"; shift; cp -R -- "$@" /out/"#, "export", check.run.clone()] { c.args.push(a.clone()) }

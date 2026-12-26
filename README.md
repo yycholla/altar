@@ -15,6 +15,8 @@ There is a window for all of this too, see [below](#the-window), and the same th
 
 It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. The packages in the project's `package.lock` are fetched before a sandbox starts, see [below](#how-it-works).
 
+During development, use `blood test -k 'part of a test name'` or `desk/build test -k 'part of a test name'`. For a local integration run, build the CLI with `blood build altar.main -o altar` and run `tests/factory.sh --all`. Two workers run isolated fixtures and report every failure. Without `--all` the runner selects only the factory fixtures. The merge gate still checks, lints, runs the complete suite and builds the release targets.
+
 For Altar's own gate, prepare the separate desk package from a trusted checkout. All three window checks need the test dependencies too. Run `tools/prepare-desk-cache` on a connected host, then `tools/prepare-desk-cache --offline` to check the cache. The gate mounts that cache read-only. A missing package can appear as `pkg: package errno 30` even when a local build works.
 
 For an offline gate host, transfer the complete prepared cache (including hidden files and `git/`) from a trusted machine. Choose a fresh destination and keep the same environment when starting Altar.
@@ -69,23 +71,33 @@ Then, with a job:
 ./altar diff JOB                              # what it has changed so far, --whole for full files
 ./altar stop JOB                              # ends it, and nothing is committed
 ./altar run "Also document it" --after JOB    # a new agent goes on from the result
-./altar merge JOB                             # moves the base branch to the commit
+./altar merge JOB                             # merge on GitHub or fast-forward locally
 ```
 
-1. The agent gets a copy of the base commit in a sandbox. The base comes from `--base`, then the configured branch, then the checked out branch. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
+1. The agent gets a copy of the base commit in a sandbox. The base comes from `--base`, then the configured branch, then the default branch advertised by origin (or the only remote), then the checked out branch. Altar fetches the tracked branch, or the same branch name on the default remote, before preparing the isolated checkout. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
 3. What it leaves becomes one commit on a new branch, by default `altar/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.
 
 An agent reads a message at its next step. With `--after`, the new agent gets the files, the task, the report and the gate's complaints of the finished job. The gate judges the whole change since the first base, not only the last step. After a merge, the merged branch is the new base.
 
-`merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
+For local PRs, `merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
 
 The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache, the Blood skill and the [dependencies declared by active checks](#a-projects-own-checks). Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. altar never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
 Each job keeps `job.json` and the agent's log in `~/.local/state/altar/jobs/JOB`. A job that still says `running` when altar is gone was interrupted.
 
+## GitHub pull requests
+
+With a standard GitHub.com HTTPS or SSH remote and an authenticated `gh`, Altar automatically pushes each new judged revision to `altar/pr-JOB` and opens a GitHub PR. This includes revisions awaiting approval or with failed checks. Follow-ups and rebases update that PR using the last published commit as a lease. If another person changes the branch, Altar stops. A publication failure stays visible on the PR. Rejudge to retry.
+
+The PR overview and Gate tab show the GitHub link, merge status, check summary, review decision and up to five recent comments or reviews when available. Local review comments and approvals stay in Altar. **Merge on GitHub** and `altar merge JOB` check the local gate and approvals, verify the target and PR head, then ask GitHub to merge that exact head. GitHub enforces branch rules. Altar prefers a merge commit, then squash, then rebase as permitted by the repository. Use **Rebase and rerun gate** when the target moves. GitHub PRs bypass the local merge queue.
+
+While the desk runs it checks linked, unarchived PRs about once a minute. `altar pr JOB` refreshes immediately. After a merge on GitHub, Altar verifies the resulting merge commit on the remote branch and fast-forwards the local target. Local edits, divergent history or a target open in a different worktree can leave sync pending. Altar keeps the original reviewed SHA and records the integrated SHA separately. A new job uses the fetched target even if the local branch is still behind.
+
 ## Publishing a local merge
+
+Jobs created before GitHub integration, projects without GitHub and local-only bases retain the local workflow.
 
 After a direct or queued merge, choose **Check remote** on the pull request overview or Gate tab. Web publishing requires an owner. The CLI equivalent is `altar remote JOB`. It fetches the local target’s configured Git upstream, checks whether it already contains the merged commit and previews the destination and commit range. Publishing includes earlier unpublished commits through that job and excludes later work.
 
@@ -105,7 +117,7 @@ Each chat opens a local pull request with its first job. Follow-ups and rebases 
 ./altar queue JOB1 JOB2 JOB3   # approve these exact passing revisions in this order
 ```
 
-In the desk, open **Pull request → Overview** and choose **Add to merge queue** on each passing revision. Review the ordered list, remove any unwanted entries, then choose **Approve and merge**. Only web owners can submit. The desk runs the queue in the background. The CLI waits for completion. Both update the local target branch only.
+For local PRs, open **Pull request → Overview** and choose **Add to merge queue** on each passing revision. Review the ordered list, remove any unwanted entries, then choose **Approve and merge**. Only web owners can submit. The desk runs the queue in the background. The CLI waits for completion. Both update the local target branch only.
 
 A queue takes distinct PRs for one repository and branch. Use the latest job ID from each PR. Altar reuses a current passing verdict when the base still matches. It replays stale changes onto the preceding candidate and runs up to three gates concurrently. For A, B and C, the candidates are A, A+B and A+B+C. Altar waits for the batch, then revalidates each verdict against the actual target, rules and toolchain before fast-forwarding in order. If the target moves during testing, Altar rebuilds the remaining candidates up to three times.
 
@@ -129,13 +141,13 @@ Additional root limits default to zero, which disables them.
 
 ## Task acceptance
 
-For a new text task, type the first prompt and choose **Draft criteria** to have the selected agent propose acceptance criteria. **Send** still starts work directly. The planner sees the base checkout and task. Altar discards its edits and accepts only one to eight short manual review items. No implementation starts until an owner chooses **Approve and start**. **Reject criteria** ends the proposal without starting work.
+For a new text task, type the first prompt and choose **Draft criteria** to have the selected agent propose acceptance criteria. **Send** still starts work directly. The planner sees the base checkout and task. Altar discards its edits and accepts one to eight short descriptions. The owner can choose **Human**, **Agent** or **Test** for each item before approving. Only the owner can add commands or request a reviewer at this step. No implementation starts until an owner chooses **Approve and start**. **Reject criteria** ends the proposal without starting work.
 
-The CLI offers the same choice. Run `altar propose "Add quiet mode"` and read the criteria and job ID. A valid proposal exits with code 3 while awaiting a decision. Run `altar implement JOB --approve` or `altar reject JOB`. Each proposal takes one decision. If the base moved, reject the proposal and draft another. Planning and implementation are separate jobs with their own time and spending limits. Implementation starts from the original prompt and approved criteria. The gate still requires a human to review the result before merging.
+The CLI offers the same choice. Run `altar propose "Add quiet mode"` and read the criteria and job ID. A valid proposal exits with code 3 while awaiting a decision. Run `altar implement JOB --approve` or `altar reject JOB`. Each proposal takes one decision. If the base moved, reject the proposal and draft another. Planning and implementation share one sidebar conversation and keep separate time and spending limits. Implementation starts from the original prompt and approved criteria. The default is human review. To assign methods from the CLI, add `--criteria JSON` to `implement JOB --approve` using the format below. Include every proposed name exactly once and omit scope and repair settings.
 
 The dashboard shows pending, approved and rejected totals. Its approval rate uses decided proposals only. Open a project's **Quality** tab for the prompt, criteria and decision on each proposal. Both `altar dashboard` and `altar metrics` include the `proposals` log with job IDs, reviewer names and timestamps. Planning contributes to reported spending and token totals and is counted separately from implementation attempts.
 
-To supply your own criteria, choose **+ Criterion** for each requirement. Enter the behavior and an optional command. A blank command requests human review. Clear both fields to omit a row. The JSON specification below also supports path restrictions, repairs and independent review. Use one input method per task.
+To supply your own criteria, choose **+ Criterion** for each requirement. Enter the behavior and choose **Human** for manual sign-off, **Test** for a required command, or **Agent** for a score with evidence. Click the minimum to cycle from 1 through 10 (default 8). Click the reviewer to choose the same agent, Claude or pi for all scored items. The JSON specification below also supports path restrictions, repairs and independent review. Use one input method per task.
 
 Gate JSON includes a `criteria` array. Each entry gives the name, state, command, explanation and available output. Scope lists changed paths. Automated checks retain the last 500 bytes per output stream, and appear as skipped when compilation prevents execution. Manual review stays in the `ask` state until the merge decision, which is stored separately.
 
@@ -148,15 +160,19 @@ Supply an operator-written JSON file with `altar run "Add quiet mode" --spec /pa
   "checks": [
     {"name": "quiet mode suppresses stdout", "run": "blood build -o /tmp/app && /tmp/app --quiet > /tmp/out && test ! -s /tmp/out"}
   ],
-  "review": ["Help text explains when errors are still printed"]
+  "review": ["Help text explains when errors are still printed"],
+  "reviewer": "claude",
+  "agent_review": [{"name": "Diagnostics identify the failing input", "minimum": 8}]
 }
 ```
 
-Give at least one automated check or manual review item. Each path names a repository-relative file or directory. Omit `allow` to permit all paths except exclusions. Exclusions take precedence, including for deleted files. Altar compares the entire change since the base.
+Give at least one automated check, scored criterion or manual review item. Each path names a repository-relative file or directory. Omit `allow` to permit all paths except exclusions. Exclusions take precedence, including for deleted files. Altar compares the entire change since the base.
 
 The agent gets the descriptions and scope. Altar saves the specification before starting the job. Each automated check must run, must block on failure and cannot request extra host reads. Checks run independently in offline sandboxes. Write assertions directly in the check to keep them independent of scripts the agent can edit. Manual items require approval. Keep secrets out of specifications.
 
-Set `"independent_review": true` in the specification for a fresh session of the same agent and model. It sees the candidate, diff, task and criteria in a separate sandbox. Altar discards its edits and shows its report in the CLI and desk gate. An incomplete review stops publication of the branch. Review always requires human approval and cannot override failures. Both sessions share the time and dollar limits. Use a harness that reports spending (Claude or pi).
+Scored items share a fresh reviewer session. Each score must meet its minimum out of ten. Missing, malformed or insufficient scores fail the gate. Rejudging uses the stored report for that commit. Both the implementer and reviewer must report spending (Claude or pi). Omit `reviewer` to reuse the implementation agent and model.
+
+Set `"independent_review": true` to require a person to read the reviewer report before approval. The reviewer sees the candidate, diff, task and criteria in a separate sandbox. Altar discards its edits and shows its report in the CLI and desk gate. An incomplete review stops publication of the branch. This additional human approval cannot override failures. Both sessions share the time and dollar limits. Use a harness that reports spending (Claude or pi).
 
 Set `"repairs": 2` to allow up to two automatic follow-ups on a new task (default zero, maximum five). Each gets a new job and branch and inherits the original criteria. A second repair requires fewer failures, no new failures or approval items and no lost passes. Gate errors, missing spend, exhausted time or dollars and a moving base stop the loop. Manual follow-ups start a new allowance without automatic retries. JSON returns the last job. Follow `after` for prior attempts. Only a person can merge.
 
@@ -287,13 +303,13 @@ Run `ANTT_ROOT=/absolute/path/to/antt tests/assay.sh /absolute/path/to/assay` af
 
 ## Rebasing a job
 
-The gate reads the project checks from the job’s base. **Run the gate again** keeps that base. If a fix to the checks has landed upstream, choose **Check upstream** on the Gate tab. Altar fetches the target’s configured upstream and shows how many commits each side has. The local target stays put until you choose **Sync and rebase**. Both actions require an owner on the web desk.
+The gate reads the project checks from the job’s base. **Run the gate again** keeps that base. For local PRs with a fix to the checks upstream, choose **Check upstream** on the Gate tab. Altar fetches the target’s configured upstream and shows how many commits each side has. The local target stays put until you choose **Sync and rebase**. Both actions require an owner on the web desk.
 
 Altar fast-forwards a behind branch. If both sides have new commits, it makes a merge commit preserving both histories. If the target and upstream conflict, Altar lists the paths and stops before moving the branch. Save changes on a checked-out target first. A target open in another worktree must be updated there.
 
 The CLI command `altar upstream JOB` prints the preview and the corresponding `altar rebase JOB --sync TOKEN` command. Add `--no-agent` to stop at job conflicts without spending anything. Altar fetches again and refuses a stale preview. The target update stays local even if replay or the gate fails. Nothing is pushed, and merging the job still requires a separate decision.
 
-Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the current local target branch using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. A rebase without conflicts runs no agent and costs nothing, but it refuses jobs that require an independent agent review, which need a new agent run.
+Choose **Rebase and rerun gate** on the Gate tab, send the exact follow-up `rebase and rerun gate`, or run `altar rebase JOB`. Altar applies the entire change to the fetched GitHub target or current local target using Git’s three-way merge. It creates a new job in the chat with the original criteria and a fresh verdict. An unchanged follow-up can refer back to the last candidate. The original branch, reviews and checkout stay intact. A rebase without conflicts runs no agent and costs nothing, but it refuses jobs that require an independent agent review, which need a new agent run.
 
 If Git reports conflicts, a new agent resolves them. It gets the current target with the change merged in and the conflict markers left in place, along with the requests, the report and both sides' changes to those files. It uses the agent, model and effort of the job, and your usual budget and time limit. `--agent`, `--model`, `--effort`, `--speed`, `--budget` and `--minutes` choose otherwise. The result is one commit directly on the target and goes through the whole gate, and through the independent review if the job requires one. Altar commits nothing while conflict markers remain.
 
@@ -475,7 +491,11 @@ Altar trusts the tip of the local `main` branch for compiler snapshots. To choos
 
 The first job or gate on a trusted base exports that commit from Git, builds its declared entry point and runs its Blood tests offline. This adds work on the first run. Only successful preparation publishes a snapshot. Altar keeps one snapshot per checkout under `~/.cache/altar/stores`, checks its SHA-256 digest before reuse, and replaces it when the base commit, Blood version, package cache path or build configuration changes. Missing prerequisites or a failed warm-up leave the normal cold path available. Delete this folder while Altar is idle to reclaim space.
 
-Agents, built-in gate commands, test reruns and project checks get private copy-on-write layers. A write never flows back to the snapshot or to a sibling sandbox. Altar sets `BLOOD_NO_VERDICT_CACHE=1` so Blood executes tests again. Only the root package gets a snapshot. Acceptance checks, benchmarks and release artifact builds start cold. The snapshot builder requires Python 3.11 or newer.
+Agents, built-in gate commands, test reruns and project checks get private copy-on-write layers. A write never flows back to the snapshot or to a sibling sandbox. Altar sets `BLOOD_NO_VERDICT_CACHE=1` so Blood executes tests again. Acceptance checks, benchmarks and release artifact builds start cold. The snapshot builder requires Python 3.11 or newer.
+
+A project with a release check can also list `tools/prepare-build-cache` explicitly in `guard` to opt into a build snapshot. On a miss Altar runs that executable from the trusted base inside the release check’s offline sandbox. It can write generated files to `$ALTAR_BUILD_CACHE`. Only project checks with the same `reads` as the release check receive a private overlay there. Checks must still work when the variable is absent. A failed preparation falls back to ordinary checks. The first independent check can run alongside preparation.
+
+Altar uses this for desk’s compiler stores and Tree-sitter output. Every check still assembles its own source tree. A change to the lockfile, package manifest, build scripts, Blood, Clang, Tree-sitter or wgpu inputs selects a fresh store. A grammar change regenerates that parser. Test verdicts are never reused.
 
 The sandboxes can't fetch packages, and Blood removes old ones from its shared cache when that grows too big. So before a gate, a rerun of one test, an agent or a release, altar runs `blood pkg fetch` outside a sandbox, in each directory with a tracked `package.lock`, including subprojects such as `desk/` even when the root has no lock. It copies only manifests and lockfiles into a temporary directory for these commands. It fetches into its own cache, `~/.cache/altar/pkgs`, which you can delete at any time. If a commit names a package source that its base does not have, altar fetches nothing for it, because an agent could put what it has read into such an address. The sandbox then reads Blood's shared cache, so run `blood pkg fetch` on that commit yourself if you trust the source.
 
@@ -630,7 +650,7 @@ The dashboard opens with one line about what needs you, what failed and what is 
 
 Projects stand in a table, the busiest first. A dash means that nothing was recorded, and a project without a single price has no cost per merge. Select one to see **Quality**, **Policy**, **History** and **Gate runtimes**. Quality charts first passes and deliveries for the last 12 weeks, or 8 on a phone. The height of a column is the number of judgments or delivery reports. Checks that passed and failed on the same commit are marked *Inconsistent*. Expand a policy check to see its command, services and read access. Skipped checks show the reason first. History lists the latest 20 decisions with their time, failures and exceptions, and opens the job if the desk still has it. Web reports use the same owner access as project settings.
 
-**Gate runtimes** shows the latest gate for each implementation job and ranks the five slowest steps by mean duration. The total is wall time. Checks can overlap, so their durations can add up to more than the total. Older reports may have only second-resolution wall times.
+**Gate runtimes** shows the latest gate for each implementation job and ranks the five slowest steps by mean duration. The total is wall time. Checks can overlap, so their durations can add up to more than the total. **Profile job** also shows the ten slowest root tests and any project steps reported on stdout as `altar-time MILLISECONDS NAME`. These details are already included in their parent checks and do not affect rankings or verdicts. Altar reports the CLI and desk builds, the ten slowest desk tests and each integration script. Older reports may have only second-resolution wall times.
 
 Choose **Profile job** to chart the measured work and compare each step with its average over other timed jobs in this project. The desk computes this comparison on demand from saved timings. It runs no profiler or extra builds. **Ask agent** opens an editable follow-up with the findings in the selected job’s chat. Review the message and send it to start the investigation.
 

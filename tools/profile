@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+"""Time one project command, preserving the command's exit status."""
+import json
+import subprocess
+import sys
+import time
+
+label, *command = sys.argv[1:]
+start = time.monotonic_ns()
+if label == "desk tests":
+    result = subprocess.run(command, stdout=subprocess.PIPE)
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        sys.stdout.buffer.write(result.stdout)
+    else:
+        for case in report.get("slowest", []):
+            print("altar-time", case["elapsed_ms"], case["name"].replace("\n", " "))
+        if result.returncode:
+            for case in report.get("choices", []):
+                seen = case.get("observation") or {}
+                if seen.get("stop") != "Complete":
+                    print(case["name"], seen.get("detail", ""), file=sys.stderr)
+            if not report.get("choices"):
+                sys.stdout.buffer.write(result.stdout)
+        else:
+            print(report["passed"], "desk tests passed")
+else:
+    result = subprocess.run(command)
+print("altar-time", (time.monotonic_ns() - start) // 1_000_000, label)
+sys.exit(result.returncode)

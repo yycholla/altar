@@ -16,7 +16,7 @@ priv fn lineage(s: Desk, id: str) -> Vec<str> {
         tip = next
         steps += 1
     }
-    let ids = chain(s.rows,tip)
+    let ids = chain(s.rows,tip,false)
     let first: u64 = 0
     for i in 0..ids.len() {
         // The one that is open belongs to it in any case.
@@ -33,7 +33,7 @@ priv fn row_of(s: Desk, id: str) -> Option<Row> {
 
 /// Whether the merge of this job can be offered. Altar itself checks all of it again.
 priv fn mergeable(s: Desk, r: Row) -> bool {
-    s.can_publish && r.stage.waiting() && !r.job.queued && decision(r.job) != "changes" && newest(s,r.job.id)
+    s.can_publish && (r.job.forge.repo.is_empty() || r.job.forge.status == "open") && r.stage.waiting() && !r.job.queued && decision(r.job) != "changes" && newest(s,r.job.id)
 }
 
 /// Where the review stands, in a word or two, and its color.
@@ -179,8 +179,8 @@ priv fn need(mut v: ui.View<Action>, key: str, n: Need) {
 /// The right column begins with this: the review, the gate and the queue, and what to do next.
 priv fn merge_state(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
     let j = r.job
-    section(mut v,s.print,"merge",if r.stage == .Merged { "Merged locally into ${j.into}" } else { "Merge into ${j.into}" },width)
-    if r.stage == .Merged { remote_panel(s,mut v) }
+    section(mut v,s.print,"merge",if !j.forge.repo.is_empty() { "GitHub · ${j.forge.branch}" } else if r.stage == .Merged { "Merged locally into ${j.into}" } else { "Merge into ${j.into}" },width)
+    if !j.forge.repo.is_empty() { github_panel(s,j,mut v) } else if r.stage == .Merged { remote_panel(s,mut v) }
     let by = if decider(j) is .Some(d) && !d.operator.is_empty() { " by ${d.operator}" } else { "" }
     let (state,said) = match decision(j) {
         "approval" => ("pass","Approved$by.")
@@ -189,6 +189,7 @@ priv fn merge_state(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
     }
     need(mut v,"review",Need { state, name: "Review", said })
     let (state,said) = match r.stage {
+        .Merged if j.outcome != "pass" => ("ask","Merged on GitHub. See the local gate for its verdict.")
         .Ready | .Merged => ("pass",if s.report.rules.is_empty() { "Passed every rule." } else { "${summary(s)}." })
         .Ask => ("ask","Nothing failed, but ${plural(j.asks.len(),"point")} need approval.")
         .Refused => ("fail",listed(j.fails)), .Working | .Judging => ("run","Testing the commit.")
@@ -255,6 +256,13 @@ priv fn revisions(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
         }
         if ids.len() > 5 { v.row("older",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if all { "Show fewer" } else { "Show all ${ids.len()} revisions" },false,.Fold("revisions:all")) } }
     }
+}
+
+priv fn github_panel(s: Desk, j: Job, mut v: ui.View<Action>) {
+    let f = j.forge
+    prose(s,mut v,"githubStatus",if f.summary.is_empty() { "Preparing GitHub PR…" } else { f.summary.clone() },if f.status == "error" || f.status == "changed" { accent() } else { grey(210) })
+    if !f.url.is_empty() { prose(s,mut v,"githubLink",f.url,grey(170)) }
+    for i in 0..f.discussion.len() { prose(s,mut v,"githubNote$i",f.discussion[i],grey(190)) }
 }
 
 /// A local merge does not imply that the tracked branch contains it.

@@ -1,0 +1,238 @@
+namespace altar
+
+/// A revision retains the exact remote target and last published head. The
+/// GitHub merge commit may differ from the commit reviewed by the local gate.
+@derive(std.Json)
+pub struct Forge {
+    pub repo: str = "", pub remote: str = "", pub branch: str = "", pub tip: str = "",
+    pub number: u64 = 0, pub url: str = "", pub head: str = "", pub status: str = "",
+    pub discussion: Vec<str> = [], pub summary: str = "", pub landed: str = "", pub checked: u64 = 0, pub synced: bool = false,
+}
+
+/// Git and gh run on the host. No credentials or remote configuration enter /work.
+priv const GITHUB: str = r#"
+import json, os, re, subprocess, sys, time
+from urllib.parse import urlencode
+mode, target, raw, root, base, commit = sys.argv[1:]
+f = json.loads(raw)
+os.environ.update(GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1', GIT_NO_REPLACE_OBJECTS='1')
+
+def run(*args, optional=False):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=35)
+    except (OSError, subprocess.TimeoutExpired):
+        p = None
+    if p and not p.returncode:
+        return p.stdout.strip()
+    if not optional:
+        detail = p.stderr.strip()[:400] if p and args[0]=='gh' else 'Check access and retry.'
+        sys.exit(f'{args[0]} {args[1]} failed. {detail}')
+
+def git(*args):
+    return run('git', *args)
+
+def done(**values):
+    f.update(values, checked=int(time.time()))
+    print(json.dumps(f))
+    sys.exit(0)
+
+local = 'refs/heads/'+target
+if mode == 'base':
+    if not git('remote'):
+        done()
+    remote = git('for-each-ref','--format=%(upstream:remotename)',local)
+    ref = git('for-each-ref','--format=%(upstream:remoteref)',local)
+    if not remote:
+        remotes = git('remote').splitlines()
+        remote = 'origin' if 'origin' in remotes else remotes[0] if len(remotes)==1 else ''
+        ref = local
+    if not remote or remote == '.' or not ref.startswith('refs/heads/'):
+        done()
+    if not git('ls-remote','--refs','--',remote,ref):
+        if git('for-each-ref','--format=%(upstream:remotename)',local):
+            sys.exit('The tracked target no longer exists.')
+        done()
+    f.update(remote=remote,branch=ref[11:])
+remote, branch = f['remote'], f['branch']
+ref = 'refs/heads/'+branch
+url = git('remote','get-url','--all','--',remote)
+match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?',url)
+repo = match[1] if match else ''
+if mode != 'base' and (not repo or repo != f['repo']):
+    sys.exit('GitHub destination changed. Check the project remote.')
+if repo and (url != git('remote','get-url','--push','--all','--',remote) or
+             git('config','--bool','--default=false','--get',f'remote.{remote}.mirror')=='true'):
+    sys.exit('GitHub PRs require one matching fetch and push destination and no mirroring.')
+
+def fetch():
+    tracking = f'refs/remotes/{remote}/{branch}'
+    git('fetch','--no-tags','--no-prune','--no-recurse-submodules','--no-write-fetch-head','--refmap=','--',remote,'+'+ref+':'+tracking)
+    return git('rev-parse','--verify',tracking+'^{commit}')
+
+if mode == 'base':
+    done(repo=repo,tip=fetch())
+
+def api(path, *args):
+    return json.loads(run('gh','api','--hostname','github.com','repos/'+repo+path,*args))
+
+head = 'altar/pr-'+root
+dest = 'refs/heads/'+head
+if dest == ref or not re.fullmatch('[A-Za-z0-9_-]+',root):
+    sys.exit('Invalid PR branch.')
+def read():
+    if f['number']:
+        pr = api('/pulls/'+str(f['number']))
+    else:
+        query = urlencode(dict(state='all',head=repo.split('/')[0]+':'+head,base=branch))
+        rows = api('/pulls?'+query)
+        if not rows:
+            return None
+        pr = rows[0]
+    if (pr['head']['ref'] != head or pr['base']['ref'] != branch or
+        (pr['head']['repo'] or {}).get('full_name','').lower() != repo.lower()):
+        sys.exit('The GitHub PR changed source or target.')
+    f.update(number=pr['number'],url=pr['html_url'])
+    return pr
+
+pr = read()
+if mode == 'publish' and (not pr or pr['state']=='open'):
+    current = git('ls-remote','--refs','--',remote,dest).split()
+    previous = current[0] if current else ''
+    if previous != commit:
+        if previous != f['head'] or (pr and pr['head']['sha'] != previous):
+            sys.exit('The remote PR branch changed outside Altar. Review it on GitHub.')
+        git('push','--no-follow-tags','--recurse-submodules=no','--force-with-lease='+dest+':'+previous,'--',remote,commit+':'+dest)
+    if not pr:
+        title = git('log','-1','--format=%s',commit)
+        created = api('/pulls','-f','head='+head,'-f','base='+branch,'-f','title='+(title or 'Altar '+root)[:200],
+                      '-f','body=Altar review '+root)
+        f['number'] = created['number']
+    pr = read()
+if not pr:
+    sys.exit('No GitHub PR yet. Rejudge the latest revision to retry publication.')
+if pr['head']['sha'] != commit:
+    done(status='changed',summary='GitHub head differs from this revision. Merge disabled.')
+if f['head'] != commit:
+    f['discussion'] = []
+f.update(head=commit)
+path = '/pulls/'+str(f['number'])
+if mode == 'merge' and not pr['merged_at']:
+    if pr['state']!='open' or pr['base']['sha'] != base or fetch() != base:
+        sys.exit('GitHub PR closed or target moved. Rebase and rerun the gate.')
+    settings = api('')
+    method = next((m for m in ('merge','squash','rebase') if settings.get('allow_merge_commit' if m=='merge' else 'allow_'+m+'_merge')),None)
+    if not method:
+        sys.exit('No permitted GitHub merge method.')
+    result = api(path+'/merge','-X','PUT','-f','sha='+commit,'-f','merge_method='+method)
+    if not result.get('merged'):
+        sys.exit(result.get('message','GitHub rejected the merge.'))
+    pr = read()
+    if not pr['merged_at'] or pr['head']['sha'] != commit:
+        sys.exit('Awaiting GitHub merge confirmation. Refresh the PR.')
+if not pr['merged_at']:
+    state = pr['state']
+    detail = pr.get('mergeable_state') or 'unknown'
+    note = ' · target moved, rebase required' if pr['base']['sha'] != base else ''
+    summary = f"GitHub #{pr['number']} · {state} · {detail} · {pr['comments']} comments"
+    # A missing Checks permission must not prevent reading the core PR.
+    info = run('gh','pr','view',str(f['number']),'--repo','github.com/'+repo,
+               '--json','headRefOid,reviewDecision,statusCheckRollup,comments,reviews',optional=True)
+    if info:
+        view = json.loads(info)
+        if view['headRefOid'] == commit:
+            checks = view.get('statusCheckRollup') or []
+            failures = [c.get('name') or c.get('context') for c in checks
+                        if (c.get('conclusion') or c.get('state')) in ('FAILURE','ERROR','CANCELLED','TIMED_OUT','ACTION_REQUIRED')]
+            if failures:
+                summary += ' · failed: '+', '.join(failures[:4])
+            elif checks:
+                passed = sum((c.get('conclusion') or c.get('state')) in ('SUCCESS','SKIPPED','NEUTRAL') for c in checks)
+                summary += f' · {passed}/{len(checks)} checks passed or skipped'
+            if view.get('reviewDecision'):
+                summary += ' · '+view['reviewDecision'].lower().replace('_',' ')
+            messages = (view.get('comments') or []) + (view.get('reviews') or [])
+            messages.sort(key=lambda m:m.get('createdAt') or m.get('submittedAt') or '')
+            f['discussion'] = [((m.get('author') or {}).get('login','GitHub')+' · '+(m.get('state') or '')+' '+m.get('body','')[:600]).strip()
+                               for m in messages[-5:]]
+    done(status=state,summary=summary+note)
+
+landed = pr['merge_commit_sha']
+tip = fetch()
+if not landed or run('git','merge-base','--is-ancestor',landed,tip,optional=True) is None:
+    sys.exit('Waiting for the GitHub merge commit on the target.')
+f.update(status='merged',landed=landed,tip=tip)
+def pending(reason):
+    done(summary='Merged on GitHub. Local sync pending: '+reason,synced=False)
+old = run('git','rev-parse','--verify',local,optional=True)
+if old != tip:
+    if old and run('git','merge-base','--is-ancestor',old,tip,optional=True) is None:
+        pending('local commits on '+target)
+    if run('git','symbolic-ref','-q','HEAD',optional=True)==local:
+        if git('status','--porcelain'):
+            pending('save local changes on '+target)
+        if run('git','merge','--ff-only','--no-overwrite-ignore','-q',tip,optional=True) is None:
+            pending('fast-forward failed')
+    elif 'branch '+local in git('worktree','list','--porcelain').splitlines():
+        pending('target checked out in another worktree')
+    elif run('git','update-ref',local,tip,old or '',optional=True) is None:
+        pending('local target moved')
+done(summary=f'Merged on GitHub · {target} at {tip[:12]}',synced=True)
+"#
+
+priv fn github(repo: str, target: str, mode: str, forge: Forge, root: str = "", base: str = "", commit: str = "") -> Forge needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/python3")
+    cmd.cwd = repo.clone()
+    cmd.args = ["-I","-c",GITHUB.clone(),mode.clone(),target.clone(),std.json.encode(forge),root.clone(),base.clone(),commit.clone()]
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) { fail Broken { why: out.stderr.trim().clone() } }
+    std.json.decode<Forge>(out.stdout) catch { std.json.Bad { .. } => fail Broken { why: "Invalid GitHub response." } }
+}
+
+priv fn github_pr(state: str, j: Job, mode: str) -> Forge needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    github(j.repo,j.into,mode,j.forge,pr_root(state,j)?,j.base,j.commit)?
+}
+
+priv fn refresh_pr(state: str, id: str, mode: str) -> Job needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken, std.sys.IoError } {
+    let initial = load_job(state,id)?
+    if initial.forge.repo.is_empty() || initial.working() || initial.forge.synced || (initial.status != "committed" && initial.status != "merged") { return initial }
+    let root = pr_root(state,initial)?
+    std.sys.Fs.with_lock("$state/jobs/$root/github.lock",.Exclusive) {
+        let j = load_job(state,id)?
+        if j.working() || (j.status != "merged" && newest_turn(state,id)?.id != id) || j.commit.is_empty() { return j }
+        let result = github_pr(state,j,mode) catch {
+            Broken { why } => Forge { summary: why, checked: now(), status: "error", ..j.forge.clone() },
+            _ => ?,
+        }
+        std.sys.Fs.with_lock("$state/verdict.lock",.Exclusive) {
+            let current = load_job(state,id)?
+            if current.status != j.status || current.commit != j.commit || current.review_round != j.review_round { return current }
+            current.forge = result.clone()
+            if result.status == "merged" && current.status == "committed" {
+                current.status = "merged"
+                current.merged_by = "GitHub"
+                current.merged_at = now()
+            }
+            current.save(state)?
+            current
+        }?
+    }?
+}
+
+priv fn target_tip(j: Job) -> str needs { std.sys.Process } fails { GitError, Broken, std.sys.IoError } {
+    if j.forge.repo.is_empty() { return commit_id(j.repo,"refs/heads/${j.into}")? }
+    let fresh = github(j.repo,j.into,"base",Forge {})?
+    if fresh.repo != j.forge.repo || fresh.branch != j.forge.branch || fresh.remote != j.forge.remote { fail Broken { why: "Remote target changed." } }
+    fresh.tip
+}
+
+priv fn default_target(repo: str) -> str needs { std.sys.Process } fails { GitError, Broken, std.sys.IoError } {
+    let names = git(repo,["remote"])?.lines()
+    if names.contains("origin") || names.len() == 1 && !names[0].is_empty() {
+        let name = if names.contains("origin") { "origin" } else { names[0].clone() }
+        let refs = git_env(repo,["GIT_TERMINAL_PROMPT=0"],["ls-remote","--symref","--",name,"HEAD"])?
+        for line in refs.lines() {
+            if line.starts_with("ref: refs/heads/") { return (std.text.strip_prefix(line.split("\t")[0],"ref: refs/heads/") ?? "") }
+        }
+    }
+    current_branch(repo)?
+}

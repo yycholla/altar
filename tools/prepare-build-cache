@@ -1,0 +1,6 @@
+#!/bin/bash
+# Altar runs this on a trusted base only, inside the release check's sandbox.
+set -euo pipefail
+: "${ALTAR_BUILD_CACHE:?missing private staging directory}"
+desk/build
+desk/build test

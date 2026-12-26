@@ -18,7 +18,24 @@ priv const NAV: f32 = 252.0
 priv enum Band { Both(u64,u64), Old(u64,u64), New(u64,u64), Same(u64,u64), Fold(u64,u64,u64) }
 
 /// A file as it fits a width: its bands, and how high they are without the comments.
-priv struct Fit { priv bands: Vec<Band> = [], priv high: f32 = 0.0 }
+priv struct Fit {
+    priv bands: Vec<Band>
+    priv high: f32
+    /// Code offsets at each band boundary. Comments have dynamic heights, so record
+    /// their boundaries separately and add their measured heights while drawing.
+    priv offsets: Vec<f32>
+    priv notes: Vec<u64>
+}
+
+/// First band whose bottom touches or passes the top of the drawing area.
+priv fn Fit.first(f: Fit, y: f32) -> u64 {
+    let (lo,hi) = (0u64,f.bands.len())
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if f.offsets[mid+1] < y { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
 
 priv fn fold_high(tight: bool) -> f32 { if tight { 38.0 } else { 26.0 } }
 priv fn head_high(tight: bool) -> f32 { if tight { 46.0 } else { 36.0 } }
@@ -109,8 +126,17 @@ priv fn fit_file(s: Desk, f: FileDiff, keep: Vec<u64>, cols: u64, split: bool, t
         }
     }
     let high: f32 = 0.0
-    for b in out { high += b.high(tight) }
-    Fit { bands: out, high }
+    let offsets: Vec<f32> = [0.0]
+    let notes: Vec<u64> = []
+    for i in 0..out.len() {
+        high += out[i].high(tight)
+        offsets.push(high)
+        if !keep.is_empty() {
+            let line = out[i].subject(f)
+            if line > 0 && keep.contains(line) { notes.push(i+1) }
+        }
+    }
+    Fit { bands: out, high, offsets, notes }
 }
 
 /// Lines of `path` with a comment, or with the one that is being written.
@@ -126,7 +152,11 @@ priv fn fit_all(s: Desk, j: Job, p: Pane) -> Vec<Fit> {
 
 /// Changes whenever `fit_all` would.
 priv fn fit_key(s: Desk, j: Job, p: Pane) -> str {
-    "${j.id} ${s.edition} ${columns(p)} ${p.split} ${p.tight} ${s.unfolded.len()} ${j.reviews.filter({ r => on_line(j,r) }).len()} ${s.anchor}:${s.at_line}"
+    let full = columns(Pane { split: false, ..p })
+    let key = "${j.id} ${s.edition} ${columns(p)} $full ${p.split} ${p.tight} ${s.anchor.len()}:${s.anchor}:${s.at_line}"
+    for gap in s.unfolded { if gap.starts_with("gap") { key.push(" ${gap.len()}:$gap") } }
+    for r in j.reviews { if on_line(j,r) { key.push(" ${r.file.len()}:${r.file}:${r.line}") } }
+    key
 }
 
 /// A file that was viewed closes, until it is opened again.
@@ -177,16 +207,20 @@ priv fn diff_id(s: Desk) -> ui.Id { main_id().child("review").child("diff").chil
 
 /// A line in its tones. `mark` is the ground of the words that changed.
 priv fn toned(mut v: ui.View<Action>, key: str, parts: Vec<Piece>, room: f32, color: ui.Color, mark: ui.Color) {
-    let lit = v.style(ui.Style { bg: .Some(mark), color: .Some(grey(250)), font: ui.Font.sized(13.0,ui.FACE_USER) })
-    let lines = wrap(parts,std.num.max(8,(room/CODE).to_u64()))
     v.col(key,ui.Box { w: .Fill }) { mut v =>
-        for k in 0..lines.len() {
-            v.row("line$k",ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
-                for i in 0..lines[k].len() {
-                    let p = lines[k][i]
-                    if p.changed { v.row("mark$i",ui.Box { w: .Hug, style: lit }) { mut v => v.text("t",p.text,ink(mut v,13.0,tone_color(p.tone,grey(250),true))) } }
-                    else { v.text("same$i",p.text,ink(mut v,13.0,tone_color(p.tone,color,false))) }
-                }
+        toned_rows(mut v,parts,std.num.max(8,(room/CODE).to_u64()),color,mark)
+    }
+}
+
+priv fn toned_rows(mut v: ui.View<Action>, parts: Vec<Piece>, cols: u64, color: ui.Color, mark: ui.Color) {
+    let lit = v.style(ui.Style { bg: .Some(mark), color: .Some(grey(250)), font: ui.Font.sized(13.0,ui.FACE_USER) })
+    let lines = wrap(parts,cols)
+    for k in 0..lines.len() {
+        v.row("line$k",ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
+            for i in 0..lines[k].len() {
+                let p = lines[k][i]
+                if p.changed { v.row("mark$i",ui.Box { w: .Hug, style: lit }) { mut v => v.text("t",p.text,ink(mut v,13.0,tone_color(p.tone,grey(250),true))) } }
+                else { v.text("same$i",p.text,ink(mut v,13.0,tone_color(p.tone,color,false))) }
             }
         }
     }
@@ -215,10 +249,17 @@ priv fn half(mut v: ui.View<Action>, key: str, side: Side, changed: bool, red: b
         }
         if !there { return }
         v.row("sign",ui.Box { w: .Fixed(8.0), h: .Fixed(LINE), align: .Center }) { mut v => v.text("t",if !changed { " " } else if red { "−" } else { "+" },ink(mut v,13.0,if red { accent() } else { moss() })) }
-        let parts: Vec<Piece> = [Piece { text: side.line.clone(), changed: false }]
-        if changed && !side.other.is_empty() && !side.line.is_empty() { parts = pieces(side.line,side.other) }
-        let mark = if red { ui.Color.srgb(112,24,40,1.0) } else { ui.Color.srgb(48,78,42,1.0) }
-        toned(mut v,"words",dye(parts,side.tones),width-GUTTER,color,mark)
+        // Keep the gutter live for hover. Only redo word alignment, coloring and wrapping
+        // when the text, its partner, syntax, palette or number of columns changes.
+        let cols = std.num.max(8,((width-GUTTER)/CODE).to_u64())
+        let palette: u64 = if !changed { 0 } else if red { 1 } else { 2 }
+        let rev = ui.key(side.line).child(side.other).child(side.tones).index(cols).index(palette)
+        v.col_rev("words",rev.bits,ui.Box { w: .Fill }) { mut v =>
+            let parts: Vec<Piece> = if changed && !side.other.is_empty() && !side.line.is_empty() { pieces(side.line,side.other) }
+                else { [Piece { text: side.line.clone(), changed: false }] }
+            let mark = if red { ui.Color.srgb(112,24,40,1.0) } else { ui.Color.srgb(48,78,42,1.0) }
+            toned_rows(mut v,dye(parts,side.tones),cols,color,mark)
+        }
     }
 }
 
@@ -227,17 +268,19 @@ priv struct Sight { priv top: f32, priv from: f32, priv to: f32, priv row: Optio
 
 /// The bands of a file that are in sight. What lies between is left as empty room.
 priv fn file_rows(s: Desk, f: FileDiff, laid: Fit, p: Pane, sight: Sight, mut v: ui.View<Action>) {
-    let (y,skipped,holes) = (sight.top,0.0f32,0u64)
-    let keep: Vec<u64> = if sight.row is .Some(r) { noted(s,r.job,f.path) } else { [] }
     let wide = (p.width-1.0)*0.5
     let may = sight.open
-    for b in laid.bands {
-        let high = b.high(p.tight)
-        let line = if keep.is_empty() { 0 } else { b.subject(f) }
-        let written = line > 0 && keep.contains(line)
-        if y+high < sight.from || y > sight.to { skipped += high }
-        else {
-            if skipped > 0.0 { v.rect("hole$holes",ui.Box { h: .Fixed(skipped) }); holes += 1; skipped = 0.0 }
+    let base = sight.top
+    let (start,holes) = (0u64,0u64)
+    // Each run ends at a comment or the file end. Skip both offscreen tails
+    // in bulk, keeping even distant comments mounted for measurement and editing.
+    for run in 0..=laid.notes.len() {
+        let end = if run < laid.notes.len() { laid.notes[run] } else { laid.bands.len() }
+        let i = std.num.clamp(laid.first(sight.from-base),start,end)
+        if i > start { v.rect("hole$holes",ui.Box { h: .Fixed(laid.offsets[i]-laid.offsets[start]) }); holes += 1 }
+        while i < end && base+laid.offsets[i] <= sight.to {
+            let b = laid.bands[i]
+            let high = b.high(p.tight)
             match b {
                 .Fold(from,to,key) => {
                     let style = v.style(ui.Style { bg: .Some(grey(14)), hover_bg: .Some(grey(24)) })
@@ -262,15 +305,16 @@ priv fn file_rows(s: Desk, f: FileDiff, laid: Fit, p: Pane, sight: Sight, mut v:
                     if may { v.on_click(.Annotate(f.path.clone(),f.rows[i].right+1)) }
                 }
             }
+            i += 1
         }
-        y += high
-        if written && sight.row is .Some(r) {
-            if skipped > 0.0 { v.rect("hole$holes",ui.Box { h: .Fixed(skipped) }); holes += 1; skipped = 0.0 }
+        if i < end { v.rect("hole$holes",ui.Box { h: .Fixed(laid.offsets[end]-laid.offsets[i]) }); holes += 1 }
+        if run < laid.notes.len() && sight.row is .Some(r) {
+            let line = laid.bands[end-1].subject(f)
             line_notes(s,r,f.path,line,p.width,mut v)
-            y += notes_high(s,r.job,f.path,line,p.width)
+            base += notes_high(s,r.job,f.path,line,p.width)
         }
+        start = end
     }
-    if skipped > 0.0 { v.rect("hole$holes",ui.Box { h: .Fixed(skipped) }) }
 }
 
 /// What the commit changed in one test. All of it is drawn, because a test is short, but not without end.
@@ -312,7 +356,7 @@ priv fn file_bar(s: Desk, f: FileDiff, p: Pane, done: bool, mut v: ui.View<Actio
 priv fn file_list(s: Desk, j: Job, width: f32, mut v: ui.View<Action>) {
     let tight = small(mut v)
     for i in 0..s.files.len() {
-        let f = s.files[i]
+        let .Some(f) = s.files.get_view(i) else { continue }
         let (folder,name) = (std.path.parent(f.path) ?? "",std.path.file_name(f.path) ?? f.path.clone())
         let here = i == s.at
         let seen = s.viewed.contains(seen_key(s,f.path))
@@ -359,7 +403,8 @@ priv fn diff_bar(s: Desk, r: Row, p: Pane, main: f32, mut v: ui.View<Action>) {
         else { v.text("path",path_end(s.files[at].path,(std.num.max(p.width-(if live { 520.0 } else { 470.0 }),40.0)/7.9).to_u64()),ink(mut v,13.0,grey(201))) }
         v.space()
         if !live && !p.tight {
-            let seen = s.files.filter({ f => s.viewed.contains(seen_key(s,f.path)) }).len()
+            let seen: u64 = 0
+            for f in s.files { if s.viewed.contains(seen_key(s,f.path)) { seen += 1 } }
             if seen > 0 { v.text("seen","$seen viewed",ink(mut v,12.0,wax())) }
         }
         if !p.tight { action(mut v,s.print,"sides",if p.split { "Unified" } else { "Side by side" },false,.Sides(if p.split { 2 } else { 1 })) }
@@ -412,7 +457,7 @@ priv fn diff_files(s: Desk, r: Row, fits: Vec<Fit>, p: Pane, mut v: ui.View<Acti
     let may = reviewable(s,r) && !s.waiting
     v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: FILE_GAP, pad: ui.Insets { left: p.side, right: p.side, top: 0.0, bottom: 0.0 } }) { mut v =>
         for i in 0..s.files.len() {
-            let f = s.files[i]
+            let .Some(f) = s.files.get_view(i) else { continue }
             let end = tops[i+1]-FILE_GAP
             v.col("file$i",ui.Box {}) { mut v =>
                 if (end < from || tops[i] > to) && (is_shut(s,f.path) || noted(s,r.job,f.path).is_empty()) { v.rect("away",ui.Box { h: .Fixed(end-tops[i]) }); return }
@@ -498,4 +543,34 @@ test "a commented line is never folded away" {
     let high: f32 = 0.0
     for b in laid.bands { lines.push(b.subject(f)); high += b.high(false) }
     assert lines.contains(11) && !lines.contains(30) && lines.contains(51) && high == laid.high
+}
+
+test "diff band lookup includes exact edges of wrapped lines and folds" {
+    let s = Desk { state: "", program: "", settings: [] }
+    let f = FileDiff { path: "x", new: ["abcdefghijklmnop","b","c","d","e","f","g","h"] }
+    for i in 0..f.new.len() { f.rows.push(Pair { left: NONE, right: i, changed: i == 0 }) }
+    let fit = fit_file(s,f,[2],8,false,true)
+    assert fit.notes == [2]
+    assert fit.offsets == [0.0,36.0,54.0,72.0,90.0,128.0]
+    assert fit.first(-1.0) == 0 && fit.first(36.0) == 0 && fit.first(36.5) == 1
+    assert fit.first(100.0) == 4 && fit.first(128.0) == 4 && fit.first(129.0) == 5
+}
+
+test "repeated diff text reuses word alignment and rewraps when the pane narrows" {
+    let v = ui.View.empty<Action>(1000.0,600.0)
+    let side = Side { line: "the quick brown fox jumps over the lazy dog", other: "the quick red fox jumps over the lazy dog", tones: "", n: 0 }
+    let start = std.perf.heap_allocs()
+    half(mut v,"new",side,true,false,500.0,LINE,false)
+    v.finish_build()
+    let cold = std.perf.heap_allocs()-start
+    let nodes = v.node_count()
+    v.begin()
+    let warm = std.perf.heap_allocs()
+    half(mut v,"new",side,true,false,500.0,LINE,true)
+    v.finish_build()
+    assert v.node_count() == nodes && std.perf.heap_allocs()-warm < cold
+    v.begin()
+    half(mut v,"new",side,true,false,150.0,LINE*5.0,true)
+    v.finish_build()
+    assert v.node_count() > nodes
 }
