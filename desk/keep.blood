@@ -6,6 +6,7 @@ namespace desk
 @derive(std.Json)
 priv struct Stay {
     priv archive: bool = false, priv filter_repo: str = "",
+    priv image: str = "",
     priv open: str = "", priv tab: u64 = 0, priv list: bool = true, priv draft: str = "", priv others: Vec<Held> = [],
     priv settings: Vec<str> = [], priv unfolded: Vec<str> = [], priv sent: Vec<str> = [], priv note: str = "",
     /// Whether the settings are open, the folder typed there, and the defaults that `settings` started from.
@@ -17,14 +18,14 @@ priv struct Stay {
 }
 /// A message that waits in another chat.
 @derive(std.Json)
-priv struct Held { priv id: str, priv text: str }
+priv struct Held { priv image: str = "", priv id: str, priv text: str }
 
 /// Nothing while an order is on its way, because its answer would be lost, or while a list is open.
 priv fn stay(s: Desk) -> Option<Stay> {
     if s.waiting || s.unsent || s.starting || s.menu != NONE { return .None }
     .Some(Stay {
         archive: s.archive, filter_repo: s.filter_repo.clone(),
-        open: s.open.clone(), tab: s.tab, list: s.list, draft: draft_text(s.draft), others: [Held { id: k.id.clone(), text: k.text.clone() } for k in s.kept],
+        open: s.open.clone(), tab: s.tab, list: s.list, draft: draft_text(s.draft), image: s.image.clone(), others: [Held { image: k.image.clone(), id: k.id.clone(), text: k.text.clone() } for k in s.kept],
         settings: [f.value.clone() for f in s.settings], unfolded: s.unfolded.clone(), sent: s.sent.clone(), note: s.note.clone()
         setup: s.setup, adding: s.adding.value.clone(), prefs: s.prefs_mark.clone(), browse: s.browse, folder: s.folder.clone(),
         view: s.view, anchor: s.anchor.clone(), line: s.at_line, asking: s.asking, remark: draft_text(s.remark)
@@ -35,12 +36,13 @@ priv fn stay(s: Desk) -> Option<Stay> {
 priv fn come_back(mut s: Desk, was: Stay) {
     open_job(mut s,was.open)
     // After that, because it drops what the empty page had for a new task.
-    s.kept = [Kept { id: h.id.clone(), text: h.text.clone() } for h in was.others]
+    s.kept = [Kept { image: h.image.clone(), id: h.id.clone(), text: h.text.clone() } for h in was.others]
     s.tab = std.num.min(was.tab,2)
     s.list = was.list
     s.archive = was.archive
     s.filter_repo = was.filter_repo.clone()
     s.draft = lay(was.draft,s.cols)
+    if !was.image.is_empty() { attach(mut s,was.image) }
     // A new build may have more settings, or fewer.
     for i in 0..std.num.min(s.settings.len(),was.settings.len()) { s.settings[i].set(was.settings[i]) }
     // Else the defaults would count as new and replace the settings.

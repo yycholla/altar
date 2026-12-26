@@ -169,7 +169,7 @@ pub fn desk_answer(handle: u64, data: [u8]) -> bool {
     let .Some(p) = std.hot.try_box_take<Page>(handle) else { return false }
     defer { std.hot.box_put<Page>(handle,move p) }
     if !p.desk.waiting { return false }
-    let order = p.desk.order.clone()
+    let order = std.mem.replace(mut p.desk.order,Order { verb: "" })
     settle(mut p.desk,order,text_of(data))
     wake(mut p)
     true
@@ -327,4 +327,38 @@ test "the page sends one order at a time, and gives the message back if it fails
     assert std.json.encode(p.desk.order) == std.json.encode(first)
     settle(mut p.desk,first,"the disk is full")
     assert !p.desk.waiting && p.desk.note.contains("the disk is full")
+}
+
+@export("desk_paste")
+pub fn desk_paste(handle: u64, data: [u8]) -> bool {
+    let .Some(p) = std.hot.try_box_take<Page>(handle) else { return false }
+    defer { std.hot.box_put<Page>(handle,move p) }
+    attach(mut p.desk,text_of(data))
+    wake(mut p)
+    true
+}
+
+/// Hand the browser one changed texture after the frame has finished painting.
+@export("desk_photo")
+pub fn desk_photo(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(p) = std.hot.try_box_take<Page>(handle) else { return 0 }
+    defer { std.hot.box_put<Page>(handle,move p) }
+    for i in 0..p.desk.photos.len() {
+        if !p.desk.photos[i].changed { continue }
+        let size = p.desk.photos[i].pixels.len()+12
+        if out.len() < size { return size.to_u32() }
+        let id = (p.art.len()+1+i).to_u32()
+        let bytes = std.bytes.Bytes.with_capacity(size)
+        bytes.push_u32_le(id)
+        bytes.push_u32_le(p.desk.photos[i].w.to_u32())
+        bytes.push_u32_le(p.desk.photos[i].h.to_u32())
+        bytes.push_bytes(p.desk.photos[i].pixels)
+        p.desk.photos[i].pixels = []
+        p.desk.photos[i].changed = false
+        p.desk.photos[i].id = ui.ImageId { raw: id }
+        p.surface.win.invalidate()
+        let len = out.len()
+        return hand(bytes,mut out[0..len])
+    }
+    0
 }

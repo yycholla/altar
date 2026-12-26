@@ -674,3 +674,72 @@ test "queue approval keeps selection order and rejects stale or cross-project ro
         assert order_args(Order { verb: "queue", job: "a", ids: ["a","--approve"] }) is .None
     }
 }
+
+/// Selecting an agent's table uses the displayed code, including literal Markdown punctuation.
+test "chat selection keeps literal stars in a Markdown table cell" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("running","")
+        let events: Vec<Event> = []
+        speak(mut events,"Code | Value\n--- | ---\n`a ** b` | 12",false)
+        s.parts = [Part { id: "a", events }]
+        let book = ui.Scene.open<Action>(512,1360.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        let id = chat_id("a").child("thread").child("part0").child("event0").child("words").child("text")
+        let .Some(cell) = book.rect_of(id.child("line2").child("cell0")) else { assert false; return }
+        let inputs: Vec<ui.Input> = [
+            .Down { x: cell.x+1.0, y: cell.y+6.0 },
+            .Up { x: cell.x+51.0, y: cell.y+6.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } }
+        ]
+        for e in inputs {
+            book.input_with(mut s,e.clone(),draw,update)
+            follow(mut s,mut book)
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        }
+        assert book.clipboard == "a ** b" && book.clipboard_dirty
+        assert book.slab.v.decl.paints.len() == 1
+    }
+}
+
+/// One access rule can produce several requests with separate decisions.
+test "gate offers each access finding to owners and counts only pending approvals" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("committed","ask")
+        s.tab = 2
+        s.page = true
+        s.evidence_only = true
+        s.rows[0].job.commit = "head"
+        s.rows[0].job.review_round = 3
+        let caps = "apps/explorer has a program but no `caps`, so the program may use anything"
+        let need = "pkg/graft now needs Tracer"
+        s.rows[0].job.asks = [caps.clone(),need.clone()]
+        let prior = Review { round: 2, commit: "head", operator: "owner", at: 1, criterion: caps.clone(), file: "", line: 0, note: "" }
+        s.rows[0].job.reviews = [prior.clone()]
+        let book = ui.Scene.open<Action>(512,wide,3000.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let page = main_id().child("gatea").child("page")
+        let first = page.child("accept0").child("accept")
+        let second = page.child("accept1").child("accept")
+        s.can_publish = false
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(first) is .None && book.rect_of(second) is .None
+        s.can_publish = true
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(first) is .Some(_) && book.rect_of(second) is .Some(_)
+        prior.round = 3
+        s.rows[0].job.reviews.push(prior.clone())
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(first) is .None && book.rect_of(page.child("accepted0")) is .Some(_)
+        assert verdict(s,s.rows[0]).contains("1 item")
+        book.input_with(mut s,.Activate { id: second },draw,page_update)
+        assert s.order == Order { verb: "approve", job: "a", text: need.clone(), round: 3 }
+        prior.criterion = need.clone()
+        s.rows[0].job.reviews.push(prior.clone())
+        assert verdict(s,s.rows[0]).contains("All items approved")
+    }
+}

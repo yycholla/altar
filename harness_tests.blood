@@ -126,3 +126,22 @@ test "settings take only what makes sense, and a new model drops what it can't d
     }
     assert std.json.decode<altar.Prefs>(std.json.encode(p))?.pick("codex").model == "a"
 }
+
+test "images stay separate from text on initial and live messages" {
+    for h in altar.HARNESSES {
+        let t = altar.Talk { harness: h, thread: "chat", turn: "one" }
+        for k in 0..2 {
+            t.working = k == 1
+            t.heard = k
+            let line = t.pass(worker(h),k,"look","YWJj") ?? ""
+            let _ = std.json.Value.parse(line)?
+            assert line.contains("look") && line.contains("YWJj") && line.contains("image/png")
+            match h {
+                .Claude => assert line.contains("\"source\":{\"type\":\"base64\"")
+                .Pi => assert line.contains("\"images\":[")
+                .Codex => assert line.contains("data:image/png;base64,YWJj")
+            }
+            assert !(t.pass(worker(h),k,"look") ?? "").contains("image")
+        }
+    }
+}

@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Evaluate allowlisted diagnostic retests, optionally attempting one per sweep."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def write(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        json.dump(data, f)
+    os.replace(f.name, path)
+
+
+def assess(directory, rule, metrics, now):
+    job = read(directory/"job.json")
+    if job["repo"] != rule["repo"] or job["status"] != "committed" or job.get("outcome") != "fail":
+        return None
+    job_id = directory.name
+    result = dict(job=job_id, repo=job["repo"], commit=job["commit"], round=job.get("review_round", 0),
+                  test=rule["test"], at=now, decision="hold", reasons=[])
+    reasons = result["reasons"]
+    if job_id != job["id"] or job_id.startswith(".") or job_id not in metrics["health"]["open_failures"]:
+        reasons.append("archived, superseded or mismatched job")
+    if job.get("asks") or job.get("reviews"):
+        reasons.append("human review present")
+    if metrics["initial_judgments"] < 5 or metrics["first_passes"]*100 < 80*metrics["initial_judgments"]:
+        reasons.append("need five original judgments and 80% first pass")
+    if metrics["reverted"] or metrics["delivery_failed"] or metrics["health"]["trend"] == "down":
+        reasons.append("delivery incident or declining first-pass rate")
+    report = read(directory/"gate.json") if (directory/"gate.json").is_file() else {}
+    failed = [t for t in report.get("tests", []) if t["state"] != "pass"]
+    if (not job["commit"] or report.get("commit") != job["commit"] or report.get("base") != job["base"]
+            or report.get("trouble") or not report.get("ended") or not 0 <= now-report["ended"] <= 86400):
+        reasons.append("missing, stale or incomplete gate")
+    if len(failed) != 1 or failed[0]["name"] != rule["test"] or failed[0]["state"] != "fail" or failed[0].get("change"):
+        reasons.append("expected one unchanged allowlisted failing test")
+    if any(r["state"] == "ask" for r in report.get("rules", [])):
+        reasons.append("gate needs human review")
+    result.update(judged=metrics["initial_judgments"], passed=metrics["first_passes"],
+                  trend=metrics["health"]["trend"], ended=report.get("ended"))
+    if not reasons:
+        result["decision"] = "eligible"
+    return result
+
+
+def sweep(args, state, ledger):
+    rules = read(args.config)["retests"]
+    if not isinstance(rules, list):
+        raise ValueError("expected a retests list")
+    metrics = {}
+    for rule in rules:
+        if set(rule) != {"repo", "test"} or not Path(rule["repo"]).is_absolute() or not rule["test"]:
+            raise ValueError("expected absolute repo and exact test")
+        repo = rule["repo"]
+        if repo not in metrics:
+            metrics[repo] = json.loads(subprocess.check_output([args.altar, "metrics", "--repo", repo]))
+            if metrics[repo]["repo"] != repo:
+                raise ValueError("use the canonical project root")
+    now = int(time.time())
+    decisions = []
+    receipts = [read(p) for p in ledger.glob("attempt-*.json")]
+    limited = any(r["at"] > now-3600 for r in receipts)
+    for directory in sorted((state/"jobs").glob("*")):
+        if not (directory/"job.json").is_file():
+            continue
+        for rule in rules:
+            item = assess(directory, rule, metrics[rule["repo"]], now)
+            if not item:
+                continue
+            decisions.append(item)
+            if item["decision"] != "eligible":
+                continue
+            key = [item[k] for k in ("repo", "job", "commit", "round", "test")]
+            path = ledger/("attempt-"+hashlib.sha256(json.dumps(key).encode()).hexdigest()+".json")
+            if path.exists() or limited:
+                item.update(decision="hold", reasons=["already attempted" if path.exists() else "hourly limit"])
+            elif args.apply:
+                limited = True
+                item["decision"] = "reserved"
+                write(path, item)
+                proc = subprocess.run([args.altar, "retest", item["job"], item["test"], "--json"],
+                                      stdout=subprocess.PIPE)
+                outcome = json.loads(proc.stdout)["state"] if proc.returncode in (0, 1) else "error"
+                item.update(decision="attempted", diagnostic=outcome)
+                write(path, item)
+    write(ledger/"latest.json", decisions)
+    print(json.dumps(decisions))
+    return int(any(r.get("diagnostic") == "error" for r in decisions))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--altar", default="altar")
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")
+    state = root/"altar"
+    if not state.exists() and (root/"foundry").exists():
+        state = root/"foundry"
+    ledger = root/"altar-pilot"
+    ledger.mkdir(parents=True, exist_ok=True)
+    with (ledger/"pilot.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return sweep(args, state, ledger)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (KeyError, ValueError, TypeError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"altar-pilot: {error}")

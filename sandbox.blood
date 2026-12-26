@@ -1,7 +1,7 @@
 namespace altar
 
 /// The folders on this machine that a sandbox may read.
-pub struct Tools { pub referee: str = "", pub postgres: str = "", pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub own_packages: str = "", pub skill: str, pub policy_path: str = "" }
+pub struct Tools { pub stores: str = "", pub seed: str = "", pub referee: str = "", pub postgres: str = "", pub spec: str = "", pub home: str, pub blood: str, pub packages: str, pub own_packages: str = "", pub skill: str, pub policy_path: str = "" }
 
 /// The longest one Blood command may run.
 priv const LIMIT_NS: u64 = 600_000_000_000
@@ -11,7 +11,8 @@ pub fn Tools.find() -> Option<Tools> needs { std.sys.Env, std.sys.Fs } {
     let packages = std.sys.Env.var("BLOOD_PKG_CACHE") ?? "$home/.cache/blood/pkgs"
     let config = std.sys.config_dir() ?? "$home/.config"
     let cache = std.sys.cache_dir() ?? "$home/.cache"
-    .Some(Tools { own_packages: "$cache/altar/pkgs", postgres: std.sys.Env.var("ALTAR_POSTGRES") ?? "", policy_path: "${own_folder(config)}/policy.json", home: home.clone(), blood: "$home/.blood", packages, skill: "$home/.claude/skills/blood" })
+    let stores = if std.sys.Env.var("ALTAR_NO_CACHE") == .Some("1") { "" } else { "$cache/altar/stores" }
+    .Some(Tools { stores, own_packages: "$cache/altar/pkgs", postgres: std.sys.Env.var("ALTAR_POSTGRES") ?? "", policy_path: "${own_folder(config)}/policy.json", home: home.clone(), blood: "$home/.blood", packages, skill: "$home/.claude/skills/blood" })
 }
 
 /// What every sandbox of the gate has: no network, and only `/usr`, the toolchain and the package
@@ -60,6 +61,10 @@ pub fn check_box(tools: Tools, source: str, check: Check, output: str = "", arti
         for a in ["--ro-bind", from, to] { c.args.push(a.clone()) }
     }
     for a in ["--overlay-src", source.clone(), "--tmp-overlay", "/work", "--chdir", "/work"] { c.args.push(a.clone()) }
+    if output.is_empty() && !tools.seed.is_empty() {
+        // Keep Blood's default per-project lookup for checks that change directory.
+        for a in ["--overlay-src", tools.seed.clone(), "--tmp-overlay", "/work/.blood/store", "--setenv", "BLOOD_NO_VERDICT_CACHE", "1"] { c.args.push(a.clone()) }
+    }
     if !output.is_empty() {
         for a in ["--bind", output.clone(), "/out", "sh", "-ec", r#"sh -ec "$1"; shift; cp -R -- "$@" /out/"#, "export", check.run.clone()] { c.args.push(a.clone()) }
         for name in artifacts { c.args.push(name.clone()) }
@@ -75,12 +80,24 @@ pub fn check_box(tools: Tools, source: str, check: Check, output: str = "", arti
     c
 }
 
-/// `blood ARGS` in a sandbox of its own. It can't change `source`, and its
-/// store starts empty, so no earlier verdict is reused.
+/// Every consumer gets private writes, even when it starts with compiled objects.
+priv fn store_overlay(mut args: Vec<str>, tools: Tools) {
+    if !tools.seed.is_empty() {
+        for a in ["--overlay-src", tools.seed.clone(), "--tmp-overlay", "/tmp/store"] { args.push(a.clone()) }
+    }
+}
+
 pub fn boxed(tools: Tools, source: str, args: Vec<str>) -> std.sys.Command {
+    compiler_box(tools, source, args, "")
+}
+
+/// Only the trusted base compiler gets a writable staging directory.
+priv fn compiler_box(tools: Tools, source: str, args: Vec<str>, staging: str) -> std.sys.Command {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = walls(tools)
-    for a in ["--setenv", "BLOOD_DB", "/tmp/store", "--ro-bind", source.clone(), "/work", "--tmpfs", "/work/.blood", "--chdir", "/work", "blood"] { c.args.push(a.clone()) }
+    if staging.is_empty() { store_overlay(mut c.args, tools) }
+    else { for a in ["--bind", staging.clone(), "/tmp/store"] { c.args.push(a.clone()) } }
+    for a in ["--setenv", "BLOOD_NO_VERDICT_CACHE", "1", "--setenv", "BLOOD_DB", "/tmp/store", "--ro-bind", source.clone(), "/work", "--tmpfs", "/work/.blood", "--chdir", "/work", "blood"] { c.args.push(a.clone()) }
     for a in args { c.args.push(a.clone()) }
     c.timeout_ns = LIMIT_NS
     c

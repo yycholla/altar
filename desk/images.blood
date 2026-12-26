@@ -1,0 +1,125 @@
+namespace desk
+
+// Only inline PNGs cross the desk boundary. Never resolve a path or URL from a log.
+priv const MAX_PNG: u64 = 4_194_304
+priv const PNG_URL: str = "data:image/png;base64,"
+
+priv fn png_bytes(data: str) -> Option<Vec<u8>> {
+    if data.len() > std.enc.base64_encoded_len(MAX_PNG,.Standard) || !data.starts_with("iVBORw0KGgo") { return .None }
+    let bytes = std.enc.base64_decode_vec(data,.Standard) ?? return .None
+    if bytes.len() < 45 || bytes.len() > MAX_PNG { return .None }
+    .Some(bytes)
+}
+
+priv fn big(bytes: [u8], i: u64) -> u64 {
+    bytes[i].to_u64()*16777216 + bytes[i+1].to_u64()*65536 + bytes[i+2].to_u64()*256 + bytes[i+3].to_u64()
+}
+
+priv fn paeth(a: u64, b: u64, c: u64) -> u64 {
+    let p = a+b+255-c
+    let da = std.num.max(p,a+255)-std.num.min(p,a+255)
+    let db = std.num.max(p,b+255)-std.num.min(p,b+255)
+    let dc = std.num.max(p,c+255)-std.num.min(p,c+255)
+    if da <= db && da <= dc { a } else if db <= dc { b } else { c }
+}
+
+/// Decode non-interlaced 8-bit screenshots. Bound both inflate and the retained preview.
+priv fn preview(data: str) -> Option<Picture> {
+    let bytes = png_bytes(data)?
+    let b = bytes.view_of()
+    if big(b,8) != 13 || big(b,12) != 0x49484452 || b[24] != 8 || b[26] != 0 || b[27] != 0 || b[28] != 0 { return .None }
+    let (w,h) = (big(b,16),big(b,20))
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || w*h > 12_000_000 { return .None }
+    let n: u64 = match b[25] { 0 => 1, 2 => 3, 4 => 2, 6 => 4, _ => return .None }
+    let compressed = std.bytes.Bytes.new()
+    let at = 8u64
+    loop {
+        if at+12 > b.len() { return .None }
+        let end = at+8+big(b,at)
+        if end+4 > b.len() || std.hash.crc32(b[at+4..end]).to_u64() != big(b,end) { return .None }
+        let kind = big(b,at+4)
+        if kind == 0x49454e44 {
+            if end != at+8 || end+4 != b.len() { return .None }
+            break
+        }
+        if kind == 0x49444154 { compressed.push_bytes(b[at+8..end]) }
+        at = end+4
+    }
+    let stride = w*n+1
+    let raw = std.compress.deflate.inflate_zlib(compressed,std.compress.deflate.Options { max_out: stride*h }) ?? return .None
+    if raw.len() != stride*h { return .None }
+    let step = (std.num.max(w,h)+1023)/1024
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        let start = y*stride
+        let filter = raw[start]
+        for x in 0..w*n {
+            let i = start+1+x
+            let a = if x >= n { raw[i-n].to_u64() } else { 0 }
+            let up = if y > 0 { raw[i-stride].to_u64() } else { 0 }
+            let c = if y > 0 && x >= n { raw[i-stride-n].to_u64() } else { 0 }
+            let delta = match filter { 0 => 0, 1 => a, 2 => up, 3 => (a+up)/2, 4 => paeth(a,up,c), _ => return .None }
+            raw[i] = ((raw[i].to_u64()+delta)%256).to_u8()
+        }
+        if y%step != 0 { continue }
+        for x in 0..w {
+            if x%step != 0 { continue }
+            let i = start+1+x*n
+            pixels.push(raw[i])
+            pixels.push(raw[if n < 3 { i } else { i+1 }])
+            pixels.push(raw[if n < 3 { i } else { i+2 }])
+            pixels.push(if n == 2 || n == 4 { raw[i+n-1] } else { 255 })
+        }
+    }
+    .Some(Picture { pixels, w: (w+step-1)/step, h: (h+step-1)/step })
+}
+
+priv struct Photo {
+    priv id: ui.ImageId = ui.ImageId.none(), priv w: u64 = 0, priv h: u64 = 0,
+    priv pixels: Vec<u8> = [], priv changed: bool = false,
+}
+
+priv fn photo(move p: Picture) -> Photo { Photo { w: p.w, h: p.h, pixels: p.pixels, changed: true } }
+
+priv fn attach(mut s: Desk, data: str) {
+    let .Some(p) = preview(data) else { s.note = "Paste an 8-bit RGB or grayscale PNG up to 4 MiB and 12 megapixels."; return }
+    s.image = data.clone()
+    s.photos[0] = photo(move p)
+    s.note = ""
+}
+
+priv fn clipboard() -> str needs { std.sys.Process } {
+    for name in ["wl-paste","xclip"] {
+        let c = std.sys.command(name)
+        c.args = if name == "wl-paste" { ["--no-newline","--type","image/png"] } else { ["-selection","clipboard","-t","image/png","-o"] }
+        c.timeout_ns = 1_500_000_000
+        let out = std.sys.run_bytes(c,MAX_PNG) ?? continue
+        if out.status == .Code(0) && !out.truncated { return std.enc.base64_str(out.stdout,.Standard) }
+    }
+    ""
+}
+
+priv fn message_text(text: str, image: str) -> str {
+    if text.trim().is_empty() && !image.is_empty() { "See attached image." } else { text.trim().clone() }
+}
+
+priv fn remove_image(mut s: Desk) {
+    s.image = ""
+    s.photos[0] = Photo {}
+}
+
+priv fn upload_photos(mut s: Desk, mut window: ui.Window) needs { ui.WindowHost } {
+    while s.uploaded.len() > s.photos.len() {
+        let id = s.uploaded.pop() ?? break
+        if !id.is_none() { window.release_image(id) }
+    }
+    for i in 0..s.photos.len() {
+        if i >= s.uploaded.len() { s.uploaded.push(ui.ImageId.none()) }
+        if !s.photos[i].changed { continue }
+        let id = window.replace_image(s.uploaded[i],s.photos[i].pixels,s.photos[i].w,s.photos[i].h)
+        s.photos[i].id = id
+        s.uploaded[i] = id
+        s.photos[i].pixels = []
+        s.photos[i].changed = false
+    }
+}

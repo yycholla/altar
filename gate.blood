@@ -1,7 +1,7 @@
 namespace altar
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 9
+pub const RULES: u64 = 10
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
@@ -39,12 +39,11 @@ pub fn gate_file(repo: str, commit: str) -> Option<str> needs { std.sys.Process 
     .None
 }
 
-priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     // Read from the base, so that a commit can't choose how it is judged.
     let root = std.json.decode<Policy>(s.policy) catch { std.json.Bad { .. } => fail Broken { why: "invalid policy snapshot" } }
     let project = effective_policy(root, read_project(gate_file(repo, s.base)? ?? "{}")?)?
     let (head, base) = ("$dir/head", "$dir/base")
-    export_commit(repo, s.base, base)?
     let files = paths(git(repo, ["ls-tree", "-r", "-z", "--name-only", s.commit.clone()])?)
     let manifests: Vec<(str, str)> = []
     for p in files {
@@ -137,7 +136,12 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     r.rules[0].state = "pass"
     r.save(notes)?
     let (ready, trouble) = with_packages(repo, s.commit, s.base, tools)?
-    let e = gather(repo, ready, s, dir)?
+    export_commit(repo, s.base, "$dir/base")?
+    let warm = if !ready.stores.is_empty() && trouble.is_empty() && (blood_version(ready, "$dir/base") ?? "") == s.blood {
+        seeded(ready, BaseStore { repo: s.repo.clone(), base: s.base.clone(), source: "$dir/base", version: s.blood.clone() })
+    } else { ready.clone() }
+    defer release_store(warm)
+    let e = gather(repo, warm, s, dir)?
     if !trouble.is_empty() && e.check.said().contains("package.lock") { e.check.err = "${start_of(e.check.said(), 280)}\n$trouble" }
     let f = judge(e)
     let criteria = acceptance(s.spec)?
@@ -207,7 +211,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     let judged = f.rules.len()
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
-        let runs = project_runs(ready, "$dir/head", e.project)?
+        let runs = project_runs(warm, "$dir/head", e.project)?
         judge_checks(e.project, runs, mut f, trouble)
         r.rules.truncate(own)
         for x in f.rules[judged..f.rules.len()] { r.rules.push(x.clone()) }

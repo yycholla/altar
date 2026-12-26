@@ -1,0 +1,98 @@
+namespace desk
+
+priv const SAMPLE_PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEElEQVR4nGP8z8DwnxFIAAAQBgMAp3mSnAAAAABJRU5ErkJggg=="
+
+test "PNG previews undo row filters and reject corrupt, truncated and external input" {
+    let .Some(pic) = preview(SAMPLE_PNG) else { assert false; return }
+    assert pic.w == 2 && pic.h == 1
+    assert pic.pixels == [255,0,0,255,0,255,0,255]
+    assert preview(SAMPLE_PNG[0..48].clone()) is .None
+    assert preview(SAMPLE_PNG.replace("AAAA","AAAB")) is .None
+    assert preview("file:///etc/passwd") is .None
+}
+
+test "an image belongs to its draft, survives a refused send and clears on success" {
+    let p = page_open(390.0,760.0,true)
+    attach(mut p.desk,SAMPLE_PNG)
+    open_job(mut p.desk,"other")
+    assert p.desk.image.is_empty()
+    open_job(mut p.desk,"")
+    let .Some(o) = submit(mut p.desk) else { assert false; return }
+    assert o.image == SAMPLE_PNG && o.verb == "run" && !o.text.contains(SAMPLE_PNG)
+    assert !std.json.encode(order_args(o) ?? []).contains(SAMPLE_PNG)
+    settle(mut p.desk,o,"failed")
+    assert p.desk.image == SAMPLE_PNG
+    settle(mut p.desk,o,"")
+    assert p.desk.image.is_empty()
+}
+
+test "mixed agent output keeps images in the chat outside the tool fold" {
+    let events: Vec<Event> = []
+    speak(mut events,"Here\n![screen](data:image/png;base64,$SAMPLE_PNG)\nDone",false)
+    assert events.len() == 3 && events[0].text == "Here" && events[2].text == "Done"
+    assert events[1].kind == .Image && events[1].text == SAMPLE_PNG
+    for line in [
+        r#"{"type":"assistant","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"PNG"}}]}}"#,
+        r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"image","mimeType":"image/png","data":"PNG"}]}}"#,
+        r#"{"method":"item/completed","params":{"item":{"type":"imageGeneration","result":"PNG"}}}"#,
+    ] {
+        events.clear()
+        read_line(line.replace("PNG",SAMPLE_PNG),mut events)
+        assert events.len() == 1 && events[0].kind == .Image && events[0].text == SAMPLE_PNG
+    }
+}
+
+test "a tool can show an inline PNG and a live reply can attach one" {
+    let s = bench("running","")
+    let events: Vec<Event> = []
+    read_line(r#"{"method":"item/completed","params":{"item":{"type":"commandExecution","status":"completed","aggregatedOutput":"altar-image:PNG"}}}"#.replace("PNG",SAMPLE_PNG),mut events)
+    let seen = Look { jobs: [Seen { job: s.rows[0].job.clone(), alive: true }], parts: [News { id: "a", read: 123, events }] }
+    take(mut s,seen)
+    take(mut s,seen)
+    assert s.photos.len() == 2 && s.photos[1].w == 2
+    assert s.parts[0].events[0].slot == 1 && s.parts[0].events[0].text.is_empty()
+    attach(mut s,SAMPLE_PNG)
+    s.draft = lay("look here",80)
+    let .Some(o) = submit(mut s) else { assert false; return }
+    assert o.verb == "tell" && o.job == "a" && o.text == "look here" && o.image == SAMPLE_PNG
+    remove_image(mut s)
+    assert s.image.is_empty() && draft_text(s.draft) == "look here"
+}
+
+test "image orders pipe the original bytes to the CLI without putting them in arguments" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("/usr/bin/bash")
+        cmd.args = ["-c",r#"test "$0" = --image-stdin && base64 -w0"#]
+        cmd.timeout_ns = 20_000_000_000
+        let sent = dispatch(cmd,Order { verb: "tell", image: SAMPLE_PNG })?
+        assert sent.status == .Code(0) && sent.stdout == SAMPLE_PNG
+    }
+}
+
+test "a reload keeps draft images alongside the archive and project filter" {
+    let p = page_open(390.0,760.0,true)
+    attach(mut p.desk,SAMPLE_PNG)
+    open_job(mut p.desk,"one")
+    attach(mut p.desk,SAMPLE_PNG)
+    p.desk.archive = true
+    p.desk.filter_repo = "/project"
+    let .Some(kept) = stay(p.desk) else { assert false; return }
+    let q = page_open(390.0,760.0,true)
+    come_back(mut q.desk,std.json.decode<Stay>(std.json.encode(kept))?)
+    assert q.desk.archive && q.desk.filter_repo == "/project" && q.desk.image == SAMPLE_PNG
+    open_job(mut q.desk,"")
+    assert q.desk.image == SAMPLE_PNG
+}
+
+test "a reload keeps a parked image out of the active text draft" {
+    let p = page_open(390.0,760.0,true)
+    attach(mut p.desk,SAMPLE_PNG)
+    open_job(mut p.desk,"one")
+    p.desk.draft = lay("text only",ENDLESS)
+    let .Some(kept) = stay(p.desk) else { assert false; return }
+    let q = page_open(390.0,760.0,true)
+    come_back(mut q.desk,std.json.decode<Stay>(std.json.encode(kept))?)
+    assert q.desk.image.is_empty() && draft_text(q.desk.draft) == "text only"
+    open_job(mut q.desk,"")
+    assert q.desk.image == SAMPLE_PNG && draft_text(q.desk.draft).is_empty()
+}

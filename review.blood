@@ -49,8 +49,8 @@ pub fn review(state: str, id: str, r: Review) needs { std.sys.Fs, std.sys.Proces
             if r.kind == "approval" && pr_decision(j) == "approval" { fail Broken { why: "already approved this round" } }
         } else if !r.kind.is_empty() { fail Broken { why: "unknown review action" } }
         else if !r.criterion.is_empty() {
-            if j.outcome != "ask" || !j.fails.is_empty() || !manual(r.criterion) || !j.asks.contains(r.criterion) || approved_item(j,r.criterion) {
-                fail Broken { why: "expected a pending manual criterion" }
+            if j.outcome != "ask" || !j.fails.is_empty() || !j.asks.contains(r.criterion) || approved_item(j,r.criterion) {
+                fail Broken { why: "expected a pending approval request" }
             }
         } else {
             if r.note.trim().is_empty() || r.line == 0 || !paths(git(j.repo,["diff","--name-only","--no-renames","-z",j.base.clone(),j.commit.clone()])?).contains(r.file) {

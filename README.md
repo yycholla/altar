@@ -15,6 +15,16 @@ There is a window for all of this too, see [below](#the-window), and the same th
 
 It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. The packages in the project's `package.lock` are fetched before a sandbox starts, see [below](#how-it-works).
 
+For Altar's own gate, prepare the separate desk package from a trusted checkout. All three window checks need the test dependencies too. Run `tools/prepare-desk-cache` on a connected host, then `tools/prepare-desk-cache --offline` to check the cache. The gate mounts that cache read-only. A missing package can appear as `pkg: package errno 30` even when a local build works.
+
+For an offline gate host, transfer the complete prepared cache (including hidden files and `git/`) from a trusted machine. Choose a fresh destination and keep the same environment when starting Altar.
+
+```sh
+export BLOOD_PKG_CACHE="$HOME/.cache/blood/altar-pkgs"
+tools/prepare-desk-cache --import /path/to/transferred/pkgs
+tools/prepare-desk-cache --offline
+```
+
 | Exit | Meaning |
 |---|---|
 | 0 | pass |
@@ -85,11 +95,11 @@ Each chat opens a local pull request with its first job. Follow-ups and rebases 
 ./altar queue JOB1 JOB2 JOB3   # approve these exact passing revisions in this order
 ```
 
-In the desk, open **Gate** and choose **Add to merge queue** on each passing revision. Review the ordered list, remove any unwanted entries, then choose **Approve and merge**. Only web owners can submit. The desk runs the queue in the background. The CLI waits for completion. Both update the local target branch only.
+In the desk, open **Pull request → Overview** and choose **Add to merge queue** on each passing revision. Review the ordered list, remove any unwanted entries, then choose **Approve and merge**. Only web owners can submit. The desk runs the queue in the background. The CLI waits for completion. Both update the local target branch only.
 
 A queue takes distinct PRs for one repository and branch. Use the latest job ID from each PR. Altar reuses a current passing verdict when the base still matches. It replays stale changes onto the preceding candidate and runs up to three gates concurrently. For A, B and C, the candidates are A, A+B and A+B+C. Altar waits for the batch, then revalidates each verdict against the actual target, rules and toolchain before fast-forwarding in order. If the target moves during testing, Altar rebuilds the remaining candidates up to three times.
 
-A conflict, changed review round, failed gate, new approval request or required independent review stops the queue. Even a clean replay needs review if a changed file’s old or new contents, mode or path differ from what was approved. Earlier merges stand. Later speculative commits never become PR heads. Read the stop reason on **Gate** or with `altar pr JOB`, resolve the issue and submit the remaining revisions again. An interrupted queue also requires fresh submission. The queue never starts an agent or carries manual approvals to another commit.
+A conflict, changed review round, failed gate, new approval request or required independent review stops the queue. Even a clean replay needs review if a changed file’s old or new contents, mode or path differ from what was approved. Earlier merges stand. Later speculative commits never become PR heads. Read the stop reason on **Pull request → Overview** or with `altar pr JOB`, resolve the issue and submit the remaining revisions again. An interrupted queue also requires fresh submission. The queue never starts an agent or carries manual approvals to another commit.
 
 ## Agent limits
 
@@ -286,6 +296,12 @@ Merge checks the current verdict against the job and refuses changed findings or
 
 Rejudging runs no agent and keeps the original base. If the target branch moved, the change still needs a new base. A failed gate cannot be approved. The merged job records the time, operator and approval reason. With no reason supplied, it records the findings accepted. The web desk passes the authenticated Tailscale login. Local identity comes from the environment. These records rely on trusted local state.
 
+## Troubleshooting the gate
+
+If a check prints `pkg: package errno 30`, Blood tried to write to a read-only filesystem. The gate mounts its package cache read-only. A missing dependency can cause this even when a local build succeeds using an existing `.blood` directory. For Altar's window checks, run `(cd desk && blood pkg fetch)` on the host with the same user and package cache as the gate. The root package has a separate dependency list. If you set `BLOOD_PKG_CACHE`, use the same path for both the fetch and the gate.
+
+If `git read-tree` reports `Disk quota exceeded` for a file under `/tmp`, check the gate user's disk and inode quotas on the filesystem backing that directory. The gate needs room there for its private Git index and both checkouts before checks can run. Once the host is ready, run `./altar rejudge JOB` to retry the same commit.
+
 ## The window
 
 ```sh
@@ -295,7 +311,7 @@ desk/build window   # makes ./altar-desk, which has to stay beside ./altar
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. Tree-sitter colors the code in them, and the tests on the gate's page. It knows Blood, Python, JavaScript, TypeScript, Rust, C, Bash and JSON, by the end of a file's name or by the program its first line names. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. When a package is missing from the cache, choose “Repair cache and retry” in the chat or on the Gate tab to fetch locked dependencies and rerun the same commit without starting an agent. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
 
-Use **All projects** to filter the inbox and archive by repository. The spending total covers all attempts in that project, including archived ones. New commits show file counts and lines added and removed since the job's base. The Changes tab includes live totals and counts binary files separately.
+Use **All projects** to filter the inbox and archive by repository. The spending total covers all attempts in that project, including archived ones. New commits show file counts and lines added and removed since the job's base. The Files view includes live totals and counts binary files separately.
 
 Choose **Archive** on a finished chat to move it out of the inbox. Open **Archive** in the sidebar and choose **Restore** to bring it back. This keeps the conversation, branch, verdict, delivery history and metrics. A follow-up appears in the inbox with the earlier messages. The CLI takes the latest job ID in the conversation.
 
@@ -308,6 +324,10 @@ Choose **Archive** on a finished chat to move it out of the inbox. Open **Archiv
 ```
 
 Both settings start off. Change them under **Finished chats** in global or project settings. A normal run always removes its temporary checkout. After an interruption, recover the job first. With cleanup enabled, recovery, merging and archiving remove leftover temporary files, including uncommitted edits. Cleanup requires an Altar ownership marker and leaves the project's Git worktrees alone. Restoring a chat cannot recover deleted temporary files.
+
+Paste a screenshot into the message field in the browser. In the Linux window use **Paste image** or **Ctrl+Shift+V** with `wl-paste` (Wayland) or `xclip` (X11) installed. Each draft holds one image. Paste again to replace it or choose **Remove image**. You can send an image alone, with a task, in a follow-up or while the agent works. From the CLI use `altar run "Fix this layout" --image-stdin < screen.png` or `altar tell JOB "See the overlap" --image-stdin < screen.png`. Choose a model that accepts images.
+
+The desk previews non-interlaced 8-bit RGB and grayscale PNGs with optional alpha, up to 4 MiB, 8192 pixels per side and 12 megapixels. It shows up to 12 images in the open thread. Agents can return inline PNGs in image blocks or Markdown data URLs. To show a small screenshot from a shell tool, print a single line with `printf 'altar-image:' && base64 -w0 screen.png && echo`. Tool output limits still apply. The desk never follows image links or opens paths from the log. Screenshots can remain in job logs, message files and browser drafts, so keep secrets out of them.
 
 Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 
@@ -430,7 +450,15 @@ To exercise provisioning and isolation in Altar’s own tests, run `ALTAR_TEST_P
 
 ## How it works
 
-The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache and the unpacked files, and it starts with an empty store.
+The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache, the unpacked files and, when available, a compiler snapshot for this repository.
+
+### Incremental builds and tests
+
+Altar trusts the tip of the local `main` branch for compiler snapshots. To choose another trusted branch, set `git config --local altar.cacheBranch BRANCH`. Set `ALTAR_NO_CACHE=1` to use empty compiler stores. A different `--base` alone cannot select a new publisher.
+
+The first job or gate on a trusted base exports that commit from Git, builds its declared entry point and runs its Blood tests offline. This adds work on the first run. Only successful preparation publishes a snapshot. Altar keeps one snapshot per checkout under `~/.cache/altar/stores`, checks its SHA-256 digest before reuse, and replaces it when the base commit, Blood version, package cache path or build configuration changes. Missing prerequisites or a failed warm-up leave the normal cold path available. Delete this folder while Altar is idle to reclaim space.
+
+Agents, built-in gate commands, test reruns and project checks get private copy-on-write layers. A write never flows back to the snapshot or to a sibling sandbox. Altar sets `BLOOD_NO_VERDICT_CACHE=1` so Blood executes tests again. Only the root package gets a snapshot. Acceptance checks, benchmarks and release artifact builds start cold. The snapshot builder requires Python 3.11 or newer.
 
 The sandboxes can't fetch packages, and Blood removes old ones from its shared cache when that grows too big. So before a gate, a rerun of one test, an agent or a release, altar runs `blood pkg fetch` outside a sandbox, in each directory with a tracked `package.lock`, including subprojects such as `desk/` even when the root has no lock. It copies only manifests and lockfiles into a temporary directory for these commands. It fetches into its own cache, `~/.cache/altar/pkgs`, which you can delete at any time. If a commit names a package source that its base does not have, altar fetches nothing for it, because an agent could put what it has read into such an address. The sandbox then reads Blood's shared cache, so run `blood pkg fetch` on that commit yourself if you trust the source.
 
@@ -538,7 +566,13 @@ The mandatory offline factory check runs `tests/factory.sh`, including signed mu
 
 ## Review a candidate
 
-In Changes, select a candidate line in a changed text file to leave a comment. The Gate view has a filter for failures and approvals, per-item approval buttons and review history. The web desk reserves these decisions for owners. Comments are advisory. Each manual acceptance item and the independent review request needs its own approval before the final merge decision.
+Finished jobs open on **Pull request**. The overview shows the conversation, revisions, review decision, gate status and merge queue. Choose **Approve PR** to record a decision or **Request changes** to block merging. **Draft a message to the agent** brings the feedback into Chat for you to edit and send.
+
+Under **Files**, click a filename to jump to its diff. Use `n` and `p` for the next and previous files. On wider screens you can switch between unified and side-by-side views. Mark files **Viewed** as you go. Each commit has its own marks.
+
+Use the **+** beside a candidate line to leave a comment. Cancel or Escape keeps the draft. To remove a posted comment, choose Delete and confirm. A manual browser refresh clears unsaved drafts.
+
+On the overview or **Gate**, choose **Approve item** for each finding you want to record, including new access and programs without caps. The count updates as you approve items. Review history shows who approved each one. You can still approve remaining ordinary findings at merge time. The web desk reserves these decisions for owners. Comments are advisory. Each manual acceptance item and the independent review request needs its own approval before the final merge decision.
 
 ```sh
 altar reviews JOB
@@ -546,6 +580,7 @@ altar comment JOB "Explain the zero case" --file lib.blood --line 8 --round 2
 altar delete-comment JOB 0 --round 2
 altar request-changes JOB "Handle an empty input" --round 2
 altar approve-pr JOB --round 2
+altar approve JOB "pkg/graft now needs Tracer" --round 2
 altar approve JOB "acceptance: check docs" --round 2 --reason "Read the updated examples"
 altar merge JOB --approve
 ```
@@ -603,3 +638,43 @@ In Dashboard, open a project's Quality report. The same evidence is in `altar me
 Manual backups require idle jobs and available absolute repository paths. Scheduled maintenance records active or interrupted job IDs and unavailable or relative repository paths in `gaps.json`. It keeps the other finished records, verifies the available bundles and labels that drill `partial` in the service journal. Inspect those gaps before relying on the snapshot. A corrupt file or missing commit in an included bundle still fails the drill.
 
 A timer can use a dedicated retention policy by setting `XDG_CONFIG_HOME` in the prune service only. Put `{"log_retention_days":30}` in that directory's `altar/policy.json` for 30-day expiry. Keep the normal state directory. This leaves the policy used to validate existing verdicts unchanged.
+
+## Coordinated tasks
+
+`tools/altar-flow plan.json --repo DIR --dry-run` validates dependencies and lists runnable groups. Remove `--dry-run` to judge prepared commits. The default is two workers. Only add `--run-agents` to authorize potentially billable prompt tasks, each with its own project settings and limits. Keep plans under operator control. Checks are shell commands run by Altar in its sandbox.
+
+```json
+{"target":"main","tasks":{
+  "parser":{"commit":"candidate-parser","checks":[{"name":"parser","run":"blood test -k parser"}]},
+  "docs":{"commit":"candidate-docs"},
+  "example":{"needs":["parser","docs"],"prompt":"Add an example of the new syntax."}
+}}
+```
+
+Prepared commits must descend from their dependencies. A prompt starts on the combined dependency commits. A failed check, conflict or review request blocks dependent tasks. Independent tasks can finish. The final candidate runs the full gate and all planned acceptance checks against the original target. A pass or review request produces a new `altar/integration-*` branch only if the target still matches. Inspect the JSON for job IDs, candidate SHA, checks and review requests. The tool never updates the target or your checkout. Exit 0 means ready for human review, 3 means explicit approval required and other nonzero results mean blocked or invalid.
+
+## Continuous verification
+
+Run `tools/altar-verify ~/.config/altar-verify.json` with an operator-owned configuration. Only list trusted local branches whose checks and host read grants are safe to run unattended. The sweep never fetches or advances a branch. It judges each tip against itself as a project health check. A change still needs its own pre-merge verdict.
+
+```json
+{"projects":[{"repo":"/absolute/project","branch":"main","inputs":["/absolute/shared.lock"]}]}
+```
+
+Each project runs on first use, on a new committed revision (including nested package locks), after an optional external input changes or when `altar status` detects missing or stale evidence including policy, verifier and Blood version. External files are triggers only and are never mounted into checks by this tool. Use `--force` to repeat unchanged checks. A cached failure stays failed. Exit codes are 0 for pass, 3 for review, 4 for failing checks and 5 for a project error. The JSON array reports every project, including ones skipped. State lives in `$XDG_STATE_HOME/altar-verification`.
+
+For a 30-minute schedule, install the executable alongside `altar` under `~/.local/bin`, install the matching user service and timer from `tools/systemd` and enable `altar-verify.timer`. Review sweep results in the service journal.
+
+## Controlled autonomy pilot
+
+The pilot has one action, running `altar retest` for an exact failed test. It cannot approve, merge, edit a candidate, rerun a paid agent or replace a gate result. Preview with `tools/altar-pilot ~/.config/altar-pilot.json` and inspect the JSON decisions before opting into `--apply`. Use the canonical project root and an exact test name.
+
+```json
+{"retests":[{"repo":"/absolute/project","test":"tiny.same"}]}
+```
+
+The initial thresholds are conservative defaults for diagnostics. Require five original judgments, at least 80% first pass, no decline across the two latest weeks with judgments and no currently failed or reverted deliveries. A missing weekly comparison alone does not block a run. Only an outstanding failed commit with no review activity and a completed gate from the last day qualifies. The sole failing test must match the allowlist and must not be new or edited.
+
+A local lock serializes sweeps. The pilot reserves at most one attempt per hour across all projects and never repeats a job, commit, review round and test combination. An interrupted reservation stays consumed. The latest decisions and attempt receipts live in `$XDG_STATE_HOME/altar-pilot`. A passing diagnostic still leaves the failed gate in place. Diagnostic failures are reported in JSON. Execution errors exit nonzero.
+
+The optional `altar-pilot` user units use the same installation layout as verification. Enabling this timer opts into hourly execution with `--apply`. Remove the allowlist or disable the timer to stop new attempts.

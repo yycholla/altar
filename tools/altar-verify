@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Check explicitly trusted local branches when their verification inputs change."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+
+def snapshot(project):
+    repo = Path(project["repo"]).resolve(strict=True)
+    branch = project["branch"]
+    git(repo, "check-ref-format", "refs/heads/" + branch)
+    head = git(repo, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{branch}^{{commit}}")
+    inputs = {}
+    for item in project.get("inputs", []):
+        path = Path(item)
+        if not path.is_absolute() or not path.is_file():
+            raise ValueError(f"expected an absolute input file: {path}")
+        with path.open("rb") as src:
+            inputs[str(path)] = hashlib.file_digest(src, "sha256").hexdigest()
+    return dict(repo=str(repo), branch=branch, head=head, inputs=inputs)
+
+
+def check(altar, project, directory, force):
+    current = snapshot(project)
+    repo, head = current["repo"], current["head"]
+    key = hashlib.sha256(json.dumps([repo, current["branch"]]).encode()).hexdigest()
+    record = directory/(key+".json")
+    previous = json.loads(record.read_text()) if record.exists() else {}
+    args = [head, "--repo", repo, "--base", head, "--json"]
+    reasons = []
+    if force:
+        reasons.append("requested")
+    if not previous:
+        reasons.append("initial")
+    else:
+        if head != previous["head"]:
+            reasons.append("revision")
+        if current["inputs"] != previous["inputs"]:
+            reasons.append("dependency")
+    # Altar binds its verdict to the compiler, verifier, root policy and gate rules.
+    if not reasons:
+        status = subprocess.run([altar, "status", *args], capture_output=True)
+        if status.returncode == 4:
+            reasons.append("stale evidence")
+        elif status.returncode in (0, 1, 3):
+            cached = json.loads(status.stdout)
+            if cached["subject"] != previous["subject"] or cached["outcome"] != previous["outcome"]:
+                reasons.append("changed verdict")
+        else:
+            raise ValueError(status.stderr.decode(errors="replace").strip() or "status failed")
+    if not reasons:
+        return dict(repo=repo, head=head, outcome=previous["outcome"], checked=False, reasons=[])
+    proc = subprocess.run([altar, "gate", *args], stdout=subprocess.PIPE)
+    if proc.returncode not in (0, 1, 3):
+        proc.check_returncode()
+    verdict = json.loads(proc.stdout)
+    if snapshot(project) != current:
+        raise ValueError("inputs changed during verification, retry on the next sweep")
+    current.update(at=int(time.time()), subject=verdict["subject"], outcome=verdict["outcome"])
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
+        json.dump(current, out)
+    os.replace(out.name, record)
+    return dict(repo=repo, head=head, outcome=verdict["outcome"], checked=True,
+                reasons=reasons, failures=verdict["fails"], asks=verdict["asks"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--altar", default="altar")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    directory = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"altar-verification"
+    directory.mkdir(parents=True, exist_ok=True)
+    projects = json.loads(args.config.read_text())["projects"]
+    if not isinstance(projects, list) or not projects:
+        parser.error("configure at least one project")
+    results = []
+    with (directory/"sweep.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for project in projects:
+            try:
+                if set(project)-{"repo", "branch", "inputs"} or not Path(project["repo"]).is_absolute():
+                    raise ValueError("expected an absolute repo, branch and optional inputs")
+                results.append(check(args.altar, project, directory, args.force))
+            except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+                results.append(dict(outcome="error", error=str(error), project=project))
+    print(json.dumps(results))
+    return max({"pass": 0, "ask": 3, "fail": 4, "error": 5}[r["outcome"]] for r in results)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (ValueError, KeyError, OSError, TypeError) as error:
+        raise SystemExit(f"altar-verify: {error}")

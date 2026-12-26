@@ -9,6 +9,7 @@ priv fn lineage(s: Desk, id: str) -> Vec<str> {
     let tip = id.clone()
     let steps: u64 = 0
     while steps < s.rows.len() {
+        if s.rows.any({ r => r.job.id == tip && r.stage == .Merged }) { break }
         let next = ""
         for r in s.rows { if r.job.after == tip { next = r.job.id.clone(); break } }
         if next.is_empty() { break }
@@ -38,7 +39,7 @@ priv fn mergeable(s: Desk, r: Row) -> bool {
 /// Where the review stands, in a word or two, and its color.
 priv fn standing(s: Desk, r: Row) -> (str, ui.Color) {
     if r.stage == .Merged { return ("Merged",wax()) }
-    if !newest(s,r.job.id) { return ("Superseded",grey(150)) }
+    if r.stage != .Merged && !newest(s,r.job.id) { return ("Superseded",grey(150)) }
     if r.stage.busy() || s.gating { return ("At the gate",accent()) }
     match decision(r.job) { "approval" => ("Approved",wax()), "changes" => ("Changes requested",accent()), _ => ("Awaiting review",grey(225)) }
 }
@@ -77,7 +78,7 @@ priv fn pull_overview(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     let wide = !small(mut v) && main >= 940.0
     v.scroll("overview${r.job.id}",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
         v.col("page",ui.Box { w: .Fixed(width), gap: 18.0 }) { mut v =>
-            if !newest(s,r.job.id) {
+            if r.stage != .Merged && !newest(s,r.job.id) {
                 let ids = lineage(s,r.job.id)
                 let last = ids[ids.len()-1].clone()
                 v.row("old",ui.Box { gap: 12.0, align: .Center }) { mut v =>
@@ -203,23 +204,21 @@ priv fn merge_state(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
     queue_list(s,r,mut v)
 }
 
-/// What the gate leaves to a person. Points of review can be accepted one by one, the rest go
-/// with the merge.
+/// The same per-item decisions are available on the gate and in the PR overview.
 priv fn criteria_rows(s: Desk, r: Row, mut v: ui.View<Action>) {
     let j = r.job
     v.text("asks","NEEDS APPROVAL",ink(mut v,12.0,grey(140)))
     for i in 0..j.asks.len() {
         let item = j.asks[i]
-        let manual = item.starts_with("acceptance: ") || item == "read the independent review before approving"
-        let done = manual && j.reviews.any({ n => n.round == j.review_round && n.commit == j.commit && n.criterion == item })
+        let done = approved(j,item)
         v.col("criterion$i",ui.Box { gap: 6.0 }) { mut v =>
             v.row("line",ui.Box { gap: 10.0 }) { mut v =>
                 let (mark,color) = sign(if done { "pass" } else { "ask" })
                 v.row("mark",ui.Box { w: .Fixed(14.0), justify: .Center }) { mut v => v.text("text",mark,ink(mut v,14.0,color)) }
                 v.text_box("text",std.text.strip_prefix(item,"acceptance: ") ?? item,.Fill,.Hug,ink(mut v,13.0,if done { wax() } else { grey(225) }))
             }
-            if manual && !done && s.can_publish && !s.waiting && !s.gating && newest(s,j.id) {
-                v.row("do",ui.Box { pad: ui.Insets { left: 24.0, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v => action(mut v,s.print,"accept","Accept criterion",false,.ApproveItem(item.clone(),j.review_round)) }
+            if !done && can_approve(s,r) && newest(s,j.id) {
+                v.row("do",ui.Box { pad: ui.Insets { left: 24.0, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v => action(mut v,s.print,"accept","Approve item",false,.ApproveItem(item.clone(),j.review_round)) }
             }
         }
     }

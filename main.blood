@@ -3,7 +3,7 @@ namespace altar
 priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
        altar run TASK [--spec FILE] [--base REF] [--repo DIR] [--json] [AGENT...]
        altar run MESSAGE --after JOB [--json] [AGENT...]
-       altar tell JOB MESSAGE
+       altar tell JOB MESSAGE [--image-stdin]
        altar stop JOB
        altar diff JOB [--whole]
        altar reviews JOB
@@ -11,7 +11,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar delete-comment JOB INDEX --round N
        altar approve-pr JOB --round N
        altar request-changes JOB TEXT --round N
-       altar approve JOB CRITERION --round N [--reason TEXT]
+       altar approve JOB ITEM --round N [--reason TEXT]
        altar pr JOB [--json]
        altar queue JOB [JOB...]
        altar merge JOB [--approve] [--reason TEXT]
@@ -65,7 +65,8 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
   add     list the project in DIR in the desk. `forget` takes it off the list, no more
 
 AGENT is any of --agent claude|codex|pi, --model NAME, --effort LEVEL, --speed normal|fast,
---budget USD and --minutes N. The word `default` leaves a choice to the program.
+--budget USD and --minutes N. On run and tell, --image-stdin attaches a PNG up to 4 MiB.
+The word `default` leaves a choice to the program.
 A follow-up keeps the agent of its job. Everything else comes from the settings.
 
 exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that counts, 5 the agent made no commit
@@ -74,6 +75,7 @@ exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that 
 priv struct Args {
     priv more: Vec<str> = [],
     priv resolved: str = "", priv sync: str = "",
+    priv image_stdin: bool = false, priv image: str = "",
     priv spec: str = "", priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
     priv json: bool = false, priv approve: bool = false, priv no_agent: bool = false, priv whole: bool = false,
     priv file: str = "", priv line: str = "", priv round: str = "",
@@ -93,6 +95,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
         if w == "--json" { a.json = true }
         else if w == "--approve" { a.approve = true }
         else if w == "--no-agent" { a.no_agent = true }
+        else if w == "--image-stdin" { a.image_stdin = true }
         else if w == "--whole" { a.whole = true }
         else if w.starts_with("-") {
             i += 1
@@ -128,12 +131,13 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
     if (!a.resolved.is_empty() || a.no_agent) && a.verb != "rebase" { return .None }
     if !a.sync.is_empty() && (a.verb != "rebase" || !a.resolved.is_empty()) { return .None }
     let verbs: Vec<str> = ["approve-pr","request-changes","delete-comment","pr","queue","queue-check","upstream","retest","rebase", "archive", "restore", "clear-worktree", "comment","approve","reviews","dashboard", "compliance", "adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
+    if a.image_stdin && a.verb != "run" && a.verb != "tell" { return .None }
     let alone = a.verb == "dashboard" || a.verb == "compliance" || a.verb == "prune" || a.verb == "metrics" || a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
     if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
     if !verbs.contains(a.verb) || takes_two(a.verb) == a.text.trim().is_empty() || alone != a.subject.trim().is_empty() { return .None }
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.scoped) { return .None }
     if a.base.is_empty() && a.verb != "run" && a.verb != "policy" { a.base = "main" }
-    if a.verb == "run" && !a.after.is_empty() && a.spec.is_empty() && std.text.ascii_lower_str(a.subject.trim()) == "rebase and rerun gate" {
+    if a.verb == "run" && !a.after.is_empty() && !a.image_stdin && a.spec.is_empty() && std.text.ascii_lower_str(a.subject.trim()) == "rebase and rerun gate" {
         return .Some(Args { verb: "rebase", subject: a.after.clone(), after: "", ..a.clone() })
     }
     .Some(a)
@@ -210,6 +214,7 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std
     let repo = if a.after.is_empty() { git(a.repo, ["rev-parse", "--show-toplevel"])?.trim().clone() } else { load_job(state, a.after)?.repo }
     let branch = load_prefs()?.for_repo(repo)?.branch
     let agent = engage(a, repo, tools, state)?
+    agent.image = a.image.clone()
     let repairs = acceptance(tools.spec)?.repairs
     if repairs > 0 && !agent.harness.counts_money() { fail Broken { why: "repairs require a harness that reports spending" } }
     let started = std.sys.Clock.now()
@@ -266,6 +271,13 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
     let state = own_folder(root)
     let request = a.clone()
+    if a.image_stdin {
+        let bytes = std.sys.Stdio.read_all_bytes(4_194_304)?
+        if !valid_png(bytes) {
+            fail Broken { why: "expected a PNG image on stdin" }
+        }
+        request.image = std.enc.base64_str(bytes,.Standard)
+    }
     if !a.spec.is_empty() {
         if !a.after.is_empty() || !(a.verb == "run" || a.verb == "gate" || a.verb == "status" || a.verb == "adopt") { fail Broken { why: "--spec requires a new run, gate, status or adopt" } }
         tools.spec = std.sys.Fs.read_text(a.spec)?
@@ -311,7 +323,7 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             return 0
         },
         "run" => return work(request, tools, state)?,
-        "tell" => { tell(state, a.subject, a.text)?; return 0 },
+        "tell" => { enqueue(state, a.subject, Message { text: a.text.clone(), image: request.image })?; return 0 },
         "stop" => { stop(state, a.subject)?; return 0 },
         "diff" => { std.sys.Stdio.write_out(diff(state, a.subject, a.whole)?)?; return 0 },
         "archive" | "restore" | "clear-worktree" => {
@@ -522,4 +534,42 @@ test "sync belongs to rebase and requires a preview" {
     assert parse(["rebase","old","--sync",""]) is .None
     assert parse(["rebase","old","--sync","tips","--resolved","HEAD"]) is .None
     assert parse(["run","x","--sync","tips"]) is .None
+}
+
+/// The CLI accepts a complete PNG stream, bounded before encoding or queueing it.
+priv fn valid_png(bytes: [u8]) -> bool {
+    if bytes.len() < 45 || bytes.len() > 4_194_304 || std.enc.base64_str(bytes[0..8],.Standard) != "iVBORw0KGgo=" { return false }
+    let at = 8u64
+    let data = false
+    while at+12 <= bytes.len() {
+        let end = at+8+png_word(bytes,at)
+        if end+4 > bytes.len() || std.hash.crc32(bytes[at+4..end]).to_u64() != png_word(bytes,end) { return false }
+        let kind = png_word(bytes,at+4)
+        if at == 8 && (kind != 0x49484452 || end != 29) { return false }
+        if kind == 0x49444154 { data = true }
+        if kind == 0x49454e44 { return data && end == at+8 && end+4 == bytes.len() }
+        at = end+4
+    }
+    false
+}
+
+priv fn png_word(b: [u8], i: u64) -> u64 {
+    b[i].to_u64()*16777216 + b[i+1].to_u64()*65536 + b[i+2].to_u64()*256 + b[i+3].to_u64()
+}
+
+test "PNG stdin is explicit and limited to sending messages" {
+    assert parse(["run","task","--image-stdin"]) is .Some(a) && a.image_stdin
+    assert parse(["tell","job","message","--image-stdin"]) is .Some(t) && t.image_stdin
+    assert parse(["stop","job","--image-stdin"]) is .None
+    let bytes = std.enc.base64_decode_vec("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEElEQVR4nGP8z8DwnxFIAAAQBgMAp3mSnAAAAABJRU5ErkJggg==",.Standard)?
+    assert valid_png(bytes) && !valid_png(bytes[0..bytes.len()-1])
+    bytes[42] = 0
+    assert !valid_png(bytes)
+}
+
+test "an image keeps a rebase request in the agent conversation" {
+    let .Some(a) = parse(["run","rebase and rerun gate","--after","old","--image-stdin"]) else { assert false; return }
+    assert a.verb == "run" && a.after == "old" && a.image_stdin
+    assert parse(["rebase","old","--image-stdin"]) is .None
+    assert parse(["run","task","--image-stdin","--no-agent"]) is .None
 }

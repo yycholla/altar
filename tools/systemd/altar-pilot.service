@@ -1,0 +1,9 @@
+[Unit]
+Description=Run eligible diagnostic Altar retests
+ConditionPathExists=%h/.config/altar-pilot.json
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.blood/bin:/usr/bin
+ExecStart=%h/.local/bin/altar-pilot %h/.config/altar-pilot.json --apply
+NoNewPrivileges=true

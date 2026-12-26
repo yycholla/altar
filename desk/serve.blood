@@ -142,7 +142,7 @@ pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host, Grammar } {
             if !trouble.is_empty() { std.sys.Stdio.eprintln(trouble) }
             std.sys.Stdio.eprintln("the desk waits on 127.0.0.1:${post.port}")
             // A new build ends this program, but not an order, which may take 20 seconds.
-            http.serve_on_signals(listener,signals,http.ServeOptions { drain_ms: 25000 },{ _ => .Continue })?
+            http.serve_on_signals(listener,signals,http.ServeOptions { drain_ms: 25000, config: http.Config { max_body: 6_291_456 } },{ _ => .Continue })?
         } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 }
             other => { std.sys.Stdio.eprintln("two routes clash: ${std.text.show(other)}"); return 2 }

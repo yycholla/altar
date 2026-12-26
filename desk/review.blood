@@ -164,3 +164,25 @@ priv fn remark_box(s: Desk, title: str, save: str, mut v: ui.View<Action>) {
         }
     }
 }
+
+priv fn approved(j: Job, item: str) -> bool {
+    j.reviews.any({ r => r.round == j.review_round && r.commit == j.commit && r.criterion == item })
+}
+
+priv fn can_approve(s: Desk, row: Row) -> bool {
+    s.can_publish && row.stage == .Ask && row.job.fails.is_empty() && !s.waiting && !s.gating && !s.asked
+}
+
+priv fn decision_rows(s: Desk, row: Row, width: f32, mut v: ui.View<Action>) {
+    let j = row.job
+    if !j.asks.is_empty() { section(mut v,s.print,"approvals","Approval requests",width) }
+    for i in 0..j.asks.len() {
+        let item = j.asks[i]
+        let done = approved(j,item)
+        prose(s,mut v,"criterion$i",item,if done { moss() } else { grey(230) })
+        if done { label(mut v,"accepted$i","Approved for this round") }
+        else if can_approve(s,row) {
+            v.row("accept$i",ui.Box {}) { mut v => action(mut v,s.print,"accept","Approve item",false,.ApproveItem(item.clone(),j.review_round)) }
+        }
+    }
+}

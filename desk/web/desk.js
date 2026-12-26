@@ -65,7 +65,7 @@ function pictures() {
 
 // ---- The message field
 
-let chat = null, composing = false, fieldWidth = 0
+let chat = null, composing = false, fieldWidth = 0, paste = null
 
 /// How high the field wants to be for all its lines to show.
 function wanted() {
@@ -79,6 +79,22 @@ function typed() {
   give('desk_type', field.value, wanted())
   send()
 }
+field.addEventListener('paste', event => {
+  const file = Array.from(event.clipboardData?.files ?? []).find(f => f.type === 'image/png')
+  if (!file) return
+  event.preventDefault()
+  paste?.abort()
+  if (file.size > 4194304) { give('desk_paste', ''); send(); return }
+  const reader = paste = new FileReader()
+  reader.onload = () => {
+    if (paste !== reader || field.hidden) return
+    give('desk_paste', reader.result.split(',')[1])
+    send()
+  }
+  reader.onerror = () => tell('Could not read the pasted image.')
+  reader.onloadend = () => { if (paste === reader) paste = null }
+  reader.readAsDataURL(file)
+})
 field.addEventListener('input', typed)
 field.addEventListener('compositionstart', () => { composing = true })
 field.addEventListener('compositionend', () => { composing = false })
@@ -91,6 +107,7 @@ field.addEventListener('keydown', e => {
   // On a phone Enter starts a line, because there is no other key for it.
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || finger) return
   e.preventDefault()
+  if (paste) return
   ui.exports.desk_send(ui.handle)
   send()
 })
@@ -102,7 +119,7 @@ field.addEventListener('wheel', e => { if (field.scrollHeight > field.clientHeig
 /// Puts the field where the desk left room for it, with the text that the desk has.
 function placeField(surfaces) {
   const slot = surfaces.find(s => s.slotId === 1 && s.visible)
-  if (!slot) { if (!field.hidden) { field.blur(); field.hidden = true } return }
+  if (!slot) { paste?.abort(); if (!field.hidden) { field.blur(); field.hidden = true } return }
   const [x, y, w, h] = slot.rect
   field.style.transform = `translate(${x}px,${y}px)`
   field.style.width = `${w}px`
@@ -115,6 +132,7 @@ function placeField(surfaces) {
   const now = JSON.parse(text('desk_typed'))
   field.placeholder = now.hint
   const moved = now.chat !== chat
+  if (moved) paste?.abort()
   chat = now.chat
   const other = !composing && field.value !== now.text
   if (other) field.value = now.text
@@ -179,6 +197,7 @@ async function look() {
 async function carry() {
   const order = text('desk_order')
   if (!order) return
+  paste?.abort()
   let note
   try {
     const r = await ask('/api/do', order)
@@ -194,7 +213,7 @@ async function carry() {
 
 const newer = reloader(BUILD, {
   // Nothing in the middle of an order or of a letter.
-  keep: () => composing || broken ? '' : text('desk_keep'),
+  keep: () => paste || composing || broken ? '' : text('desk_keep'),
   restore: kept => give('desk_restore', kept),
   field,
 })
@@ -208,6 +227,14 @@ function paint(ctx, frame, width, height, scale) {
   const { surfaces } = frame
   queueMicrotask(() => {
     if (broken) return
+    let changed = false
+    for (;;) {
+      const photo = bytes('desk_photo')
+      if (!photo.length) break
+      paintArt.photo(photo)
+      changed = true
+    }
+    if (changed) return send()
     const was = field.hidden
     placeField(surfaces)
     carry()

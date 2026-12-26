@@ -119,9 +119,9 @@ pub fn Stage.halted(s: Stage) -> bool {
 pub fn Stage.waiting(s: Stage) -> bool { s == .Ready || s == .Ask }
 
 @derive(Copy, Eq, std.Json)
-priv enum Kind { Say, Tool, You, Trouble, Answer }
+priv enum Kind { Image, Say, Tool, You, Trouble, Answer }
 @derive(std.Json)
-priv struct Event { priv kind: Kind, priv label: str, priv text: str }
+priv struct Event { priv slot: u64 = 0, priv kind: Kind, priv label: str, priv text: str, priv markdown: str = "" }
 
 priv fn field(v: std.json.Value, key: str) -> str {
     let .Some(t) = v.get_view(key) else { return "" }
@@ -149,7 +149,12 @@ priv fn purpose(input: std.json.Value) -> str {
     ""
 }
 
-/// Agents write Markdown. Without its stars it reads well enough here.
+/// Keep plain text for matching echoes and repeated answers. Only keep a second
+/// copy for display when removing stars would lose formatting or literal code.
+priv fn original(text: str) -> str { if text.contains("**") { text.trim().clone() } else { "" } }
+
+priv fn event_text(e: Event) -> view str { if e.markdown.is_empty() { e.text } else { e.markdown } }
+
 priv fn plain(text: str) -> str { std.text.replace(text.trim(),"**","") }
 
 /// The result repeats the agent's last words, so it takes their place.
@@ -163,9 +168,30 @@ priv fn ours(said: str) -> bool { said.starts_with("You are making one change to
 
 /// A message to the agent, or one from it.
 priv fn speak(mut out: Vec<Event>, text: str, person: bool) {
-    let said = plain(text)
+    if !person && text.contains(PNG_URL) {
+        let at = 0u64
+        while at < text.len() {
+            let start = text.find_from(PNG_URL,at) ?? break
+            let end = start+PNG_URL.len()
+            while end < text.len() {
+                let c = text.byte(end)
+                if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=') { break }
+                end += 1
+            }
+            let before = text[at..start].clone()
+            if before.ends_with("](") && text[end..text.len()].starts_with(")") {
+                before = before[0..before.rfind("![") ?? before.len()].clone()
+                at = end+1
+            } else { at = end }
+            speak(mut out,before,false)
+            image_event(mut out,text[start+PNG_URL.len()..end].clone(),false)
+        }
+        speak(mut out,text[at..text.len()].clone(),false)
+        return
+    }
+    let said = text.trim()
     if said.is_empty() || person && ours(said) { return }
-    out.push(if person { Event { kind: .You, label: "You", text: said } } else { Event { kind: .Say, label: "Agent", text: said } })
+    out.push(if person { Event { kind: .You, label: "You", text: plain(said), markdown: original(said) } } else { Event { kind: .Say, label: "Agent", text: plain(said), markdown: original(said) } })
 }
 
 /// The text of the parts in `key`.
@@ -191,10 +217,12 @@ priv fn read_codex(v: std.json.Value, mut out: Vec<Event>) {
     let started = method == "item/started"
     if !started && method != "item/completed" { return }
     match field(item,"type") {
-        "agentMessage" => if !started { speak(mut out,field(item,"text"),false) }
-        "userMessage" => if !started { speak(mut out,joined(item,"content"),true) }
+        "agentMessage" => if !started { speak(mut out,field(item,"text"),false); pictures_in(mut out,item,false) }
+        "userMessage" => if !started { speak(mut out,joined(item,"content"),true); pictures_in(mut out,item,true) }
+        "imageGeneration" => if !started { image_event(mut out,field(item,"result"),false) }
         "commandExecution" => if started { out.push(Event { kind: .Tool, label: "Bash", text: head(bare(field(item,"command")),6) }) }
             else if field(item,"status") == "failed" { out.push(Event { kind: .Trouble, label: "Failed", text: head(field(item,"aggregatedOutput"),5) }) }
+            else { tool_images(mut out,field(item,"aggregatedOutput")) }
         "fileChange" => if !started && item.get_view("changes") is .Some(.List { items }) {
             for i in 0..items.len() { let path = field(items[i],"path"); out.push(Event { kind: .Tool, label: "Edit", text: std.text.strip_prefix(path,"/work/") ?? path }) }
         }
@@ -211,10 +239,13 @@ priv fn read_pi(kind: str, v: std.json.Value, mut out: Vec<Event>) -> bool {
             if name.len() > 1 { label.push(name[1..name.len()].clone()) }
             if v.get_view("args") is .Some(args) { out.push(Event { kind: .Tool, label, text: purpose(args) }) }
         }
-        "tool_execution_end" => if yes(v,"isError") && v.get_view("result") is .Some(r) { out.push(Event { kind: .Trouble, label: "Failed", text: head(joined(r,"content"),5) }) }
+        "tool_execution_end" => if v.get_view("result") is .Some(r) {
+            if yes(v,"isError") { out.push(Event { kind: .Trouble, label: "Failed", text: head(joined(r,"content"),5) }) }
+            else { pictures_in(mut out,r,false); tool_images(mut out,joined(r,"content")) }
+        }
         "message_end" => if v.get_view("message") is .Some(m) {
             let role = field(m,"role")
-            if role == "user" || role == "assistant" { speak(mut out,joined(m,"content"),role == "user") }
+            if role == "user" || role == "assistant" { speak(mut out,joined(m,"content"),role == "user"); pictures_in(mut out,m,role == "user") }
             if !field(m,"errorMessage").is_empty() { out.push(Event { kind: .Trouble, label: "Error", text: field(m,"errorMessage") }) }
         }
         _ => return false
@@ -233,7 +264,8 @@ priv fn read_line(line: str, mut out: Vec<Event>) {
     if kind == "result" {
         let ok = !yes(v,"is_error") && field(v,"subtype") == "success"
         let said = field(v,"result")
-        add(mut out,Event { kind: if ok { .Answer } else { .Trouble }, label: if ok { "Done" } else { "Error" }, text: if said.is_empty() { field(v,"subtype") } else { plain(said) } })
+        if said.contains(PNG_URL) { speak(mut out,said,false); return }
+        add(mut out,Event { kind: if ok { .Answer } else { .Trouble }, label: if ok { "Done" } else { "Error" }, text: if said.is_empty() { field(v,"subtype") } else { plain(said) }, markdown: original(said) })
         return
     }
     if kind != "assistant" && kind != "user" { return }
@@ -243,18 +275,18 @@ priv fn read_line(line: str, mut out: Vec<Event>) {
         let part = items[i]
         match field(part,"type") {
             "text" => {
-                let said = plain(field(part,"text"))
-                if said.is_empty() { continue }
-                if kind == "assistant" { out.push(Event { kind: .Say, label: "Agent", text: said }) }
-                else if yes(v,"isReplay") && !ours(said) {
-                    out.push(Event { kind: .You, label: "You", text: said })
-                }
+                if kind == "assistant" || yes(v,"isReplay") { speak(mut out,field(part,"text"),kind == "user") }
             }
+            "image" => if kind == "assistant" || yes(v,"isReplay") { image_part(mut out,part,kind == "user") }
             "tool_use" => if part.get_view("input") is .Some(input) {
                 out.push(Event { kind: .Tool, label: field(part,"name"), text: purpose(input) })
             }
             "tool_result" => if yes(part,"is_error") {
                 out.push(Event { kind: .Trouble, label: "Failed", text: head(field(part,"content"),5) })
+            } else {
+                pictures_in(mut out,part,false)
+                tool_images(mut out,field(part,"content"))
+                tool_images(mut out,joined(part,"content"))
             }
             _ => {}
         }
@@ -352,4 +384,40 @@ test "the logs of Codex and pi read like any other" {
 test "an old record still opens" {
     let j = std.json.decode<Job>(r#"{"id":"a","repo":"r","base":"b","task":"t","status":"failed","why":"","branch":"","commit":"","cost_usd":0.1,"turns":2}"#)?
     assert j.started == 0 && j.fails.is_empty() && dollars(j.cost_usd) == "$$0.10" && span(61) == "1 min 1 s"
+}
+
+priv fn image_event(mut out: Vec<Event>, data: str, person: bool) {
+    let image = if data.len() <= 5_592_408 && data.starts_with("iVBORw0KGgo") { data.clone() } else { "" }
+    out.push(Event { kind: .Image, label: if person { "You" } else { "Agent" }, text: image })
+}
+
+priv fn image_part(mut out: Vec<Event>, part: std.json.Value, person: bool) {
+    let url = field(part,"url")
+    if url.starts_with(PNG_URL) { image_event(mut out,url[PNG_URL.len()..url.len()].clone(),person); return }
+    if part.get_view("source") is .Some(source) {
+        if field(source,"media_type") == "image/png" && field(source,"type") == "base64" { image_event(mut out,field(source,"data"),person) }
+    } else if field(part,"mimeType") == "image/png" { image_event(mut out,field(part,"data"),person) }
+}
+
+priv fn pictures_in(mut out: Vec<Event>, message: std.json.Value, person: bool) {
+    let .Some(.List { items }) = message.get_view("content") else { return }
+    for i in 0..items.len() {
+        if field(items[i],"type") == "image" { image_part(mut out,items[i],person) }
+    }
+}
+
+priv fn tool_images(mut out: Vec<Event>, output: str) {
+    if !output.contains("altar-image:") { return }
+    for line in output.lines() {
+        let data = std.text.strip_prefix(line,"altar-image:") ?? continue
+        image_event(mut out,data.trim(),false)
+    }
+}
+
+test "inline PNGs keep Markdown and plain text on both sides" {
+    let events: Vec<Event> = []
+    speak(mut events,"**Before** ![preview](data:image/png;base64,iVBORw0KGgo=) **After**",false)
+    assert events.len() == 3 && events[1].kind == .Image
+    assert events[0].text == "Before" && event_text(events[0]) == "**Before**"
+    assert events[2].text == "After" && event_text(events[2]) == "**After**"
 }
