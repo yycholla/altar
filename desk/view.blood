@@ -759,6 +759,7 @@ priv fn recent(rows: Vec<Row>) -> Vec<str> {
 }
 
 priv fn draw(s: Desk, mut v: ui.View<Action>) {
+    if !s.page { v.key(.Hotkey { id: 1 },ui.Mods {},.ContextClick) }
     v.stack("all",ui.Box { w: .Fill, h: .Fill }) { mut v => desk_view(s,mut v); menu_view(s,mut v) }
 }
 

@@ -166,6 +166,7 @@ priv fn take(mut s: Desk, look: Look) {
         while at < s.rows.len() && (s.rows[at].job.started > job.started || s.rows[at].job.started == job.started && s.rows[at].job.id < job.id) { at += 1 }
         place(mut s.rows,at,Row { stage: stage_of(job,seen.alive), job })
     }
+    if s.menu == CHAT_MENU && context_row(s).is_none() { s.menu = NONE }
     if !look.note.is_empty() { s.note = look.note.clone() }
     if !look.menu.is_empty() && asked(s) == (look.menu.clone(),look.repo.clone()) { s.offers = look.offers.clone() }
     if !look.known.is_empty() && look.known != s.known_mark { s.known = look.agents.clone(); s.known_mark = look.known.clone() }

@@ -362,3 +362,12 @@ pub fn desk_photo(handle: u64, mut out: [u8]) -> u32 {
     }
     0
 }
+
+@export("desk_context")
+pub fn desk_context(handle: u64, x: f32, y: f32) -> bool {
+    let .Some(p) = std.hot.try_box_take<Page>(handle) else { return false }
+    defer { std.hot.box_put<Page>(handle,move p) }
+    if !context_click(mut p.desk,p.surface.win,x,y) { return false }
+    wake(mut p)
+    true
+}

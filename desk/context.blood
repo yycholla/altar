@@ -1,0 +1,78 @@
+namespace desk
+
+priv fn sidebar_chats() -> ui.Id { ui.key("all").child("desk").child("side").child("chats") }
+
+/// A refresh can reorder the chats or replace a conversation's last job.
+priv fn context_row(s: Desk) -> Option<u64> {
+    if s.menu == CHAT_MENU {
+        for i in visible_chats(s,s.archive) { if s.rows[i].job.id == s.context_job { return .Some(i) } }
+    }
+    .None
+}
+
+/// Only the visible part of a scrolled row belongs to the chat.
+priv fn context_click(mut s: Desk, w: ui.Scene<Action>, x: f32, y: f32) -> bool {
+    let was = s.menu == CHAT_MENU
+    if was { s.menu = NONE }
+    if s.menu != NONE { return false }
+    let list = sidebar_chats()
+    if w.rect_of(list) is .Some(area) && area.contains(x,y) {
+        for i in visible_chats(s,s.archive) {
+            let id = s.rows[i].job.id
+            if w.rect_of(list.child("chat$id")) is .Some(r) && r.contains(x,y) {
+                s.context_job = id.clone()
+                s.spot = ui.Rect { x, y, w: 0.0, h: 0.0 }
+                s.menu = CHAT_MENU
+                return true
+            }
+        }
+    }
+    was
+}
+
+priv fn chat_menu(s: Desk, mut v: ui.View<Action>) {
+    let .Some(i) = context_row(s) else { return }
+    let r = s.rows[i]
+    let id = r.job.id
+    let repo = r.job.repo
+    let tall: f32 = if small(mut v) { 44.0 } else { 34.0 }
+    let width = std.num.min(210.0,v.width()-16.0)
+    let left = std.num.max(8.0,std.num.min(s.spot.x,v.width()-width-8.0))
+    let top = std.num.max(8.0,std.num.min(s.spot.y,v.height()-3.0*tall-28.0))
+    popup(mut v,width,left,top,0.0,false) { mut v =>
+        chat_item(mut v,"open","Open chat",tall,.Open(id.clone()))
+        if !repo.is_empty() {
+            let all = s.filter_repo == repo
+            chat_item(mut v,"filter",if all { "Show all projects" } else { "Only this project" },tall,.Choose(FILTER,if all { "" } else { repo.clone() }))
+        }
+        if can_archive(s,r) && !s.waiting {
+            chat_item(mut v,"archive",if r.job.archived { "Restore" } else { "Archive" },tall,.ArchiveChat(id.clone()))
+        }
+    }
+}
+
+priv fn chat_item(mut v: ui.View<Action>, key: str, label: str, tall: f32, move msg: Action) {
+    let style = v.style(ui.Style { bg: .Some(grey(19)), hover_bg: .Some(grey(42)), pad: ui.Insets.xy(9.0,0.0) })
+    v.row(key,ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, style }) { mut v =>
+        v.text("title",label,ink(mut v,14.0,grey(236)))
+    }
+    v.on_click(move msg)
+}
+
+pub extern service ContextHost {
+    fn window(handle: u64) = "desk_context_window"
+    fn point() -> u64 = "desk_context_point"
+}
+
+priv fn desktop_follow(mut s: Desk, mut w: ui.Scene<Action>) needs { ContextHost } {
+    if s.context_pending {
+        s.context_pending = false
+        let point = ContextHost.point()
+        if point != 0 {
+            let x = ((point-1) >> 32).to_f32()
+            let y = ((point-1) & 0xffffffff).to_f32()
+            let _ = context_click(mut s,w,x,y)
+        }
+    }
+    follow(mut s,mut w)
+}

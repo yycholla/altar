@@ -17,6 +17,7 @@ priv const EFFORT: u64 = 6
 priv const SPEED: u64 = 7
 priv const NAMING: u64 = 8
 priv const FILTER: u64 = 9
+priv const CHAT_MENU: u64 = 10
 
 /// The settings of a new task, with nothing chosen yet.
 priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in [project.clone(),"","2","30","","claude","",""]] }
@@ -231,6 +232,7 @@ priv fn choose(mut s: Desk, i: u64, value: str) -> Option<Order> {
 }
 
 priv fn menu_view(s: Desk, mut v: ui.View<Action>) {
+    if s.menu == CHAT_MENU { chat_menu(s,mut v); return }
     if s.menu == NONE || s.spot.w <= 0.0 { return }
     let list = choices(s)
     let tall: f32 = if small(mut v) { 44.0 } else { 34.0 }
@@ -240,21 +242,29 @@ priv fn menu_view(s: Desk, mut v: ui.View<Action>) {
     let high = std.num.clamp(want,tall,std.num.max(tall,std.num.min(360.0,(if up { above } else { below })-tall-30.0)))
     let width = std.num.min(std.num.max(s.spot.w,if s.menu == FILTER || s.menu < 2 || s.menu == MODEL || s.menu == AGENT { 340.0 } else { 200.0 }),v.width()-16.0)
     let left = std.num.max(8.0,std.num.min(s.spot.x,v.width()-width-8.0))
+    // A typed number or folder counts on outside click. A search does not.
+    let accept = s.menu == DOLLARS || s.menu == MINUTES || s.menu != FILTER && s.other.value.trim().starts_with("/")
+    popup(mut v,width,left,s.spot.y+s.spot.h+4.0,if up { v.height()-s.spot.y+4.0 } else { 0.0 },accept) { mut v =>
+        menu_rows(s,list,tall,high,mut v)
+    }
+}
+
+priv fn popup(mut v: ui.View<Action>, width: f32, left: f32, top: f32, bottom: f32, accept: bool, rows: |mut ui.View<Action>| -> ()) {
+    let up = bottom > 0.0
     v.stack("menu",ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.key(.Escape,ui.Mods {},.Menu(NONE))
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.rect("back",ui.Box { w: .Fill, h: .Fill, style: clear })
-        // A number or a folder that was typed counts, unless Escape drops it. A search does not.
-        v.on_click(if s.menu == DOLLARS || s.menu == MINUTES || s.menu != FILTER && s.other.value.trim().starts_with("/") { .Typed } else { .Menu(NONE) })
+        v.on_click(if accept { .Typed } else { .Menu(NONE) })
         v.decorative()
         v.col("down",ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.spacer("top",.Fixed(0.0),if up { .Fill } else { .Fixed(s.spot.y+s.spot.h+4.0) })
+            v.spacer("top",.Fixed(0.0),if up { .Fill } else { .Fixed(top) })
             v.row("across",ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 v.spacer("left",.Fixed(left),.Fixed(0.0))
                 let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(grey(19)), border: .Some(grey(58)), border_w: 1.0, shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.5, pad: ui.Insets.all(5.0) })
-                v.col("panel",ui.Box { w: .Fixed(width), h: .Hug, gap: 5.0, style: panel }) { mut v => menu_rows(s,list,tall,high,mut v) }
+                v.col("panel",ui.Box { w: .Fixed(width), h: .Hug, gap: 5.0, style: panel }) { mut v => rows(mut v) }
             }
-            if up { v.spacer("bottom",.Fixed(0.0),.Fixed(v.height()-s.spot.y+4.0)) }
+            if up { v.spacer("bottom",.Fixed(0.0),.Fixed(bottom)) }
         }
     }
 }

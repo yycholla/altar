@@ -964,3 +964,70 @@ test "remote publication requires a preview after local merge" {
         assert !s.starting && s.remote.token.is_empty()
     }
 }
+
+priv fn context_panel() -> ui.Id { ui.key("all").child("menu").child("down").child("across").child("panel") }
+
+test "chat menu archives and restores the clicked chat without switching drafts" {
+    for wide in [1360.0f32,390.0] {
+        for archived in [false,true] {
+            let s = bench("merged","pass")
+            s.list = true
+            s.archive = archived
+            s.draft = lay("unsent",80)
+            s.rows.push(Row { job: Job { id: "b", archived, ..s.rows[0].job.clone() }, stage: .Merged })
+            let book = ui.Scene.open<Action>(512,wide,600.0)
+            defer book.close()
+            let shell = ui.FakeShell {}
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+            let .Some(row) = book.rect_of(sidebar_chats().child("chatb")) else { assert false; return }
+            assert context_click(mut s,book,row.x+row.w-2.0,row.y+10.0)
+            assert s.open == "a" && !s.waiting
+            book.invalidate()
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+            let .Some(item) = book.rect_of(context_panel().child("archive")) else { assert false; return }
+            assert item.x+item.w <= wide && item.y+item.h <= 600.0
+            let (x,y) = (item.x+10.0,item.y+10.0)
+            book.input_with(mut s,.Down { x,y },draw,page_update)
+            book.input_with(mut s,.Up { x,y },draw,page_update)
+            assert s.menu == NONE && s.waiting && s.open == "a" && draft_text(s.draft) == "unsent"
+            assert s.order == Order { verb: if archived { "restore" } else { "archive" }, job: "b" }
+        }
+    }
+}
+
+test "busy chat menu allows filtering and dismisses on escape or outside click" {
+    let s = bench("running","")
+    let book = ui.Scene.open<Action>(512,1360.0,860.0)
+    defer book.close()
+    let shell = ui.FakeShell {}
+    let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+    let .Some(row) = book.rect_of(sidebar_chats().child("chata")) else { assert false; return }
+    assert !context_click(mut s,book,20.0,25.0)
+    for step in 0..3 {
+        assert context_click(mut s,book,row.x+5.0,row.y+10.0)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        assert book.rect_of(context_panel().child("archive")).is_none()
+        if step == 0 { book.input_with(mut s,.Key { key: .Escape },draw,page_update) }
+        else if step == 1 {
+            book.input_with(mut s,.Down { x: 20.0, y: 25.0 },draw,page_update)
+            book.input_with(mut s,.Up { x: 20.0, y: 25.0 },draw,page_update)
+        } else {
+            book.input_with(mut s,.Activate { id: context_panel().child("filter") },draw,page_update)
+            assert s.filter_repo == "/p/thing"
+        }
+        assert s.menu == NONE && !s.waiting
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+    }
+}
+
+test "a stale chat menu cannot archive a hidden or newly busy job" {
+    for busy in [false,true] {
+        let s = bench("merged","pass")
+        s.menu = CHAT_MENU
+        s.context_job = "a"
+        if busy { s.rows[0].stage = .Working } else { s.rows[0].job.archived = true }
+        let _ = page_update(mut s,.ArchiveChat("a"),ui.Cmds.new<Action>())
+        assert !s.waiting && s.menu == NONE
+    }
+}

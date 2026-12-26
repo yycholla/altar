@@ -278,3 +278,12 @@ try {
   newer.rescue()
   tell(`The desk did not start: ${err.message}`)
 }
+
+surface.addEventListener('contextmenu', e => {
+  if (!ui || broken) return
+  const box = surface.getBoundingClientRect()
+  if (ui.exports.desk_context(ui.handle, e.clientX - box.left, e.clientY - box.top)) {
+    e.preventDefault()
+    send()
+  }
+})

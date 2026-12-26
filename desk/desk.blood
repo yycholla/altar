@@ -7,7 +7,7 @@ priv enum Action {
     View(u64), ApprovePr, AskChanges, Annotate(str,u64), SaveRemark, Cancel, Drop(u64), DropNow(u64), Feedback,
     Jump(str,u64), Step(bool), Seen(str), ToggleNav, Sides(u64), Glide(f32), Settle,
     Propose, DecideCriteria(bool), AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
-    ShowArchive, Archive, ClearWorktree, ToggleDefault(str,bool),
+    ContextClick, ShowArchive, Archive, ArchiveChat(str), ClearWorktree, ToggleDefault(str,bool),
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit, PasteImage, RemoveImage,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
@@ -165,6 +165,8 @@ priv struct Desk {
     priv settings: Vec<ui.TextField> = []
     /// The setting whose list is open, or `NONE`, where its field stands and what the disk offers.
     priv menu: u64 = NONE
+    priv context_pending: bool = false
+    priv context_job: str = ""
     priv spot: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     priv offers: Vec<Choice> = []
     /// What is typed under the open list.
@@ -261,6 +263,12 @@ priv fn visible_chats(s: Desk, archive: bool) -> Vec<u64> {
 
 priv fn can_archive(s: Desk, r: Row) -> bool {
     s.can_publish && !r.stage.busy() && r.stage != .Lost && !s.gating && !s.starting
+}
+
+priv fn archive_order(s: Desk, r: Row, clear: bool) -> Option<Order> {
+    if !can_archive(s,r) || s.waiting { return .None }
+    let verb = if clear { "clear-worktree" } else if r.job.archived { "restore" } else { "archive" }
+    .Some(Order { verb, job: r.job.id.clone() })
 }
 
 /// Whether the open job's files are worth another look: an agent works, and someone watches.
@@ -492,13 +500,19 @@ priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) ->
         .DropCriterion => if !s.criteria.is_empty() { s.criteria.truncate(s.criteria.len()-1) }
         .CriterionName(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].name.apply_change(c) }
         .CriterionRun(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].run.apply_change(c) }
+        .ContextClick => s.context_pending = true
         .ShowArchive => { s.archive = !s.archive; s.menu = NONE }
         .ToggleDefault(key,on) => return .Some(Order { verb: "set", key, text: if on { "on" } else { "off" }, repo: s.scope.clone() })
+        .ArchiveChat(id) => {
+            let target = context_row(s)
+            s.menu = NONE
+            let .Some(i) = target else { return .None }
+            if s.rows[i].job.id != id { return .None }
+            return archive_order(s,s.rows[i],false)
+        }
         .Archive | .ClearWorktree => {
             let .Some(r) = current(s) else { return .None }
-            if !can_archive(s,r) || s.waiting { return .None }
-            let verb = if clear { "clear-worktree" } else if r.job.archived { "restore" } else { "archive" }
-            return .Some(Order { verb, job: s.open.clone() })
+            return archive_order(s,r,clear)
         }
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
         .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1); settle_soon(mut cmds) }
@@ -821,7 +835,7 @@ priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs
 priv fn follow(mut s: Desk, mut w: ui.Scene<Action>) {
     select_text(mut s.selection,mut w)
     if !s.page && w.rect_of(main_id()) is .Some(r) { s.cols = letters(r.w) }
-    if s.menu != NONE { for id in field_ids(s.menu) { if w.rect_of(id) is .Some(r) { s.spot = r } } }
+    if s.menu != NONE && s.menu != CHAT_MENU { for id in field_ids(s.menu) { if w.rect_of(id) is .Some(r) { s.spot = r } } }
     if writing(s) && !s.page && w.rect_of(lines_id(s)) is .Some(r) {
         let cols = std.num.max(8,((r.w-16.0)/LETTER).to_u64())
         if cols != s.remark_cols { s.remark_cols = cols; s.remark = lay(draft_text(s.remark),cols) }
@@ -841,20 +855,24 @@ priv fn follow(mut s: Desk, mut w: ui.Scene<Action>) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, Grammar } {
+    provide { std.sys.Host, ui.WindowHost, Grammar, ContextHost } {
         let .Some(state) = prepare() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
         let args = std.os.args()
         if args.len() > 0 && args[0] != "new" { open_job(mut state,args[0]); let _ = refresh(mut state) }
+        // Wayland installs the pointer listener during open.
+        ContextHost.window(1)
         let window = ui.Window.open(1360.0,860.0,"Altar",.Dark,.Standard { min_w_pt: 960.0, min_h_pt: 580.0 })
         if !window.is_open() { std.sys.Stdio.eprintln("the window did not open"); return 2 }
         defer window.close()
+        ContextHost.window(window.host_handle())
+        defer ContextHost.window(0)
         state.print = print_kit() { move pixels, w, h => window.upload_image(pixels,w,h) }
         let home = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
         let _ = window.font(ui.FACE_USER,"$home/desk/assets/openmono-kinky-400.ttf",0u8)
         let _ = window.font(ui.FACE_USER+1,"$home/desk/assets/openmono-cond-500.ttf",1u8)
         let scene = ui.Scene.open<Action>(512,1360.0,860.0)
         scene.later.push(ui.engine.Later<Action> { due_ns: 0, msg: .Beat(0) })
-        window.run_hooked(mut scene,mut state,16,draw,update,follow,upload_photos)
+        window.run_hooked(mut scene,mut state,16,draw,update,desktop_follow,upload_photos)
         0
     }
 }

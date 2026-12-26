@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <tree_sitter/api.h>
+// This translation unit is linked into the native desk by the package manifest.
+#include "context.h"
 
 const TSLanguage *tree_sitter_blood(void), *tree_sitter_typescript(void), *tree_sitter_tsx(void), *tree_sitter_json(void);
 
