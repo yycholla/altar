@@ -743,3 +743,56 @@ test "gate offers each access finding to owners and counts only pending approval
         assert verdict(s,s.rows[0]).contains("All items approved")
     }
 }
+
+/// Drafting is a separate new-task action. Only owners may decide the resulting proposal.
+test "a proposal requires a separate decision before work starts" {
+    let s = bench("proposed","")
+    s.open = ""
+    s.draft = lay("fix navigation",60)
+    let cmds = ui.Cmds.new<Action>()
+    let .Some(o) = change(mut s,.Propose,mut cmds) else { assert false; return }
+    assert o.verb == "propose" && o.text == "fix navigation"
+    let args = order_args(o) ?? []
+    assert args[0] == "propose" && args[1] == " fix navigation"
+    s.open = "a"
+    s.rows[0].job.planning = true
+    assert submit(mut s) is .None && change(mut s,.Propose,mut cmds) is .None
+    s.can_publish = false
+    assert change(mut s,.DecideCriteria(true),mut cmds) is .None
+    s.can_publish = true
+    let .Some(no) = change(mut s,.DecideCriteria(false),mut cmds) else { assert false; return }
+    assert order_args(no) == .Some(["reject","a"])
+    let .Some(yes) = change(mut s,.DecideCriteria(true),mut cmds) else { assert false; return }
+    assert yes.verb == "implement" && yes.job == "a" && yes.approve
+    assert (order_args(yes) ?? []).contains("--approve")
+    settle(mut s,yes,"")
+    assert s.starting && change(mut s,.DecideCriteria(true),mut cmds) is .None
+}
+
+/// Both layouts show the actual decision controls and a link from the project log.
+test "criteria decisions appear in chat and the dashboard before any implementation" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("proposed","")
+        s.page = true
+        s.rows[0].job.planning = true
+        s.rows[0].job.why = "A person will review: preserves formatting"
+        line_up(mut s)
+        let book = ui.Scene.open<Action>(512,wide,1100.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(main_id().child("composer")) is .None
+        let card = main_id().child("chata").child("thread").child("part0").child("result").child("card").child("copy")
+        for id in [card.child("accept").child("yes"),card.child("decline").child("no")] {
+            let .Some(rect) = book.rect_of(id) else { assert false; return }
+            assert rect.x >= 0.0 && rect.x+rect.w <= wide
+        }
+        s.board = Board { verb: "metrics", repo: "/p" }
+        let o = Order { verb: "metrics", repo: "/p" }
+        settle(mut s,o,r#"{"attempts":0,"planning_sessions":1,"merged":0,"initial_judgments":0,"first_passes":0,"reported_usd":0.25,"unpriced":0,"weeks":[],"costs":[],"actions":[],"proposals":[{"job":"a","task":"Fix it","criteria":["preserves formatting"],"decision":"pending","decided_by":""}]}"#)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let link = main_id().child("boardmetrics:/p").child("proposal0").child("link").child("open")
+        assert book.rect_of(link) is .Some(_)
+    }
+}

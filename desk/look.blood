@@ -81,7 +81,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "add" | "forget" => return if o.text.starts_with("/") { .Some([o.verb.clone(),o.text.clone()]) } else { .None }
         _ => {}
     }
-    if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
+    if !(o.job.is_empty() && (o.verb == "run" || o.verb == "propose") || is_job(o.job)) { return .None }
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
         "comment" => .Some(["comment",o.job.clone()," ${o.text}","--file",o.key.clone(),"--line","${o.line}","--round","${o.round}"])
@@ -111,10 +111,13 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         }
         "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
         "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
-        "run" => {
+        "implement" => if o.approve { .Some(["implement",o.job.clone(),"--approve","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]) } else { .None }
+        "reject" => .Some(["reject",o.job.clone()])
+        "run" | "propose" => {
+            if o.verb == "propose" && (!o.job.is_empty() || !o.spec.is_empty() || !o.image.is_empty()) { return .None }
             if o.text.is_empty() { return .None }
             let task = if o.spec.is_empty() { o.text.clone() } else { "${o.text}\n---altar---\n${o.spec}" }
-            let args: Vec<str> = ["run"," $task","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]
+            let args: Vec<str> = [o.verb.clone()," $task","--budget",o.budget.clone(),"--minutes",o.minutes.clone()]
             let more: Vec<(str,str)> = if o.job.is_empty() { [("--repo",o.repo.clone()),("--base",o.base.clone()),("--agent",o.agent.clone()),("--model",o.model.clone()),("--effort",o.effort.clone()),("--speed",o.speed.clone())] } else { [("--after",o.job.clone())] }
             for (name,value) in more { if !value.is_empty() { args.push(name.clone()); args.push(value.clone()) } }
             .Some(args)

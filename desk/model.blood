@@ -17,6 +17,7 @@ priv struct Job {
     priv review_round: u64 = 0, priv reviews: Vec<Review> = [],
     priv changes: Option<Changes> = .None, priv archived: bool = false, priv worktree: bool = false,
     priv deliveries: Vec<Delivery> = [],
+    priv planning: bool = false,
     priv review_report: str = "",
     priv unstable: Vec<str> = [],
     priv first_outcome: str = "", priv repair: bool = false, priv approval_reason: str = "",
@@ -79,11 +80,14 @@ priv struct GateReport {
 
 /// Where a job stands, as a person would say it.
 @derive(Copy, Eq)
-pub enum Stage { Working, Judging, Ready, Ask, Refused, Merged, Failed, Stopped, Unchanged, Lost, Unjudged }
+pub enum Stage { Proposed, Approved, Rejected, Working, Judging, Ready, Ask, Refused, Merged, Failed, Stopped, Unchanged, Lost, Unjudged }
 
 /// `alive` says whether the job's process still runs.
 priv fn stage_of(j: Job, alive: bool) -> Stage {
     match j.status {
+        "proposed" => .Proposed
+        "approved" => .Approved
+        "rejected" => .Rejected
         "running" => if alive { .Working } else { .Lost }
         "merging" | "judging" => if alive { .Judging } else { .Lost }
         "committed" => match j.outcome { "pass" => .Ready, "ask" => .Ask, "fail" => .Refused, _ => .Unjudged }
@@ -96,6 +100,7 @@ priv fn stage_of(j: Job, alive: bool) -> Stage {
 
 pub fn Stage.name(s: Stage) -> str {
     match s {
+        .Proposed => "Review criteria", .Approved => "Criteria approved", .Rejected => "Criteria rejected",
         .Working => "Working", .Judging => "At the gate", .Ready => "Ready to merge", .Ask => "Needs your approval",
         .Refused => "Failed the gate", .Merged => "Merged", .Failed => "Agent failed", .Stopped => "Stopped",
         .Unchanged => "Nothing changed", .Lost => "Interrupted", .Unjudged => "Not judged",
@@ -106,7 +111,7 @@ pub fn Stage.name(s: Stage) -> str {
 priv const STEPS: [str; 5] = ["Task", "Agent", "Commit", "Gate", "Merge"]
 pub fn Stage.reached(s: Stage) -> u64 {
     match s {
-        .Working | .Failed | .Stopped | .Unchanged | .Lost => 1
+        .Proposed | .Approved | .Rejected | .Working | .Failed | .Stopped | .Unchanged | .Lost => 1
         .Judging | .Refused | .Unjudged => 3
         .Ready | .Ask | .Merged => 4
     }

@@ -20,7 +20,8 @@ priv fn requirements(rows: Vec<Criterion>) -> str {
 
 priv fn criteria_editor(s: Desk, width: f32, mut v: ui.View<Action>) {
     v.row("criteria",ui.Box { w: .Fixed(width), gap: 8.0 }) { mut v =>
-        action(mut v,s.print,"add","+ Acceptance criterion",false,.AddCriterion)
+        action(mut v,s.print,"add","+ Criterion",false,.AddCriterion)
+        if s.criteria.is_empty() && s.image.is_empty() && !s.starting && !s.waiting { action(mut v,s.print,"draft","Draft criteria",false,.Propose) }
         if !s.criteria.is_empty() { action(mut v,s.print,"remove","Remove last",false,.DropCriterion) }
     }
     if s.criteria.is_empty() { return }

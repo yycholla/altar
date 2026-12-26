@@ -119,7 +119,13 @@ Additional root limits default to zero, which disables them.
 
 ## Task acceptance
 
-On the desk's new task screen, choose **+ Acceptance criterion** for each requirement. Enter the behavior and an optional command. A blank command requests human review. Clear both fields to omit a row. The JSON specification below also supports path restrictions, repairs and independent review. Use one input method per task.
+For a new text task, type the first prompt and choose **Draft criteria** to have the selected agent propose acceptance criteria. **Send** still starts work directly. The planner sees the base checkout and task. Altar discards its edits and accepts only one to eight short manual review items. No implementation starts until an owner chooses **Approve and start**. **Reject criteria** ends the proposal without starting work.
+
+The CLI offers the same choice. Run `altar propose "Add quiet mode"` and read the criteria and job ID. A valid proposal exits with code 3 while awaiting a decision. Run `altar implement JOB --approve` or `altar reject JOB`. Each proposal takes one decision. If the base moved, reject the proposal and draft another. Planning and implementation are separate jobs with their own time and spending limits. Implementation starts from the original prompt and approved criteria. The gate still requires a human to review the result before merging.
+
+The dashboard shows pending, approved and rejected totals. Its approval rate uses decided proposals only. Open a project's **Quality** tab for the prompt, criteria and decision on each proposal. Both `altar dashboard` and `altar metrics` include the `proposals` log with job IDs, reviewer names and timestamps. Planning contributes to reported spending and token totals and is counted separately from implementation attempts.
+
+To supply your own criteria, choose **+ Criterion** for each requirement. Enter the behavior and an optional command. A blank command requests human review. Clear both fields to omit a row. The JSON specification below also supports path restrictions, repairs and independent review. Use one input method per task.
 
 Gate JSON includes a `criteria` array. Each entry gives the name, state, command, explanation and available output. Scope lists changed paths. Automated checks retain the last 500 bytes per output stream, and appear as skipped when compilation prevents execution. Manual review stays in the `ask` state until the merge decision, which is stored separately.
 

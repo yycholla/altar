@@ -13,11 +13,13 @@ pub struct Job {
     pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
     pub first_outcome: str = "", pub first_judged_at: u64 = 0,
     pub last_outcome: str = "", pub changed_verdicts: u64 = 0,
+    pub planning: bool = false, pub proposal: str = "",
+    pub decided_at: u64 = 0, pub decided_by: str = "",
     pub repair: bool = false,
     pub review_report: str = "",
     pub spec: str = "",
     pub id: str, pub repo: str, pub base: str, pub task: str,
-    /// `running`, `failed`, `stopped`, `unchanged`, `judging`, `committed` or `merged`.
+    /// `running`, `proposed`, `approved`, `rejected`, `failed`, `stopped`, `unchanged`, `judging`, `committed` or `merged`.
     pub status: str,
     pub why: str, pub branch: str, pub commit: str,
     pub incomplete_cost: bool = false,
@@ -179,17 +181,23 @@ pub fn current_branch(repo: str) -> str needs { std.sys.Process } fails { std.sy
 
 /// Gives `task` to the agent on a copy of `base` and commits what it leaves to a new branch.
 /// Nothing else in `repo` changes.
-pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: str, planning: bool = false) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    if planning && !tools.spec.is_empty() { fail Broken { why: "draft criteria or supply a specification" } }
+    let j = new_task(repo,base,task,tools)?
+    j.planning = planning
+    begin(move j, task, tools, a, state)?
+}
+
+priv fn new_task(repo: str, base: str, task: str, tools: Tools) -> Job needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     // The window reads the record from another folder, so the path has to be whole.
     let root = git(repo, ["rev-parse", "--show-toplevel"])?.trim().clone()
     let commit = commit_id(root, base) catch { GitError { .. } => fail Broken { why: "$root has no branch or commit \"$base\"" }, _ => ? }
     need_blood(root, commit)?
     let _ = combine(policy(tools)?, read_project(gate_file(root, commit)? ?? "{}")?)?
-    let j = Job {
+    Job {
         spec: tools.spec.clone(), id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
-    begin(move j, task, tools, a, state)?
 }
 
 /// Refuses a commit that the gate could never pass, before an agent spends anything on it.
@@ -203,6 +211,7 @@ priv fn need_blood(repo: str, commit: str) needs { std.sys.Process } fails { Git
 pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str, repair: bool = false) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     // A rebase that came to nothing leaves the change it replayed as the work to go on from.
     let old = load_job(state, id)?
+    if old.planning { fail Broken { why: "a proposal requires explicit approval before implementation" } }
     if old.dropped_rebase() { old = load_job(state, old.rebased)? }
     if repair && (old.status != "committed" || old.outcome != "fail" || old.fails.is_empty() || commit_id(old.repo, "refs/heads/${old.into}")? != old.base) {
         fail Broken { why: "repair requires a failed commit on an unchanged base" }
@@ -383,6 +392,7 @@ pub fn tell(state: str, id: str, message: str) needs { std.sys.Fs } fails { std.
 /// Publish the attachment before the inbox entry. Old text-only inboxes keep their format.
 priv fn enqueue(state: str, id: str, message: Message) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let j = load_job(state, id)?
+    if j.planning { fail Broken { why: "draft a new proposal to change the task" } }
     if j.status != "running" { fail Broken { why: "the agent of job $id has finished" } }
     let home = "$state/jobs/$id"
     std.sys.Fs.with_lock("$home/inbox.lock", .Exclusive) {
@@ -472,12 +482,17 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
     let (ready, _) = with_packages(j.repo, j.handed(), j.base, tools)?
     let warm = job_tools(ready, j, dir, false) ?? ready.clone()
     defer release_store(warm)
-    let r = run_agent(warm, a, "$RULES_FOR_AGENT${a.instructions}\n\nThe task:\n\n$prompt\n", dir, home)?
+    let request = if j.planning { proposal_prompt(prompt,a.instructions) } else { "$RULES_FOR_AGENT${a.instructions}\n\nThe task:\n\n$prompt\n" }
+    let r = run_agent(warm, a, request, dir, home)?
     j.cost_usd = r.cost_usd
     j.turns = r.turns
     j.tokens = r.tokens
     j.why = r.why.clone()
     if !r.ok { j.status = if std.sys.Fs.exists("$home/stop")? { "stopped" } else { "failed" }; return }
+    if j.planning {
+        finish_proposal(mut j,r.why)?
+        return
+    }
     let tree = snapshot(j.repo, j.handed(), "$dir/work", ["GIT_INDEX_FILE=$dir/new.index"])?
     if !j.given.is_empty() {
         let left = marked(j.repo, tree)?

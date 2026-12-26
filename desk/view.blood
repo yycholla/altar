@@ -263,6 +263,7 @@ priv fn steps(s: Desk, key: str, events: Vec<Event>, from: u64, to: u64, width: 
 priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Action>) {
     let j = r.job
     let detail = match r.stage {
+        .Proposed | .Approved | .Rejected => j.why.clone(),
         .Ready => "It passed every rule of the gate.",
         .Ask => {
             let pending = j.asks.filter { item => !approved(j,item) }
@@ -281,6 +282,12 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
             v.col("copy",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
                 v.text("stage",std.text.upper(r.stage.name()),ink(mut v,13.0,tone(r.stage)))
                 prose(s,mut v,"detail",detail,grey(201))
+                if last && r.stage == .Proposed && !s.starting && !s.waiting {
+                    if s.can_publish {
+                        v.row("accept",ui.Box {}) { mut v => action(mut v,s.print,"yes","Approve and start",true,.DecideCriteria(true)) }
+                        v.row("decline",ui.Box {}) { mut v => action(mut v,s.print,"no","Reject criteria",false,.DecideCriteria(false)) }
+                    } else { label(mut v,"owner","Waiting for owner approval") }
+                }
                 if j.changes is .Some(c) { v.text_box("size",change_summary(c),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
                 else if last && !s.files.is_empty() && !j.commit.is_empty() { v.text_box("size",diff_size(s.files),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
                 if last && can_archive(s,r) && j.worktree {
@@ -546,7 +553,7 @@ priv fn open_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     rule(mut v,"under",false)
     match s.tab { CHAT => chat(s,r,main,mut v), PR => pull_view(s,r,main,mut v), _ => gate(s,r,main,mut v) }
     complaint(s,main,mut v)
-    if s.tab == CHAT { composer(s,main,if r.stage == .Working { "Tell the agent something" } else { "Ask for something else, or for a correction" },mut v) }
+    if s.tab == CHAT && !r.job.planning { composer(s,main,if r.stage == .Working { "Tell the agent something" } else { "Ask for something else, or for a correction" },mut v) }
 }
 
 /// One of the fields below a new task or in the settings, `wide` points across.

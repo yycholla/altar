@@ -86,6 +86,7 @@ pub fn analyze(mut m: Metrics, j: Job) {
 }
 
 pub fn recommendations(mut m: Metrics) {
+    m.proposals.sort_by() { a,b => if a.proposed_at > b.proposed_at { .Less } else if a.proposed_at < b.proposed_at { .Greater } else { std.text.cmp(a.job,b.job) } }
     suggest_candidate(mut m)
     m.delivery_weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }

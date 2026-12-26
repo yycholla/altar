@@ -66,7 +66,12 @@ priv struct CandidateView {
     priv judged: u64, priv passed: u64, priv priced: u64, priv usd: f64,
 }
 @derive(std.Json)
+priv struct ProposalRecord {
+    priv job: str, priv task: str, priv criteria: Vec<str>, priv decision: str, priv decided_by: str,
+}
+@derive(std.Json)
 priv struct Quality {
+    priv planning_sessions: u64 = 0, priv proposals: Vec<ProposalRecord> = [],
     priv health: Option<HealthView> = .None, priv proved: u64 = 0, priv claims: u64 = 0,
     priv candidates: Vec<CandidateView> = [], priv selection_reason: str = "",
     priv attempts: u64, priv first_passes: u64, priv initial_judgments: u64, priv merged: u64,
@@ -85,6 +90,7 @@ priv struct Cluster { priv name: str, priv attempts: u64 }
 priv struct DeliveryStats { priv start: u64, priv delivered: u64, priv failed: u64, priv reverted: u64, priv timed: u64, priv lead_seconds: u64 }
 @derive(std.Json)
 priv struct Comparison {
+    priv planning_sessions: u64 = 0, priv proposals_pending: u64 = 0, priv proposals_approved: u64 = 0, priv proposals_rejected: u64 = 0,
     priv repo: str, priv attempts: u64, priv merged: u64, priv first_passes: u64, priv initial_judgments: u64,
     priv delivered: u64, priv delivery_failed: u64, priv reverted: u64, priv unpriced: u64, priv reported_usd: f64 = 0.0, priv reported_usd_per_merge: Option<f64>,
 }

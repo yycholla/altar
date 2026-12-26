@@ -180,13 +180,14 @@ priv fn setbacks(failed: u64, reverted: u64) -> str {
     else if failed > 0 { "$failed failed" } else if reverted > 0 { "$reverted reverted" } else { "" }
 }
 
-priv fn sum_up(passes: u64, judged: u64, attempts: u64, merged: u64, delivered: u64, failed: u64, reverted: u64, usd: f64, unpriced: u64) -> Vec<Fact> {
+priv fn sum_up(passes: u64, judged: u64, attempts: u64, merged: u64, delivered: u64, failed: u64, reverted: u64, usd: f64, unpriced: u64, planning: u64) -> Vec<Fact> {
+    let jobs = planning+attempts
     let bad = failed+reverted > 0
     [
         Fact { name: "First pass", value: percent(passes,judged), note: if judged == 0 { "No first verdicts yet" } else { "$passes of $judged judged" } },
         Fact { name: "Merged", value: "$merged", note: "of ${plural(attempts,"attempt")}" },
         Fact { name: "Delivered", value: if delivered == 0 && !bad { "—" } else { "$delivered" }, note: if bad { setbacks(failed,reverted) } else if delivered == 0 { "None recorded" } else { "None failed or reverted" }, bad },
-        Fact { name: "Reported spend", value: if unpriced == attempts { "—" } else { dollars(usd) }, note: if unpriced == 0 { "Every attempt priced" } else { "$unpriced of $attempts unpriced" } },
+        Fact { name: "Reported spend", value: if unpriced == jobs { "—" } else { dollars(usd) }, note: if unpriced == 0 { "Every job priced" } else { "$unpriced of $jobs unpriced" } },
     ]
 }
 
@@ -197,13 +198,20 @@ priv fn overview(s: Desk, width: f32, mut v: ui.View<Action>) {
     let (passes,judged,attempts,merged) = (0u64,0u64,0u64,0u64)
     let (delivered,failed,reverted,unpriced) = (0u64,0u64,0u64,0u64)
     let usd: f64 = 0.0
+    let planning = 0u64
+    let (pending,approved,rejected) = (0u64,0u64,0u64)
     for r in rows {
+        planning += r.planning_sessions
+        pending += r.proposals_pending
+        approved += r.proposals_approved
+        rejected += r.proposals_rejected
         passes += r.first_passes; judged += r.initial_judgments; attempts += r.attempts; merged += r.merged
         delivered += r.delivered; failed += r.delivery_failed; reverted += r.reverted; unpriced += r.unpriced
         usd += r.reported_usd
     }
     if rows.is_empty() { prose(s,mut v,"empty","No finished jobs yet. Run a task to see its results here.",grey(195)) }
-    else { figures(mut v,sum_up(passes,judged,attempts,merged,delivered,failed,reverted,usd,unpriced),width) }
+    else { figures(mut v,sum_up(passes,judged,attempts,merged,delivered,failed,reverted,usd,unpriced,planning),width) }
+    proposal_summary(s,pending,approved,rejected,mut v)
     part(mut v,"projects","Projects","")
     let table = width >= 760.0
     if table && !rows.is_empty() { column_names(mut v,"",[("First pass",190.0),("Merged",90.0),("Delivered",150.0),("Cost per merge",130.0)],20.0,10.0) }
@@ -239,7 +247,7 @@ priv fn project_title(repo: str, room: f32, mut v: ui.View<Action>) {
 
 priv fn price_of(p: Comparison) -> str {
     // Without a single price the sum is zero, which is not what a merge costs.
-    if p.unpriced == p.attempts { return "—" }
+    if p.unpriced == p.attempts+p.planning_sessions { return "—" }
     if p.reported_usd_per_merge is .Some(n) { dollars(n) } else { "—" }
 }
 
@@ -359,9 +367,33 @@ priv fn other_steps(q: Quality) -> Vec<str> {
     }
 }
 
+priv fn proposal_summary(s: Desk, pending: u64, approved: u64, rejected: u64, mut v: ui.View<Action>) {
+    let total = pending+approved+rejected
+    if total == 0 { return }
+    part(mut v,"proposals","Acceptance criteria","")
+    let rate = percent(approved,approved+rejected)
+    prose(s,mut v,"counts","$total proposals · $pending pending · $approved approved · $rejected rejected\nApproval rate among decisions: $rate",grey(210))
+}
+
 priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
-    if q.attempts == 0 { prose(s,mut v,"empty","No finished jobs for this project yet.",grey(180)); return }
-    figures(mut v,sum_up(q.first_passes,q.initial_judgments,q.attempts,q.merged,q.delivered,q.delivery_failed,q.reverted,q.reported_usd,q.unpriced),width)
+    if !q.proposals.is_empty() {
+        let approved = q.proposals.filter { p => p.decision == "approved" }.len()
+        let rejected = q.proposals.filter { p => p.decision == "rejected" }.len()
+        proposal_summary(s,q.proposals.len()-approved-rejected,approved,rejected,mut v)
+        for i in 0..q.proposals.len() {
+            let p = q.proposals[i]
+            let who = if p.decided_by.is_empty() { "" } else { " by ${p.decided_by}" }
+            v.col("proposal$i",ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(0.0,12.0) }) { mut v =>
+                prose(s,mut v,"status","${capital(p.decision)}$who · ${p.job}",wax())
+                prose(s,mut v,"task",p.task,grey(215))
+                prose(s,mut v,"criteria",listed(p.criteria),grey(175))
+                if s.rows.any({ r => r.job.id == p.job }) { v.row("link",ui.Box {}) { mut v => action(mut v,s.print,"open","Open proposal",false,.Open(p.job.clone())) } }
+            }
+            hairline(mut v,"line$i")
+        }
+    }
+    if q.attempts+q.planning_sessions == 0 { prose(s,mut v,"empty","No finished jobs for this project yet.",grey(180)); return }
+    figures(mut v,sum_up(q.first_passes,q.initial_judgments,q.attempts,q.merged,q.delivered,q.delivery_failed,q.reverted,q.reported_usd,q.unpriced,q.planning_sessions),width)
     if q.health is .Some(h) {
         part(mut v,"health","Project health","")
         datum(mut v,"trend","First pass across two active weeks",if h.trend == "insufficient" { "Not enough data" } else { h.trend.clone() },if h.trend == "down" { accent() } else { grey(210) })

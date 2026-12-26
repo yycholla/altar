@@ -1,0 +1,158 @@
+namespace altar
+
+/// Proposals cannot introduce commands, change scope, or authorize extra agent runs.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Proposal { priv review: Vec<str> }
+
+priv fn proposal_prompt(task: str, instructions: str) -> str {
+    "Draft acceptance criteria for the first task below. Inspect /work for context only. Do not implement the task or edit files. Return only JSON of the form {\"review\":[\"observable behavior\"]}, without Markdown. Give 1 to 8 distinct, concise, single-line criteria a person can verify. Do not include commands or expand the task.\n$instructions\n\nThe task:\n\n$task\n"
+}
+
+priv fn proposed_spec(text: str) -> str fails { Broken } {
+    let p = std.json.decode<Proposal>(text.trim()) catch {
+        std.json.Bad { .. } => fail Broken { why: "expected a JSON proposal containing only review criteria" }
+    }
+    if p.review.is_empty() || p.review.len() > 8 { fail Broken { why: "expected 1 to 8 criteria" } }
+    for item in mut p.review {
+        item = item.trim().clone()
+        if item.len() > 500 || item.contains("\n") || item.contains("\r") || item.contains("\u{1b}") {
+            fail Broken { why: "expected short single-line criteria" }
+        }
+    }
+    let spec = std.json.encode(p)
+    let _ = acceptance(spec)?
+    spec
+}
+
+priv fn finish_proposal(mut j: Job, reply: str) fails { Broken } {
+    j.spec = proposed_spec(reply)?
+    j.why = acceptance(j.spec)?.brief()
+    j.status = "proposed"
+}
+
+/// Serialize with archiving and record one decision even if two clients respond at once.
+priv fn decide_proposal(state: str, id: str, approve: bool) -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Broken } {
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let p = load_job(state,id)?
+        if p.id != id || !p.planning || p.status != "proposed" || proposed_spec(p.spec)? != p.spec {
+            fail Broken { why: "expected a pending criteria proposal" }
+        }
+        p.status = if approve { "approved" } else { "rejected" }
+        p.decided_by = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+        p.decided_at = now()
+        p.save(state)?
+        p
+    }?
+}
+
+/// A separate implementation job starts on the exact base the planner saw.
+priv fn approved_task(id: str, tools: Tools, state: str) -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let old = load_job(state,id)?
+    if !old.planning || old.status != "proposed" { fail Broken { why: "expected a pending criteria proposal" } }
+    let j = new_task(old.repo,old.into,old.task,tools)?
+    if j.base != old.base { fail Broken { why: "the base changed, draft new criteria" } }
+    let p = decide_proposal(state,id,true)?
+    j.proposal = p.id.clone()
+    j.spec = p.spec.clone()
+    j
+}
+
+@derive(std.Json)
+pub struct ProposalRecord {
+    pub job: str, pub task: str, pub criteria: Vec<str>, pub decision: str,
+    pub proposed_at: u64, pub decided_at: u64, pub decided_by: str,
+}
+
+priv fn record_proposal(mut m: Metrics, j: Job) {
+    m.planning_sessions += 1
+    let criteria = std.json.decode<Proposal>(j.spec) ?? return
+    let decision = match j.status {
+        "approved" => { m.proposals_approved += 1; "approved" }
+        "rejected" => { m.proposals_rejected += 1; "rejected" }
+        "proposed" => { m.proposals_pending += 1; "pending" }
+        _ => return
+    }
+    m.proposals.push(ProposalRecord {
+        job: j.id.clone(), task: j.task.clone(), criteria: criteria.review, decision,
+        proposed_at: j.ended, decided_at: j.decided_at, decided_by: j.decided_by.clone(),
+    })
+}
+
+/// The planner may only suggest bounded, distinct manual criteria for a new task.
+test "proposal syntax and commands require an explicit decision" {
+    assert parse(["propose","new task"]) is .Some(_)
+    assert parse(["propose","new task","--after","old"]) is .None
+    assert parse(["propose","new task","--spec","file"]) is .None
+    assert parse(["propose","new task","--approve"]) is .None
+    assert parse(["implement","a"]) is .None
+    assert parse(["implement","a","--approve"]) is .Some(_)
+    assert parse(["reject","a"]) is .Some(_)
+    assert proposal_prompt("original task","local rule").contains("original task")
+    for bad in ["", "{}", r#"{"review":[" "]}"#, r#"{"review":["x"," x "]}"#, r#"{"review":["x\ny"]}"#, r#"{"review":["x"],"checks":[{"name":"x","run":"true"}]}"#] {
+        assert (try proposed_spec(bad)) is .Err(_)
+    }
+}
+
+/// Pending proposals and irreversible decisions must survive reload and never count as merges.
+test "proposal dashboard logs decisions once per task and includes planning costs" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-proposals")?
+        defer t.close_quiet()
+        let state = t.path()
+        let spec = proposed_spec(r#"{"review":[" preserves input ","shows errors"]}"#)?
+        for id in ["a","b","c"] {
+            std.sys.Fs.make_dir_all("$state/jobs/$id")?
+            let j = Job { id: id.clone(), repo: "/p", base: "b", task: "Do work", planning: true,
+                status: "running", branch: "", commit: "", why: "", cost_usd: 0.25, turns: 1, ended: 10 }
+            finish_proposal(mut j,spec)?
+            assert j.why.contains("preserves input") && j.status == "proposed"
+            j.save(state)?
+        }
+        assert dashboard(state)?[0].proposals_pending == 3
+        let a = decide_proposal(state,"a",true)?
+        assert a.status == "approved" && a.spec == spec && a.decided_at > 0
+        let b = decide_proposal(state,"b",false)?
+        assert b.status == "rejected" && b.commit.is_empty()
+        let again: Option<Job> = try decide_proposal(state,"a",false)
+        assert again is .None
+        let m = dashboard(state)?[0]
+        assert m.proposals_approved == 1 && m.proposals_rejected == 1 && m.proposals_pending == 1
+        assert m.proposals.len() == 3 && m.attempts == 0 && m.approvals == 0 && m.reported_usd == 0.75
+        assert m.proposals.any({ p => p.job == "a" && p.criteria == ["preserves input","shows errors"] && p.decision == "approved" })
+        assert metrics(state,"/p")?.proposals_rejected == 1 && metrics(state,"/other")?.proposals.is_empty()
+    }
+}
+
+/// Only an unchanged base may take the original task and manual criteria into implementation.
+test "proposal approval pins the reviewed base and passes the first prompt to a fresh job" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-proposal-base")?
+        defer t.close_quiet()
+        let state = t.path()
+        let repo = "$state/repo"
+        std.sys.Fs.make_dir_all(repo)?
+        let _ = git(repo,["init","-q","-b","main"])?
+        std.sys.write_text("$repo/package.blood","Package { name: \"tiny\" }")?
+        let _ = git(repo,["add","package.blood"])?
+        let commit: Vec<str> = ["-c","user.name=test","-c","user.email=test@example.invalid","-c","commit.gpgsign=false","commit","--allow-empty","-qm","base"]
+        let _ = git(repo,commit)?
+        let .Some(tools) = Tools.find() else { assert false; return }
+        let p = new_task(repo,"main","Fix navigation",tools)?
+        p.planning = true
+        p.id = "plan"
+        finish_proposal(mut p,r#"{"review":["Back restores the previous page"]}"#)?
+        std.sys.Fs.make_dir_all("$state/jobs/plan")?
+        p.save(state)?
+        let _ = git(repo,commit)?
+        let moved: Option<Job> = try approved_task("plan",tools,state)
+        assert moved is .None && load_job(state,"plan")?.status == "proposed"
+        let _ = git(repo,["update-ref","refs/heads/main",p.base.clone()])?
+        let j = approved_task("plan",tools,state)?
+        assert !j.planning && j.proposal == p.id && j.base == p.base && j.start == p.base
+        assert j.task == p.task && j.spec == p.spec && acceptance(j.spec)?.brief().contains("Back restores")
+        assert j.commit.is_empty() && j.branch.is_empty() && j.cost_usd == 0.0
+        let duplicate: Option<Job> = try approved_task("plan",tools,state)
+        assert duplicate is .None
+    }
+}

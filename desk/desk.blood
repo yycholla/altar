@@ -6,7 +6,7 @@ priv enum Action {
     // The pull request: its two views, what is decided and written about it, and the way through its files.
     View(u64), ApprovePr, AskChanges, Annotate(str,u64), SaveRemark, Cancel, Drop(u64), DropNow(u64), Feedback,
     Jump(str,u64), Step(bool), Seen(str), ToggleNav, Sides(u64), Glide(f32), Settle,
-    AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
+    Propose, DecideCriteria(bool), AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
     ShowArchive, Archive, ClearWorktree, ToggleDefault(str,bool),
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit, PasteImage, RemoveImage,
@@ -326,6 +326,7 @@ priv fn setting(s: Desk, i: u64) -> str { s.settings[i].value.trim().clone() }
 
 /// What is typed, as an order: for the agent at work, or for a new one.
 priv fn submit(mut s: Desk) -> Option<Order> {
+    if current(s) is .Some(row) && row.job.planning { return .None }
     let text = message_text(draft_text(s.draft),s.image)
     if text.is_empty() || s.starting || s.waiting { return .None }
     s.note = ""
@@ -366,14 +367,14 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
         s.upstream = std.json.decode<TargetPlan>(note) ?? TargetPlan { summary: note.clone() }
         return
     }
-    if (o.verb == "rebase" || o.verb == "sync") && note.is_empty() && s.open == o.job { s.note = ""; s.starting = true; return }
-    if o.verb != "run" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
+    if (o.verb == "rebase" || o.verb == "sync" || o.verb == "implement") && note.is_empty() && s.open == o.job { s.note = ""; s.starting = true; return }
+    if o.verb != "run" && o.verb != "propose" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
     // The person may have opened another chat or typed on in the meantime.
     s.kept = s.kept.filter { k => k.id != o.job || message_text(k.text,k.image) != o.text || k.image != o.image }
     if o.job.is_empty() && o.spec == requirements(s.criteria) { s.criteria = [] }
     if s.open != o.job { return }
     s.note = ""
-    s.starting = o.verb == "run"
+    s.starting = o.verb == "run" || o.verb == "propose"
     s.sent.push(o.text.clone())
     if s.starting { s.launching_image = o.image.clone() }
     if message_text(draft_text(s.draft),s.image) == o.text && s.image == o.image {
@@ -458,6 +459,19 @@ priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) ->
     match move msg {
         .SelectText(id,event) => s.selection.pending = .Some((id,move event))
         .Beat(_) | .Settle => {}
+        .Propose => {
+            if !s.open.is_empty() || !s.criteria.is_empty() || !s.image.is_empty() { return .None }
+            if draft_text(s.draft).trim().is_empty() { s.note = "Describe the change before asking for criteria."; return .None }
+            let .Some(o) = submit(mut s) else { return .None }
+            o.verb = "propose"
+            return .Some(o)
+        }
+        .DecideCriteria(approve) => {
+            let .Some(row) = current(s) else { return .None }
+            if !s.can_publish || row.stage != .Proposed || s.waiting || s.starting { return .None }
+            return .Some(Order { verb: if approve { "implement" } else { "reject" }, job: s.open.clone(), approve,
+                budget: setting(s,DOLLARS), minutes: setting(s,MINUTES) })
+        }
         .AddCriterion => s.criteria.push(Criterion {})
         .DropCriterion => if !s.criteria.is_empty() { s.criteria.truncate(s.criteria.len()-1) }
         .CriterionName(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].name.apply_change(c) }

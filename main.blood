@@ -1,6 +1,9 @@
 namespace altar
 
 priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
+       altar propose TASK [--base REF] [--repo DIR] [--json] [AGENT...]
+       altar reject JOB [--json]
+       altar implement JOB --approve [--json] [AGENT...]
        altar run TASK [--spec FILE] [--base REF] [--repo DIR] [--json] [AGENT...]
        altar run MESSAGE --after JOB [--json] [AGENT...]
        altar tell JOB MESSAGE [--image-stdin]
@@ -38,6 +41,9 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
 
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
+  propose draft manual acceptance criteria for a new text task and wait for approval
+  implement start the original task with the approved criteria
+  reject  decline a criteria proposal without starting implementation
   run     let an agent do TASK on a new branch, then judge the result.
           Use --base, the configured branch or the checked out branch, in that order.
           With --after, a new agent goes on from the files of a finished job
@@ -130,13 +136,19 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
     }
     if (!a.resolved.is_empty() || a.no_agent) && a.verb != "rebase" { return .None }
     if !a.sync.is_empty() && (a.verb != "rebase" || !a.resolved.is_empty()) { return .None }
-    let verbs: Vec<str> = ["approve-pr","request-changes","delete-comment","pr","queue","queue-check","upstream","retest","rebase", "archive", "restore", "clear-worktree", "comment","approve","reviews","dashboard", "compliance", "adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
+    let verbs: Vec<str> = ["propose","implement","reject","approve-pr","request-changes","delete-comment","pr","queue","queue-check","upstream","retest","rebase", "archive", "restore", "clear-worktree", "comment","approve","reviews","dashboard", "compliance", "adopt", "deploy", "prune", "recipe", "release", "delivery", "metrics", "judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
     if a.image_stdin && a.verb != "run" && a.verb != "tell" { return .None }
     let alone = a.verb == "dashboard" || a.verb == "compliance" || a.verb == "prune" || a.verb == "metrics" || a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
     if a.verb == "recipe" && (a.subject != "postgres" || a.json) { return .None }
     if !verbs.contains(a.verb) || takes_two(a.verb) == a.text.trim().is_empty() || alone != a.subject.trim().is_empty() { return .None }
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.scoped) { return .None }
-    if a.base.is_empty() && a.verb != "run" && a.verb != "policy" { a.base = "main" }
+    if a.verb == "reject" && (a.approve || !a.base.is_empty() || a.scoped) { return .None }
+    if a.verb == "implement" {
+        if !a.approve || !a.base.is_empty() || a.scoped || !a.spec.is_empty() { return .None }
+        a.after = a.subject.clone()
+    }
+    if a.verb == "propose" && (a.approve || !a.spec.is_empty() || a.subject.contains("\n---altar---\n") || a.subject.contains("\n---foundry---\n")) { return .None }
+    if a.base.is_empty() && a.verb != "propose" && a.verb != "run" && a.verb != "policy" { a.base = "main" }
     if a.verb == "run" && !a.after.is_empty() && !a.image_stdin && a.spec.is_empty() && std.text.ascii_lower_str(a.subject.trim()) == "rebase and rerun gate" {
         return .Some(Args { verb: "rebase", subject: a.after.clone(), after: "", ..a.clone() })
     }
@@ -218,15 +230,22 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std
     let repairs = acceptance(tools.spec)?.repairs
     if repairs > 0 && !agent.harness.counts_money() { fail Broken { why: "repairs require a harness that reports spending" } }
     let started = std.sys.Clock.now()
-    let j = if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
-        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !branch.is_empty() { branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state)? }
+    let j = if a.verb == "implement" {
+            let approved = approved_task(a.after,tools,state)?
+            let prompt = approved.task.clone()
+            begin(move approved,prompt,tools,agent,state)?
+        }
+        else if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
+        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !branch.is_empty() { branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state, a.verb == "propose")? }
     let spent = 0.0
     let previous: Option<Verdict> = .None
     loop {
         if !a.json { std.sys.Stdio.write_out(j.describe())? }
         if j.status != "committed" {
+            let pending = j.status == "proposed"
             if a.json { std.sys.Stdio.write_out("${std.json.encode(Report { job: j, verdict: .None })}\n")? }
-            return 5
+            else if pending { std.sys.Stdio.write_out("Approve these criteria and start implementation? Run altar implement ${j.id} --approve to proceed or altar reject ${j.id} to decline.\n")? }
+            return if pending { 3 } else { 5 }
         }
         let v = judge_job(mut j, tools, state)?
         if !a.json { std.sys.Stdio.write_out(describe(v))? }
@@ -322,7 +341,12 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
             std.sys.Stdio.write_out("Merged ${ids.len()} pull requests in order.\n")?
             return 0
         },
-        "run" => return work(request, tools, state)?,
+        "reject" => {
+            let j = decide_proposal(state,a.subject,false)?
+            std.sys.Stdio.write_out(if a.json { "${std.json.encode(j)}\n" } else { j.describe() })?
+            return 0
+        },
+        "run" | "propose" | "implement" => return work(request, tools, state)?,
         "tell" => { enqueue(state, a.subject, Message { text: a.text.clone(), image: request.image })?; return 0 },
         "stop" => { stop(state, a.subject)?; return 0 },
         "diff" => { std.sys.Stdio.write_out(diff(state, a.subject, a.whole)?)?; return 0 },
@@ -572,4 +596,13 @@ test "an image keeps a rebase request in the agent conversation" {
     assert a.verb == "run" && a.after == "old" && a.image_stdin
     assert parse(["rebase","old","--image-stdin"]) is .None
     assert parse(["run","task","--image-stdin","--no-agent"]) is .None
+}
+
+test "proposal and pull request commands keep their own arguments" {
+    assert parse(["propose","fix navigation","--base","dev"]) is .Some(p) && p.base == "dev"
+    assert parse(["implement","plan","--approve"]) is .Some(a) && a.after == "plan"
+    assert parse(["reject","plan"]) is .Some(r) && !r.approve
+    assert parse(["approve-pr","work","--round","2"]) is .Some(pr) && pr.round == "2"
+    assert parse(["request-changes","work","fix tabs","--round","2"]) is .Some(c) && c.text == "fix tabs"
+    assert parse(["delete-comment","work","0","--round","2"]) is .Some(d) && d.text == "0"
 }

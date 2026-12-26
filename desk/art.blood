@@ -14,8 +14,8 @@ priv const PLATES: [Plate; 7] = [.Altar, .Sealed, .Ajar, .Chalice, .Broken, .Snu
 
 priv fn plate_of(s: Stage) -> Plate {
     match s {
-        .Working => .Altar, .Judging => .Sealed, .Ask | .Unjudged => .Ajar, .Ready => .Chalice,
-        .Refused | .Failed => .Broken, .Stopped | .Lost | .Unchanged => .Snuffed, .Merged => .Moonrise,
+        .Working => .Altar, .Judging => .Sealed, .Proposed | .Approved | .Ask | .Unjudged => .Ajar, .Ready => .Chalice,
+        .Refused | .Failed => .Broken, .Rejected | .Stopped | .Lost | .Unchanged => .Snuffed, .Merged => .Moonrise,
     }
 }
 

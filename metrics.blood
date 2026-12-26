@@ -3,6 +3,8 @@ namespace altar
 /// A local snapshot for one repository. Missing historical observations stay out of denominators.
 @derive(std.Json)
 pub struct Metrics {
+    pub planning_sessions: u64 = 0, pub proposals: Vec<ProposalRecord> = [],
+    pub proposals_pending: u64 = 0, pub proposals_approved: u64 = 0, pub proposals_rejected: u64 = 0,
     pub health: ProjectHealth = ProjectHealth {},
     pub candidates: Vec<CandidateStats> = [], pub suggested: Option<CandidateStats> = .None, pub selection_reason: str = "",
     pub clusters: Vec<FailureCount> = [], pub delivery_weeks: Vec<DeliveryWeek> = [],
@@ -20,6 +22,9 @@ pub struct Metrics {
 
 priv fn Metrics.include(mut m: Metrics, j: Job) {
     if j.repo != m.repo || j.working() { return }
+    if j.cost_usd > 0.0 { m.reported_usd += j.cost_usd } else { m.unpriced += 1 }
+    m.tokens += j.tokens
+    if j.planning { record_proposal(mut m,j); return }
     analyze(mut m,j)
     track_health(mut m.health,j)
     m.attempts += 1
@@ -29,8 +34,6 @@ priv fn Metrics.include(mut m: Metrics, j: Job) {
         m.initial_judgments += 1
         if j.first_outcome == "pass" { m.first_passes += 1 }
     }
-    if j.cost_usd > 0.0 { m.reported_usd += j.cost_usd } else { m.unpriced += 1 }
-    m.tokens += j.tokens
     m.changed_verdicts += j.changed_verdicts
     for name in j.unstable { if !m.unstable.contains(name) { m.unstable.push(name.clone()) } }
     for c in j.claims {
