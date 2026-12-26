@@ -388,7 +388,11 @@ If `tailscale serve` asks for root and you can't give it, `desk/door.py 10443 87
 
 A page that is open reloads itself when the server has another build, and comes back with the same chat, tab, settings and unsent text. It waits until nobody types and no order is on its way. While you change the desk, `desk/build watch` makes the page again after every save; a build that fails leaves the last good one in place.
 
-`altar-web` reads the page only when it starts, so something has to restart it. An order that is on its way still finishes. With systemd, beside a `altar-web.service`:
+When systemd starts `altar-web` as a user service, each background job runs in its own user scope. Restarting the web service leaves agents, gates, diagnostic retests, queues and releases running. The new desk reads the same job and gate reports and checks the worker’s PID, boot ID and start time. No need to rejudge after an update. A reboot or a stopped user manager can still interrupt work.
+
+This requires a reachable user manager and `systemd-run` 254 or newer to pass task text literally. If scope creation fails, the desk reports a launch error. Running the web server directly from a shell or using the desktop app still uses `setsid` alone.
+
+`altar-web` reads the page only when it starts, so something has to restart it. With systemd, beside a `altar-web.service`:
 
 ```ini
 # ~/.config/systemd/user/altar-web-new.path

@@ -26,8 +26,8 @@ priv fn working_here(j: Job) -> bool needs { std.sys.Fs } {
 }
 
 /// The part of a gate's report that says whether it is complete.
-@derive(Copy, std.Json)
-priv struct Working { priv began: u64 = 0, priv pid: u64 = 0, priv ended: u64 = 0 }
+@derive(std.Json)
+priv struct Working { priv began: u64 = 0, priv pid: u64 = 0, priv owner: str = "", priv ended: u64 = 0 }
 
 @derive(std.Json)
 priv struct Publication { priv pid: u64, priv owner: str, priv version: str, priv error: str, priv path: str }
@@ -112,7 +112,7 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
                 }
             }
         }
-        out.gating = r.ended == 0 && !owner(r.pid).is_empty()
+        out.gating = r.active()
     }
     for k in 0..want.parts.len() {
         let p = want.parts[k]
@@ -153,8 +153,35 @@ priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.P
     seen.said
 }
 
+/// A session detaches from the terminal. Under systemd the worker also needs
+/// its own cgroup before we acknowledge the order. A scope inherits stdin
+/// (including image uploads), the environment and the launch log.
+priv fn background(program: str, args: Vec<str>, managed: bool, operator: str) -> std.sys.Command {
+    let c = std.sys.command(if managed { "/usr/bin/systemd-run" } else { "/usr/bin/setsid" })
+    if managed {
+        c.args = ["--user","--scope","--quiet","--collect","--expand-environment=no","--","/usr/bin/setsid"]
+        c.timeout_ns = 20_000_000_000
+    }
+    c.args.push("-f")
+    if !operator.is_empty() {
+        c.args.push("/usr/bin/env")
+        c.args.push("ALTAR_OPERATOR=$operator")
+    }
+    c.args.push(program.clone())
+    for a in args { c.args.push(a.clone()) }
+    c.stdout = .Null
+    c.stderr = .Null
+    c
+}
+
+priv fn Working.active(r: Working) -> bool needs { std.sys.Fs } {
+    if r.ended != 0 || r.pid == 0 { return false }
+    let current = owner(r.pid)
+    !current.is_empty() && (r.owner.is_empty() || current == r.owner)
+}
+
 /// Runs `altar` for an order and returns its complaint, or nothing.
-priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
+priv fn carry_out(state: str, program: str, o: Order, operator: str = "", managed: bool = false) -> str needs { std.sys.Fs, std.sys.Process } {
     if o.verb == "runtimes" && o.repo.starts_with("/") { return std.json.encode(read_times(state,o.repo)) }
     let .Some(args) = order_args(o) else { return "altar can't do that" }
     if !o.image.is_empty() && o.verb != "run" && o.verb != "tell" { return "Images require a message." }
@@ -169,32 +196,21 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
     }
     if o.verb == "merge" || o.verb == "remote" || o.verb == "publish-remote" { c.timeout_ns = 180_000_000_000 }
     if o.verb == "deploy" { c.timeout_ns = 180_000_000_000 }
-    if o.verb == "agents" || o.verb == "judge" || o.verb == "retest" || o.verb == "release" {
-        // The answer shows up in the state folder.
-        c = std.sys.command("/usr/bin/setsid")
-        c.args = ["-f",program.clone()]
-        for a in args { c.args.push(a.clone()) }
-        c.stdout = .Null
-        c.stderr = .Null
-    }
     let launch = o.verb == "queue" || o.verb == "propose" || o.verb == "implement" || o.verb == "run" || o.verb == "rebase" || o.verb == "sync" || o.verb == "rejudge"
-    if launch {
-        let log = "$state/launch.log"
-        std.sys.write_text(log,"") catch { std.sys.IoError { path, kind } => return "$path: $kind" }
-        // A session of its own lets the job go on when this program ends.
-        c = std.sys.command("/usr/bin/setsid")
-        c.args = ["-f",program.clone()]
-        for a in args { c.args.push(a.clone()) }
-        if (o.verb == "queue" || o.verb == "implement") && !operator.is_empty() {
-            c.args = ["-f","/usr/bin/env","ALTAR_OPERATOR=$operator",program.clone()]
-            for a in args { c.args.push(a.clone()) }
+    let worker = launch || o.verb == "judge" || o.verb == "retest" || o.verb == "release"
+    if worker || o.verb == "agents" {
+        let who = if o.verb == "queue" || o.verb == "implement" { operator.clone() } else { "" }
+        c = background(program,args,managed && worker,who)
+        if launch {
+            let log = "$state/launch.log"
+            std.sys.write_text(log,"") catch { std.sys.IoError { path, kind } => return "$path: $kind" }
+            c.stderr = .File { path: log }
         }
-        c.stdout = .Null
-        c.stderr = .File { path: log }
     }
     let out = dispatch(c,o) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
     if (o.verb == "remote" || o.verb == "publish-remote" || o.verb == "upstream" || o.verb == "dashboard" || o.verb == "policy" || o.verb == "compliance" || o.verb == "metrics") && out.status == .Code(0) { return out.stdout.clone() }
     if out.status == .Code(0) { return "" }
+    if managed && worker { return "Could not start a separate user scope for altar. Check systemd --user." }
     if launch { return "altar did not start" }
     let why = std.text.strip_prefix(out.stderr.trim(),"altar: ") ?? out.stderr.trim()
     if why.is_empty() { "altar failed" } else { why.clone() }

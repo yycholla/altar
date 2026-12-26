@@ -347,8 +347,14 @@ priv fn stop_report(state: str, id: str, why: str) needs { std.sys.Clock, std.sy
     r.save(path)?
 }
 
-/// Whether a process with this name is an altar, or one from when it was called foundry.
-priv fn is_own(name: str) -> bool { name == "altar" || name == "foundry" }
+/// Older reports only identified the executable. A replaced binary can
+/// still be running, so prefer the worker's boot and start time when known.
+priv fn GateReport.active(r: GateReport) -> bool needs { std.sys.Fs } {
+    if r.ended != 0 || r.pid == 0 { return false }
+    if !r.owner.is_empty() { return owner(r.pid) == r.owner }
+    let name = (std.sys.Fs.read_text("/proc/${r.pid}/comm") ?? "").trim()
+    name == "altar" || name == "foundry"
+}
 
 /// Runs the gate again on the commit of a finished job. The job stays what it is, merged or not,
 /// and only its verdict is replaced.
@@ -357,13 +363,21 @@ pub fn judge_again(state: str, id: str, tools: Tools) -> Verdict needs { std.sys
     if j.working() { fail Broken { why: "job $id is still at work" } }
     if j.commit.is_empty() { fail Broken { why: "job $id has no commit" } }
     if j.status == "committed" { return judge_job(mut j, tools, state)? }
+    // Finished jobs retain their status. Hold a per-job lock from admission
+    // through publication so a reconnect cannot start two writers.
+    std.sys.Fs.with_lock("$state/jobs/$id/gate.lock", .ExclusiveNonBlocking) {
+        judge_finished(state,id,j,tools)?
+    } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail Broken { why: "the gate already judges job $id" },
+        _ => ?,
+    }
+}
+
+priv fn judge_finished(state: str, id: str, j: Job, tools: Tools) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
     let bound = tools.clone()
     bound.spec = j.spec.clone()
     let last = std.json.decode<GateReport>(std.sys.Fs.read_text(report_path(state, id)) ?? "") catch { std.json.Bad { .. } => GateReport {} }
-    // Process numbers are reused, so the name counts too.
-    if last.ended == 0 && last.pid > 0 && is_own((std.sys.Fs.read_text("/proc/${last.pid}/comm") ?? "").trim()) {
-        fail Broken { why: "the gate already judges job $id" }
-    }
+    if last.active() { fail Broken { why: "the gate already judges job $id" } }
     let v = run_gate(j.repo, j.commit, j.base, bound, report_path(state, id), j.review_report) catch {
         GitError { why } | Broken { why } => { stop_report(state, id, why)?; fail Broken { why } },
         std.sys.IoError { path, kind } => { stop_report(state, id, "$path: $kind")?; fail std.sys.IoError { path, kind } },

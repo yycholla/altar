@@ -602,3 +602,36 @@ test "approve exact gate findings in the current review round" {
         assert try { altar.review(state,"one",r)?; false } catch { altar.Broken { .. } => true, _ => ? }
     }
 }
+
+/// A replacement service can recognize a live worker, reject competing
+/// requests, and retry a stale report without losing a merged job's verdict.
+test "gate ownership survives a service restart and rejects duplicate writers" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-gate-owner")?
+        defer t.close_quiet()
+        let state = t.path()
+        std.sys.Fs.make_dir_all("$state/jobs/one")?
+        let j = altar.Job { id: "one", status: "merged", task: "", repo: "$state/missing", base: "base",
+            branch: "altar/one", commit: "head", why: "", cost_usd: 0.0, turns: 0, outcome: "pass" }
+        j.save(state)?
+        let path = altar.report_path(state,"one")
+        let pid = std.sys.Process.pid().to_u64()
+        let r = altar.GateReport { pid, owner: altar.owner(pid), began: 1 }
+        assert !r.owner.is_empty()
+        r.save(path)?
+        assert again(state)?.contains("already judges")
+        assert report(state)?.began == 1
+        r.owner = "previous-boot"
+        r.save(path)?
+        std.sys.Fs.with_lock("$state/jobs/one/gate.lock", .Exclusive) {
+            assert again(state)?.contains("already judges")
+        }?
+        assert report(state)?.owner == "previous-boot"
+        // The missing repository fails before sandbox startup.
+        assert !again(state)?.is_empty()
+        let done = report(state)?
+        assert done.pid == pid && done.owner == altar.owner(pid)
+        assert done.commit == "head" && done.base == "base" && done.ended > 0 && !done.trouble.is_empty()
+        assert altar.load_job(state,"one")?.outcome == "pass"
+    }
+}
