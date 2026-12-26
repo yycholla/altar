@@ -17,6 +17,7 @@ pub struct Rule {
 /// One test of the commit, or one that the commit removed.
 @derive(std.Json)
 pub struct TestRun {
+    pub elapsed_ms: Option<u64> = .None,
     pub description: str = "",
     pub name: str,
     /// `pass`, `fail` or `gone`.

@@ -1189,3 +1189,76 @@ test "a fresh desk recognizes a surviving gate worker" {
         assert !look(state,state,"",w).gating
     }
 }
+
+test "test timings load only matching root tests without bodies and rank zero above missing" {
+    provide { std.sys.MemFs } {
+        let j = bench("merged","pass").rows[0].job.clone()
+        j.commit = "c"
+        std.sys.Fs.make_dir_all("/s/jobs/a")?
+        std.sys.write_text("/s/jobs/a/job.json",std.json.encode(j))?
+        std.sys.write_text("/s/jobs/a/gate.json",r#"{"commit":"c","base":"b","began":1,"ended":3,"pid":4,"tests":[{"name":"other","state":"pass","text":"secret"},{"name":"zero","state":"pass","elapsed_ms":0},{"name":"old","state":"gone"},{"name":"slow","state":"fail"}],"details":[{"name":"blood test · slow","ms":75},{"name":"build · other","ms":100}]}"#)?
+        let o = Order { verb: "test-times", job: "a", repo: j.repo.clone(), key: "c:b:1:4" }
+        let raw = test_samples("/s",o)
+        assert !raw.contains("secret") && !raw.contains("gone")
+        let panel = TestPanel {}
+        load_samples(mut panel,raw)
+        assert panel.rows.len() == 3 && panel.measured == 2 && panel.total == 75
+        assert panel.rows[0].name == "slow" && panel.rows[1].name == "zero" && panel.rows[2].elapsed_ms is .None
+        o.key = "c:b:1:5"
+        assert test_samples("/s",o).contains("Refresh")
+    }
+}
+
+test "test timings expand on demand and profile only the selected gate at both widths" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("merged","pass")
+        s.page = true
+        s.board = Board { verb: "runtimes", repo: "/p/thing" }
+        settle(mut s,Order { verb: "runtimes", repo: "/p/thing" },r#"[{"repo":"/p/thing","id":"a","title":"Build","commit":"abc","report":{"commit":"abc","base":"b","began":1,"pid":4,"ended":3,"wall_ms":900,"timings":[{"name":"blood test","ms":800}]}}]"#)
+        let book = ui.Scene.open<Action>(1024,wide,2400.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let job = main_id().child("boardruntimes:/p/thing").child("job0")
+        let toggle = job.child("testTools").child("toggle")
+        let sample = job.child("sample1")
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        book.input_with(mut s,.Activate { id: job.child("tools").child("profile") },draw,page_update)
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(toggle) is .Some(_) && book.rect_of(sample) is .None
+        book.input_with(mut s,.Activate { id: toggle },draw,page_update)
+        assert s.order.verb == "test-times" && want(s).profile == "a"
+        settle(mut s,s.order.clone(),r#"[{"name":"lib.same","state":"pass","elapsed_ms":100},{"name":"lib.same prefix","state":"fail","elapsed_ms":200}]"#)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let track = sample.child("bar").child("track")
+        let .Some(bg) = book.rect_of(track) else { assert false; return }
+        let .Some(fill) = book.rect_of(track.child("fill")) else { assert false; return }
+        assert fill.w*2.0 == bg.w && bg.x+bg.w <= wide
+        book.input_with(mut s,.Activate { id: sample.child("tools").child("run") },draw,page_update)
+        assert order_args(s.order) == Option.Some(["profile-test","a","lib.same","--gate","abc:b:1:4"])
+        settle(mut s,s.order.clone(),"")
+        let result = TestProfile { job: "a", gate: "stale", name: "lib.same", pid: 2, state: "pass", test_ns: 89000, stages: [PhaseTime { stage: "link", total_ns: 6000000 }] }
+        accept_profile(mut s.board.profile,result,s.now)
+        assert s.board.profile.panel.result.state == "starting"
+        result.gate = "abc:b:1:4"
+        accept_profile(mut s.board.profile,result,s.now)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(sample.child("meter0").child("fill")) is .Some(_)
+        book.input_with(mut s,.Activate { id: toggle },draw,page_update)
+        assert !s.board.profile.panel.open && want(s).profile.is_empty()
+    }
+}
+
+test "timing reads stay local and profiling detaches from the desk" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-desk-profile")?
+        defer t.close_quiet()
+        let read = Order { verb: "test-times", job: "a" }
+        assert carry_out(t.path(),"/usr/bin/false",read,"",true).contains("Refresh")
+        // A detached worker's exit status is independent of the launch status.
+        let run = Order { verb: "profile-test", job: "a", text: "lib.same", key: "abc:b:1:4" }
+        assert carry_out(t.path(),"/usr/bin/false",run).is_empty()
+        assert !std.sys.Fs.exists("${t.path()}/launch.log")?
+    }
+}

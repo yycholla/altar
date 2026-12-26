@@ -35,6 +35,14 @@ priv struct Publication { priv pid: u64, priv owner: str, priv version: str, pri
 /// Looks at the state folder of `altar` for what `want` does not have yet.
 priv fn look(state: str, config: str, program: str, want: Want, managed: bool = false) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
     let out = Look { now: (std.sys.Clock.wall().ns/1_000_000_000).to_u64(), said: std.sys.Fs.read_text("$state/launch.log") ?? "" }
+    if is_job(want.profile) {
+        let raw = std.sys.Fs.read_text("$state/jobs/${want.profile}/profile.json") ?? ""
+        out.profile = std.json.decode<TestProfile>(raw) ?? TestProfile {}
+        if out.profile.state == "run" && (out.profile.owner.is_empty() || owner(out.profile.pid) != out.profile.owner) {
+            out.profile.state = "error"
+            out.profile.said = "Profiling was interrupted."
+        }
+    }
     for entry in std.sys.Fs.list("$state/jobs") ?? [] {
         let stored = std.sys.Fs.read_text("$state/jobs/${entry.name}/job.json") ?? ""
         let job = std.json.decode<Job>(stored) catch { std.json.Bad { .. } => continue }
@@ -180,6 +188,7 @@ priv fn Working.active(r: Working) -> bool needs { std.sys.Fs } {
 
 /// Runs `altar` for an order and returns its complaint, or nothing.
 priv fn carry_out(state: str, program: str, o: Order, operator: str = "", managed: bool = false) -> str needs { std.sys.Fs, std.sys.Process } {
+    if o.verb == "test-times" { return test_samples(state,o) }
     if o.verb == "runtimes" && o.repo.starts_with("/") { return std.json.encode(read_times(state,o.repo)) }
     let .Some(args) = order_args(o) else { return "altar can't do that" }
     if !o.image.is_empty() && o.verb != "run" && o.verb != "tell" { return "Images require a message." }
@@ -195,7 +204,7 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "", manage
     if o.verb == "merge" || o.verb == "remote" || o.verb == "publish-remote" { c.timeout_ns = 180_000_000_000 }
     if o.verb == "deploy" { c.timeout_ns = 180_000_000_000 }
     let launch = o.verb == "queue" || o.verb == "propose" || o.verb == "implement" || o.verb == "run" || o.verb == "rebase" || o.verb == "sync" || o.verb == "rejudge"
-    let worker = launch || o.verb == "judge" || o.verb == "retest" || o.verb == "release"
+    let worker = launch || o.verb == "judge" || o.verb == "profile-test" || o.verb == "retest" || o.verb == "release"
     if worker || o.verb == "agents" {
         let who = if o.verb == "queue" || o.verb == "implement" { operator.clone() } else { "" }
         c = background(program,args,managed && worker,who)

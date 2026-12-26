@@ -7,7 +7,7 @@ namespace desk
 /// which changes it shows already: those of the commit `shown`, or a patch with this `mark`.
 /// `live` asks for the files of an agent that still works.
 @derive(std.Json)
-priv struct Want { priv parts: Vec<Mark> = [], priv shown: str = "", priv live: bool = false, priv mark: str = "",
+priv struct Want { priv profile: str = "", priv parts: Vec<Mark> = [], priv shown: str = "", priv live: bool = false, priv mark: str = "",
     /// The list that is open, `projects`, `branches` or `folders`, and the project or folder that is chosen.
     priv menu: str = "", priv repo: str = "",
     /// What it knows about the programs, as a mark.
@@ -21,6 +21,7 @@ priv struct Mark { priv id: str, priv read: u64 = 0 }
 /// What there is to see. `parts` has only those with something new.
 @derive(std.Json)
 priv struct Look {
+    priv profile: TestProfile = TestProfile {},
     priv can_publish: bool = true, priv publishing: bool = false, priv publication: str = "", priv releases: Vec<str> = [],
     priv now: u64 = 0, priv jobs: Vec<Seen> = [], priv parts: Vec<News> = [],
     /// Whose changes were read, if they were: a commit's, or those of the working agent `live`.
@@ -100,6 +101,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "sync" => if o.text.is_empty() { .None } else { .Some(["rebase",o.job.clone(),"--sync",o.text.clone()]) }
         "rebase" | "rejudge" => .Some([o.verb.clone(),o.job.clone()])
         "stop" => .Some(["stop",o.job.clone()])
+        "profile-test" => if o.text.is_empty() || o.text.starts_with("-") || o.key.is_empty() { .None } else { .Some(["profile-test",o.job.clone(),o.text.clone(),"--gate",o.key.clone()]) }
         "retest" => if o.text.is_empty() || o.text.starts_with("-") { .None } else { .Some(["retest",o.job.clone(),o.text.clone()]) }
         "judge" => .Some(["judge",o.job.clone()])
         "queue" => {
@@ -135,7 +137,8 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
 priv fn want(s: Desk) -> Want {
     let (menu,repo) = asked(s)
     let gate = if s.tab != CHAT && s.board.verb.is_empty() && !s.setup && !s.list { s.open.clone() } else { "" }
-    Want { menu, repo, gate, gated: s.gated.clone(), known: s.known_mark.clone(), parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
+    let profile = if s.board.profile.panel.open { s.board.profile.id.clone() } else { "" }
+    Want { profile, menu, repo, gate, gated: s.gated.clone(), known: s.known_mark.clone(), parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
 }
 
 /// Which list needs the disk, and for which project.
@@ -161,6 +164,7 @@ priv fn place<T>(mut v: Vec<T>, i: u64, move x: T) { v.insert(i,move x) catch { 
 /// Takes in what was seen. Only what is new in it counts, so an answer that comes late does no harm.
 priv fn take(mut s: Desk, look: Look) {
     s.now = look.now
+    accept_profile(mut s.board.profile,look.profile,s.now)
     s.can_publish = look.can_publish
     let stage = if current(s) is .Some(r) { r.stage } else { Stage.Unjudged }
     s.rows.clear()

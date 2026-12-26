@@ -157,6 +157,7 @@ pub fn desk_time(handle: u64, now: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Page>(handle) else { return false }
     defer { std.hot.box_put<Page>(handle,move p) }
     p.desk.now = now
+    accept_profile(mut p.desk.board.profile,TestProfile {},now)
     true
 }
 
