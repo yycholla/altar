@@ -1,0 +1,105 @@
+namespace foundry
+
+/// The verifier is chosen on the host. A project can name functions, never a program.
+pub fn verifier_copy(path: str, dir: str) -> str needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    if !path.starts_with("/") { fail Broken { why: "proofs require an absolute assay_path in the root policy" } }
+    let copy = "$dir/assay"
+    let r = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/install", "-m", "500", "--", path.clone(), copy.clone()]))?
+    if r.status != .Code(0) { fail Broken { why: "cannot copy Assay: ${r.stderr.trim()}" } }
+    let cmd = std.sys.command("/usr/bin/sha256sum")
+    cmd.args = [copy]
+    let hash = std.sys.Process.run_status(cmd)?
+    if hash.status != .Code(0) || hash.stdout.len() < 64 { fail Broken { why: "cannot identify Assay: ${hash.stderr.trim()} (${hash.stdout.len()} bytes)" } }
+    hash.stdout[0..64].clone()
+}
+
+pub fn proof_box(tools: Tools, source: str, program: str, names: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command("/usr/bin/bwrap")
+    c.args = walls(tools)
+    for a in ["--ro-bind", program.clone(), "/assay", "--ro-bind", source.clone(), "/work", "--tmpfs", "/work/.blood", "--chdir", "/work", "/assay"] { c.args.push(a.clone()) }
+    for name in names { c.args.push(name.clone()) }
+    c.timeout_ns = LIMIT_NS
+    c
+}
+
+@derive(std.Json, Eq)
+pub struct Claim { pub function: str, pub status: str, pub detail: str }
+
+/// Assay groups results under each requested name, with unsupported functions first.
+/// Reject incomplete reports, even when the verifier exited successfully.
+pub fn proof_report(run: Run, names: Vec<str>) -> Vec<Claim> fails { Broken } {
+    let bad = Broken { why: "Assay returned an incomplete or inconsistent report: ${run.said()}" }
+    let records: Vec<Claim> = []
+    let seen: Set<str> = Set.new()
+    let current = ""
+    let answered = false
+    let expected: u8 = 0
+    for line in run.out.lines() {
+        if !line.starts_with("  ") {
+            if !current.is_empty() && !answered { fail bad }
+            if !names.contains(line) || !seen.insert(line.clone()) { fail bad }
+            current = line.clone()
+            answered = false
+            continue
+        }
+        if current.is_empty() { fail bad }
+        let row = line.trim()
+        let space = row.find(" ") catch { NotFound { .. } => fail bad }
+        let status = row[0..space].clone()
+        let detail = row[space..row.len()].trim().clone()
+        if detail.is_empty() { fail bad }
+        match status {
+            "UNKNOWN" => expected = 2,
+            "UNPROVED" | "REFUSED" => if expected == 0 { expected = 1 },
+            "proved" | "assumes" => {},
+            _ => fail bad,
+        }
+        if status != "assumes" { answered = true }
+        records.push(Claim { function: current.clone(), status, detail })
+    }
+    if !answered || seen.len() != names.len() || run.code != Option.Some(expected) || !run.err.trim().is_empty() { fail bad }
+    records
+}
+
+pub fn judge_proofs(before: Vec<Claim>, now: Vec<Claim>, mut f: Findings) {
+    let proved: u64 = 0
+    for claim in now {
+        let detail = "Assay ${claim.function}: ${claim.detail}"
+        match claim.status {
+            "REFUSED" => f.fails.push(detail),
+            "UNKNOWN" => f.asks.push("unsupported by $detail"),
+            "UNPROVED" => f.asks.push("unproved by $detail"),
+            "assumes" => if !before.contains(claim) { f.asks.push("new assumption in $detail") },
+            "proved" => proved += 1,
+            _ => f.fails.push("unknown Assay result"),
+        }
+    }
+    for old in before {
+        if old.status == "proved" && !now.contains(old) {
+            f.asks.push("lost proof in ${old.function}: ${old.detail}")
+        }
+    }
+    if proved > 0 { f.passed.push("Assay proved $proved claims") }
+}
+
+/// A proof about a caller assumes the callee's contract. Verify each assumed
+/// function once on the same revision, even when its own source did not change.
+pub fn check_callees(tools: Tools, source: str, program: str, targets: Vec<str>, mut claims: Vec<Claim>) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let seen = targets.clone()
+    let start: u64 = 0
+    while start < claims.len() {
+        let next: Vec<str> = []
+        for i in start..claims.len() {
+            if claims[i].status != "assumes" { continue }
+            let parts = claims[i].detail.split("`")
+            if parts.len() < 3 || !parts[0].is_empty() { fail Broken { why: "unrecognized Assay assumption" } }
+            if !seen.contains(parts[1]) { next.push(parts[1].clone()); seen.push(parts[1].clone()) }
+        }
+        if next.is_empty() { return }
+        validate_targets(seen)?
+        let run = run_all([proof_box(tools, source, program, next)])?
+        if run.is_empty() { fail Broken { why: "missing Assay callee report" } }
+        start = claims.len()
+        for c in proof_report(run[0], next)? { claims.push(c.clone()) }
+    }
+}

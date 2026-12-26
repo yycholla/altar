@@ -1,5 +1,8 @@
 namespace desk
 
+@derive(std.Json)
+priv struct Claim { priv function: str, priv status: str, priv detail: str }
+
 /// What `foundry` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
@@ -7,7 +10,7 @@ priv struct Job {
     priv why: str, priv branch: str, priv commit: str, priv cost_usd: f64, priv turns: u64,
     priv into: str = "", priv pid: u64 = 0, priv started: u64 = 0, priv ended: u64 = 0,
     priv outcome: str = "", priv fails: Vec<str> = [], priv asks: Vec<str> = [],
-    priv passed: Vec<str> = [],
+    priv passed: Vec<str> = [], priv claims: Vec<Claim> = [],
     /// The job that this one goes on from.
     priv after: str = "",
     /// Who did the work. Nothing stands for the program's own choice.

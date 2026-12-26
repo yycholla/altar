@@ -6,7 +6,8 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 - Merge now revalidates the verdict, records the decision and supports rejudging without a new agent. The CLI integration test covers simultaneous merge and rejudge attempts. Test interrupted writes next.
 - Project defaults work in the CLI and desk. The CLI also sets instructions and removes individual overrides. Root checks, guards and requested limits apply across projects. Add an effective policy view and per-field inheritance controls to the desk.
-- Foundry checks its own CLI build alongside desktop and web builds. Reusable project profiles and Assay integration remain ahead.
+- Foundry checks its own CLI build alongside desktop and web builds. Six profiles add entry builds, native and public signature review, guarded paths and shared checks. Full contract comparisons, architecture and performance checks remain open.
+- Assay compares listed functions and their assumed callees, records both reports and binds verdicts to the binary. Changed-function discovery, reverse caller selection, independent referee support and automatic regression test generation remain open.
 
 ## Delivery order
 

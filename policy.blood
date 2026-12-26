@@ -4,6 +4,7 @@ namespace foundry
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Policy {
+    pub assay_path: str = "",
     pub profiles: Vec<str> = [], pub bundles: Vec<Bundle> = [],
     pub checks: Vec<Check> = [], pub guard: Vec<str> = [],
     pub max_minutes: u64 = 1440, pub max_budget: f64 = 1000.0,
@@ -32,7 +33,7 @@ pub fn mandatory(checks: Vec<Check>) fails { Broken } {
 }
 
 pub fn combine(root: Policy, local: Project) -> Project fails { Broken } {
-    let p = Project { checks: root.checks.clone(), guard: root.guard.clone() }
+    let p = Project { prove: local.prove.clone(), checks: root.checks.clone(), guard: root.guard.clone() }
     mandatory(root.checks)?
     conventions(mut p, root, local)?
     for c in local.checks { p.checks.push(c.clone()) }

@@ -467,9 +467,16 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 _ => if r.stage == .Judging { "The gate is testing the commit in a sandbox of its own." } else if r.stage == .Working { "The gate judges the commit when the agent is done." } else { "There is no verdict for this job." }
             }
             prose(mut v,"verdict",verdict,grey(226))
-            if !r.job.passed.is_empty() { prose(mut v,"passed","✓ Passed the project's own checks: ${std.text.join(r.job.passed,", ")}",mint()) }
+            if !r.job.passed.is_empty() { prose(mut v,"passed","✓ ${std.text.join(r.job.passed,", ")}",mint()) }
             for i in 0..r.job.fails.len() { prose(mut v,"fail$i","× ${r.job.fails[i]}",accent()) }
             for i in 0..r.job.asks.len() { prose(mut v,"ask$i","? ${r.job.asks[i]}",grey(249)) }
+            if !r.job.claims.is_empty() {
+                section(mut v,s.print,"proofs","Assay",width)
+                for i in 0..r.job.claims.len() {
+                    let c = r.job.claims[i]
+                    prose(mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { mint() } else { grey(220) })
+                }
+            }
             section(mut v,s.print,"where","Where",width)
             let facts = "project  ${r.job.repo}\ninto     ${if r.job.into.is_empty() { "unknown" } else { r.job.into }}, from ${short(r.job.base)}"
             if !r.job.branch.is_empty() { facts.push("\nbranch   ${r.job.branch}\ncommit   ${short(r.job.commit)}") }

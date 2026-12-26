@@ -22,6 +22,7 @@ pub struct Check {
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Project {
+    pub prove: Vec<str> = [],
     pub profiles: Vec<str> = [],
     pub checks: Vec<Check> = [],
     /// Files and folders that a person has to approve changes to.
@@ -38,6 +39,7 @@ pub fn read_project(text: str) -> Project fails { Broken } {
         },
     }
     valid_profiles(p.profiles)?
+    validate_targets(p.prove)?
     let names: Set<str> = Set.new()
     for c in p.checks {
         if c.name.trim().is_empty() { fail Broken { why: "$GATE_FILE: a check has no name" } }
@@ -85,5 +87,19 @@ pub fn judge_checks(p: Project, runs: Vec<Run>, mut f: Findings) {
         let said = ending(r)
         let line = if said.is_empty() { "${c.name} $why" } else { "${c.name} $why: $said" }
         if c.block { f.fails.push(line) } else { f.asks.push(line) }
+    }
+}
+
+pub fn validate_targets(names: Vec<str>) fails { Broken } {
+    if names.len() > 256 { fail Broken { why: "Assay can check up to 256 functions per revision" } }
+    let targets: Set<str> = Set.new()
+    for name in names {
+        if !name.contains(".") || !targets.insert(name.clone()) { fail Broken { why: "expected unique qualified function names in prove" } }
+        for part in name.split(".") {
+            if part.is_empty() { fail Broken { why: "invalid proof target: $name" } }
+            for i in 0..part.len() {
+                if !word(part.byte(i)) { fail Broken { why: "invalid proof target: $name" } }
+            }
+        }
     }
 }

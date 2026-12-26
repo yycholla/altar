@@ -18,6 +18,7 @@ pub struct Job {
     /// Seconds since 1970. `ended` is 0 until the job has.
     pub started: u64 = 0, pub ended: u64 = 0,
     /// The gate's verdict on the commit: `pass`, `fail` or `ask`.
+    pub claims: Vec<Claim> = [], pub base_claims: Vec<Claim> = [],
     pub judged_subject: str = "",
     pub outcome: str = "",
     pub fails: Vec<str> = [], pub asks: Vec<str> = [],
@@ -215,6 +216,8 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         if current.status != "committed" || current.commit != j.commit { fail Broken { why: "job changed before judgment" } }
         j.pid = std.sys.Process.pid().to_u64()
         j.status = "judging"
+        j.claims = []
+        j.base_claims = []
         j.judged_subject = ""
         j.outcome = ""
         j.fails = []
@@ -234,6 +237,8 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         j.save(state)?
         fail Broken { why }
     }
+    j.claims = v.claims.clone()
+    j.base_claims = v.base_claims.clone()
     j.judged_subject = std.json.encode(v.subject)
     j.outcome = v.outcome.clone()
     j.fails = v.fails.clone()
@@ -285,7 +290,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
         }
         if v.outcome == "fail" || !v.fails.is_empty() { fail Broken { why: "the gate failed job $id" } }
         if v.outcome != "pass" && v.outcome != "ask" { fail Broken { why: "unknown gate outcome" } }
-        if j.judged_subject != std.json.encode(v.subject) || v.outcome != j.outcome || v.asks != j.asks || v.passed != j.passed || !j.fails.is_empty() || (v.outcome == "ask") != !v.asks.is_empty() {
+        if j.claims != v.claims || j.base_claims != v.base_claims || j.judged_subject != std.json.encode(v.subject) || v.outcome != j.outcome || v.asks != j.asks || v.passed != j.passed || !j.fails.is_empty() || (v.outcome == "ask") != !v.asks.is_empty() {
             fail Broken { why: "verdict changed; run foundry rejudge $id and review it again" }
         }
         if v.outcome == "ask" {

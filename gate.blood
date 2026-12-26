@@ -1,14 +1,14 @@
 namespace foundry
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 4
+pub const RULES: u64 = 5
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
-pub struct Subject { pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str }
+pub struct Subject { pub commit: str, pub base: str, pub blood: str, pub rules: u64, pub policy: str, pub assay_sha256: str = "" }
 
 @derive(std.Json)
-pub struct Verdict { pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
+pub struct Verdict { pub base_claims: Vec<Claim> = [], pub claims: Vec<Claim> = [], pub subject: Subject, pub outcome: str, pub fails: Vec<str>, pub asks: Vec<str>, pub passed: Vec<str> = [] }
 
 /// The gate could not run, which says nothing about the commit.
 @derive(Show)
@@ -91,7 +91,11 @@ pub fn drop_dir(dir: str) needs { std.sys.Process } {
 pub fn subject(repo: str, commit: str, base: str, tools: Tools, dir: str) -> Subject needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let id = commit_id(repo, commit)?
     export_commit(repo, id, "$dir/head")?
-    Subject { base: commit_id(repo, base)?, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES, policy: std.json.encode(policy(tools)?) }
+    let baseline = commit_id(repo, base)?
+    let root = policy(tools)?
+    let project = read_project(gate_file(repo, baseline)? ?? "{}")?
+    let digest = if project.prove.is_empty() { "" } else { verifier_copy(root.assay_path, dir)? }
+    Subject { base: baseline, assay_sha256: digest, blood: blood_version(tools, "$dir/head")?, commit: id, rules: RULES, policy: std.json.encode(root) }
 }
 
 /// Judges `commit` as the next state of `base`.
@@ -108,12 +112,26 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools) -> Verdict need
         let root = std.json.decode<Policy>(s.policy) catch { std.json.Bad { .. } => fail Broken { why: "invalid policy snapshot" } }
         if (try combine(root, next)) is .Err(bad) { f.fails.push(bad.why.clone()) }
     }
+    let before: Vec<Claim> = []
+    let now: Vec<Claim> = []
+    if f.fails.is_empty() && !e.project.prove.is_empty() {
+        let runs = run_all([
+            proof_box(tools, "$dir/base", "$dir/assay", e.project.prove),
+            proof_box(tools, "$dir/head", "$dir/assay", e.project.prove),
+        ])?
+        if runs.len() != 2 { fail Broken { why: "missing Assay results" } }
+        before = proof_report(runs[0], e.project.prove)?
+        now = proof_report(runs[1], e.project.prove)?
+        check_callees(tools, "$dir/base", "$dir/assay", e.project.prove, mut before)?
+        check_callees(tools, "$dir/head", "$dir/assay", e.project.prove, mut now)?
+        judge_proofs(before, now, mut f)
+    }
     // The project's checks can take minutes, and a commit that breaks Blood's own rules needs none.
     if f.fails.is_empty() {
         let runs = run_all(e.project.checks.filter { c => c.skip.is_empty() }.map { c => check_box(tools, "$dir/head", c) })?
         judge_checks(e.project, runs, mut f)
     }
-    Verdict { subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
+    Verdict { base_claims: before, claims: now, subject: s, outcome: f.outcome().text(), fails: f.fails, asks: f.asks, passed: f.passed }
 }
 
 priv fn record_path(state: str, s: Subject) -> str { "$state/${s.commit}-${s.base}.json" }

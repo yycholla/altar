@@ -132,6 +132,28 @@ Every profile requests review for changed or removed public signatures in Blood'
 
 A bundle adds mandatory checks and guards when its profile is selected. A project cannot remove root profiles or replace checks of the same name. Use `foundry policy` to inspect the result before starting a job. As with other checks, guard scripts that affect how the result is judged.
 
+## Assay
+
+Build a current copy of Assay with call support. Set `assay_path` in the root policy to the absolute path of the trusted executable, for example `{"assay_path":"/opt/assay/bin/assay"}`. A repository cannot select the executable. Add fully qualified function names to the project's `foundry.json`.
+
+```json
+{
+  "profiles": ["library"],
+  "prove": ["shop.cart.total", "shop.cart.tax"]
+}
+```
+
+The base commit supplies the list. To try a new list before merging, run `foundry gate HEAD --base HEAD --json` on the commit that introduces it. The named functions must exist on both revisions. To retire a function, review and merge its removal from the proof list first.
+
+The gate copies Assay once, fingerprints the copy with SHA-256 and runs it offline against the base and candidate in separate sandboxes. Changing the binary invalidates the verdict. Foundry checks every listed function and follows the callees named by Assay's assumptions on each revision, up to 256 distinct functions per revision. It does not discover other callers. Empty proof lists need no verifier.
+
+- A confirmed failure or an impossible precondition (`REFUSED`) blocks the change.
+- Unsupported code (`UNKNOWN`), open claims (`UNPROVED`), new assumptions and missing proofs need review. Foundry compares claims by function and report text, so a rewritten expression can trigger review even when the replacement is proved.
+- Missing tools, incomplete reports and inconsistent exit codes stop judgment. The adapter reads Assay's text format. It does not run an independent AnTT referee.
+- The gate tab shows the candidate claims. The JSON verdict includes `base_claims`, `claims` and `subject.assay_sha256`. Counterexamples stay with the findings. Turn them into regression tests before repairing the implementation.
+
+Run `tests/assay.sh /absolute/path/to/assay` after building Foundry. It exercises a real overflow in a callee, preservation of base policy and invalidation after a verifier change. This optional integration test requires Assay. The core test suite runs without it.
+
 ## Refreshing a verdict
 
 Merge checks the current verdict against the job and refuses changed findings or an expired verdict. Earlier versions' jobs need a fresh judgment. Choose *Rejudge* or run the following commands.
