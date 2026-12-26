@@ -18,11 +18,17 @@ priv struct Selection {
     priv width: f32 = 0.0
 }
 
+/// Whether the files of a job are what the window shows.
+priv fn reading_files(s: Desk) -> bool { s.tab == PR && (s.view == FILES || current(s) is .Some(r) && r.job.commit.is_empty()) }
+
 priv fn selectable(s: Desk, mut v: ui.View<Action>, name: str) {
     if s.page { return }
     let id = v.scope_id().child(name)
     let active = s.selection.id == id
+    // In the files only the desk may scroll, because it draws no more than what is in sight.
+    let glides = reading_files(s)
     v.on_input { move e =>
+        if glides && e.kind is .Wheel { dx, dy, precise } { return .Send(.Glide(dy)) }
         let take = match e.kind {
             .Down { button, clicks } => button == .Left
             .Move | .Up { .. } => active && s.selection.dragging

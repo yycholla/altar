@@ -11,6 +11,9 @@ priv struct Stay {
     /// Whether the settings are open, the folder typed there, and the defaults that `settings` started from.
     priv setup: bool = false, priv adding: str = "", priv prefs: str = "",
     priv browse: bool = false, priv folder: str = "",
+    /// The view of the pull request, what was being written about it, and the files that were read.
+    priv view: u64 = 0, priv anchor: str = "", priv line: u64 = 0, priv asking: bool = false, priv remark: str = "",
+    priv stash: Vec<Held> = [], priv viewed: Vec<str> = [], priv nav_off: bool = false, priv sides: u64 = 0,
 }
 /// A message that waits in another chat.
 @derive(std.Json)
@@ -24,6 +27,8 @@ priv fn stay(s: Desk) -> Option<Stay> {
         open: s.open.clone(), tab: s.tab, list: s.list, draft: draft_text(s.draft), others: [Held { id: k.id.clone(), text: k.text.clone() } for k in s.kept],
         settings: [f.value.clone() for f in s.settings], unfolded: s.unfolded.clone(), sent: s.sent.clone(), note: s.note.clone()
         setup: s.setup, adding: s.adding.value.clone(), prefs: s.prefs_mark.clone(), browse: s.browse, folder: s.folder.clone(),
+        view: s.view, anchor: s.anchor.clone(), line: s.at_line, asking: s.asking, remark: draft_text(s.remark)
+        stash: [Held { id: k.id.clone(), text: k.text.clone() } for k in s.stash], viewed: s.viewed.clone(), nav_off: s.nav_off, sides: s.sides
     })
 }
 
@@ -47,6 +52,15 @@ priv fn come_back(mut s: Desk, was: Stay) {
     s.unfolded = was.unfolded.clone()
     s.sent = was.sent.clone()
     s.note = was.note.clone()
+    s.view = std.num.min(was.view,FILES)
+    s.anchor = was.anchor.clone()
+    s.at_line = was.line
+    s.asking = was.asking
+    s.remark = lay(was.remark,if s.page { ENDLESS } else { s.remark_cols })
+    s.stash = [Kept { id: h.id.clone(), text: h.text.clone() } for h in was.stash]
+    s.viewed = was.viewed.clone()
+    s.nav_off = was.nav_off
+    s.sides = was.sides
 }
 
 /// What to keep, as JSON, or nothing if this is a bad moment.
@@ -78,6 +92,10 @@ test "a page comes back as it was, but not in the middle of an order" {
     p.desk.draft = lay("for a new task",ENDLESS)
     open_job(mut p.desk,"one")
     p.desk.tab = 1
+    p.desk.view = FILES
+    write_about(mut p.desk,"a.txt",7)
+    p.desk.remark = lay("why\nthis",ENDLESS)
+    p.desk.viewed.push("abc:a.txt")
     p.desk.draft = lay("half a\nmessage",ENDLESS)
     p.desk.settings[2].set("5")
     p.desk.sent.push("not read yet")
@@ -89,6 +107,7 @@ test "a page comes back as it was, but not in the middle of an order" {
     let d = q.desk
     assert d.setup && d.prefs_mark == p.desk.prefs_mark
     assert d.open == "one" && d.tab == 1 && !d.list && draft_text(d.draft) == "half a\nmessage" && d.settings[2].value == "5" && d.sent.len() == 1
+    assert d.view == FILES && d.anchor == "a.txt" && d.at_line == 7 && draft_text(d.remark) == "why\nthis" && d.viewed.len() == 1
     open_job(mut q.desk,"")
     assert draft_text(q.desk.draft) == "for a new task"
     p.desk.waiting = true

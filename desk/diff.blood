@@ -1,0 +1,501 @@
+namespace desk
+
+// The changed files. A long change has tens of thousands of lines, so only what is near the
+// window is drawn. That works because every line has a height that is known without drawing it.
+
+/// How wide a letter of code is, and how high a line of it.
+priv const CODE: f32 = 7.8
+priv const LINE: f32 = 18.0
+/// How far beyond both edges of the window lines are drawn.
+priv const BEYOND: f32 = 200.0
+/// What a line of code leaves for its number, its sign and the gaps.
+priv const GUTTER: f32 = 70.0
+priv const FILE_GAP: f32 = 14.0
+priv const NAV: f32 = 252.0
+
+/// What stands in one place of a file: a line of both versions, of one of them, or a fold.
+@derive(Copy, Eq)
+priv enum Band { Both(u64,u64), Old(u64,u64), New(u64,u64), Same(u64,u64), Fold(u64,u64,u64) }
+
+/// A file as it fits a width: its bands, and how high they are without the comments.
+priv struct Fit { priv bands: Vec<Band> = [], priv high: f32 = 0.0 }
+
+priv fn fold_high(tight: bool) -> f32 { if tight { 38.0 } else { 26.0 } }
+priv fn head_high(tight: bool) -> f32 { if tight { 46.0 } else { 36.0 } }
+
+priv fn Band.high(b: Band, tight: bool) -> f32 {
+    match b {
+        .Both(_,n) | .Old(_,n) | .New(_,n) | .Same(_,n) => n.to_f32()*LINE
+        .Fold(_,_,_) => fold_high(tight)
+    }
+}
+
+/// The line of the new version that a comment under this band belongs to, or nothing.
+priv fn Band.subject(b: Band, f: FileDiff) -> u64 {
+    match b {
+        .Both(i,_) | .New(i,_) | .Same(i,_) => if f.rows[i].right == NONE { 0 } else { f.rows[i].right+1 }
+        _ => 0
+    }
+}
+
+/// How the changes fill a window: the list of files beside them, and the width of the lines.
+@derive(Copy, Eq)
+priv struct Pane { priv nav: bool, priv width: f32, priv split: bool, priv side: f32, priv tight: bool }
+
+priv fn pane_of(s: Desk, main: f32, tight: bool) -> Pane {
+    let nav = !tight && main >= 860.0 && !s.nav_off
+    let side: f32 = if tight { 8.0 } else { 20.0 }
+    let width = main-side*2.0-(if nav { NAV+1.0 } else { 0.0 })
+    let split = !tight && (if s.sides == 0 { width >= 900.0 } else { s.sides == 1 })
+    Pane { nav, width, split, side, tight }
+}
+
+/// A file that is all new or all gone has nothing to stand beside it, so it gets the whole width.
+priv fn Pane.of_file(p: Pane, f: FileDiff) -> Pane { Pane { split: p.split && !f.old.is_empty() && !f.new.is_empty(), ..p } }
+
+/// How many letters of code fit on a line.
+priv fn columns(p: Pane) -> u64 {
+    let wide = if p.split { (p.width-1.0)*0.5 } else { p.width }
+    std.num.max(8,(std.num.max(wide-GUTTER,0.0)/CODE).to_u64())
+}
+
+/// How many rows a line takes. It has to agree with `toned`.
+priv fn rows_of(line: str, tones: str, cols: u64) -> u64 {
+    if line.len() <= cols { return 1 }
+    wrap(dye([Piece { text: line.clone(), changed: false }],tones),cols).len()
+}
+
+
+priv fn old_rows(f: FileDiff, i: u64, cols: u64) -> u64 {
+    let n = f.rows[i].left
+    if n == NONE { 0 } else { rows_of(f.old[n],if n < f.old_tones.len() { f.old_tones[n] } else { "" },cols) }
+}
+priv fn new_rows(f: FileDiff, i: u64, cols: u64) -> u64 {
+    let n = f.rows[i].right
+    if n == NONE { 0 } else { rows_of(f.new[n],if n < f.new_tones.len() { f.new_tones[n] } else { "" },cols) }
+}
+
+/// `keep` has the lines that someone writes about, which no fold may hide.
+priv fn fit_file(s: Desk, f: FileDiff, keep: Vec<u64>, cols: u64, split: bool, tight: bool) -> Fit {
+    let out: Vec<Band> = []
+    for t in stretches(f.rows) {
+        if t.hidden && !s.unfolded.contains("gap${f.path}:${t.from}") {
+            let from = t.from
+            if !keep.is_empty() {
+                let i = t.from
+                while i < t.to {
+                    let n = f.rows[i].right
+                    if n == NONE || !keep.contains(n+1) { i += 1; continue }
+                    let top = std.num.max(from,if i > 3 { i-3 } else { 0 })
+                    let end = std.num.min(t.to,i+4)
+                    if top > from { out.push(.Fold(from,top,t.from)) }
+                    for k in top..end { out.push(.Same(k,new_rows(f,k,cols))) }
+                    from = end
+                    i = end
+                }
+            }
+            if from < t.to { out.push(.Fold(from,t.to,t.from)) }
+            continue
+        }
+        let i = t.from
+        while i < t.to {
+            if !f.rows[i].changed { out.push(if split { .Both(i,new_rows(f,i,cols)) } else { .Same(i,new_rows(f,i,cols)) }); i += 1; continue }
+            if split { out.push(.Both(i,std.num.max(old_rows(f,i,cols),new_rows(f,i,cols)))); i += 1; continue }
+            // Without room for two columns the lines that went stand above the ones that came.
+            let start = i
+            while i < t.to && f.rows[i].changed { i += 1 }
+            for k in start..i { if f.rows[k].left != NONE { out.push(.Old(k,old_rows(f,k,cols))) } }
+            for k in start..i { if f.rows[k].right != NONE { out.push(.New(k,new_rows(f,k,cols))) } }
+        }
+    }
+    let high: f32 = 0.0
+    for b in out { high += b.high(tight) }
+    Fit { bands: out, high }
+}
+
+/// Lines of `path` with a comment, or with the one that is being written.
+priv fn noted(s: Desk, j: Job, path: str) -> Vec<u64> {
+    let out: Vec<u64> = [r.line for r in j.reviews if on_line(j,r) && r.file == path]
+    if s.anchor == path && !out.contains(s.at_line) { out.push(s.at_line) }
+    out
+}
+
+priv fn fit_all(s: Desk, j: Job, p: Pane) -> Vec<Fit> {
+    [fit_file(s,f,noted(s,j,f.path),columns(p.of_file(f)),p.of_file(f).split,p.tight) for f in s.files]
+}
+
+/// Changes whenever `fit_all` would.
+priv fn fit_key(s: Desk, j: Job, p: Pane) -> str {
+    "${j.id} ${s.edition} ${columns(p)} ${p.split} ${p.tight} ${s.unfolded.len()} ${j.reviews.filter({ r => on_line(j,r) }).len()} ${s.anchor}:${s.at_line}"
+}
+
+/// A file that was viewed closes, until it is opened again.
+priv fn is_shut(s: Desk, path: str) -> bool { s.unfolded.contains("shut$path") != s.viewed.contains(seen_key(s,path)) }
+priv fn seen_key(s: Desk, path: str) -> str { "${s.shown}:$path" }
+
+/// How high the comments under one line are: what the layout said, or a guess before there is one.
+priv fn notes_high(s: Desk, j: Job, path: str, line: u64, width: f32) -> f32 {
+    for m in s.measured { if m.line == line && m.path == path { return m.high } }
+    let high: f32 = 0.0
+    for r in j.reviews { if on_line(j,r) && r.file == path && r.line == line { high += 62.0+18.0*(r.note.len().to_f32()*8.4/std.num.max(width-120.0,80.0)+r.note.lines().len().to_f32()) } }
+    if s.anchor == path && s.at_line == line { high += 120.0+24.0*std.num.min(s.remark.len(),12).to_f32() }
+    high
+}
+
+priv struct Measured { priv path: str, priv line: u64, priv high: f32 }
+
+/// Takes the heights of the comments from the layout, where they are always drawn.
+priv fn measure_notes(mut s: Desk, j: Job, id: ui.Id, w: ui.Scene<Action>) {
+    let now: Vec<Measured> = []
+    for i in 0..s.files.len() {
+        for line in noted(s,j,s.files[i].path) {
+            if w.rect_of(id.child("file$i").child("notes$line")) is .Some(r) { now.push(Measured { path: s.files[i].path.clone(), line, high: r.h }) }
+        }
+    }
+    s.unsettled = now.len() != s.measured.len()
+    if !s.unsettled { for i in 0..now.len() { if now[i].high != s.measured[i].high { s.unsettled = true } } }
+    s.measured = now
+}
+
+/// Where each file begins in the scroll, and where all of them end.
+priv fn file_tops(s: Desk, j: Job, fits: Vec<Fit>, p: Pane) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let y: f32 = 0.0
+    for i in 0..s.files.len() {
+        out.push(y)
+        y += head_high(p.tight)+FILE_GAP
+        let path = s.files[i].path
+        if is_shut(s,path) || i >= fits.len() { continue }
+        y += fits[i].high
+        for line in noted(s,j,path) { y += notes_high(s,j,path,line,p.width) }
+    }
+    out.push(y)
+    out
+}
+
+priv fn diff_id(s: Desk) -> ui.Id { main_id().child("review").child("diff").child("lines").child("changes${s.open}") }
+
+/// A line in its tones. `mark` is the ground of the words that changed.
+priv fn toned(mut v: ui.View<Action>, key: str, parts: Vec<Piece>, room: f32, color: ui.Color, mark: ui.Color) {
+    let lit = v.style(ui.Style { bg: .Some(mark), color: .Some(grey(250)), font: ui.Font.sized(13.0,ui.FACE_USER) })
+    let lines = wrap(parts,std.num.max(8,(room/CODE).to_u64()))
+    v.col(key,ui.Box { w: .Fill }) { mut v =>
+        for k in 0..lines.len() {
+            v.row("line$k",ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v =>
+                for i in 0..lines[k].len() {
+                    let p = lines[k][i]
+                    if p.changed { v.row("mark$i",ui.Box { w: .Hug, style: lit }) { mut v => v.text("t",p.text,ink(mut v,13.0,tone_color(p.tone,grey(250),true))) } }
+                    else { v.text("same$i",p.text,ink(mut v,13.0,tone_color(p.tone,color,false))) }
+                }
+            }
+        }
+    }
+}
+
+/// One side of a row: line `n`, its tones as `shade` writes them, and the line on the other side.
+priv struct Side { priv line: str, priv other: str, priv tones: str, priv n: u64 }
+
+priv fn old_side(f: FileDiff, p: Pair) -> Side { Side { line: line_at(f.old,p.left), other: if p.changed { line_at(f.new,p.right) } else { "" }, tones: line_at(f.old_tones,p.left), n: p.left } }
+priv fn new_side(f: FileDiff, p: Pair) -> Side { Side { line: line_at(f.new,p.right), other: if p.changed { line_at(f.old,p.left) } else { "" }, tones: line_at(f.new_tones,p.right), n: p.right } }
+
+/// Draws the number and the line, with the changed words lit. Where a comment may go, the
+/// number turns into a plus under the pointer.
+priv fn half(mut v: ui.View<Action>, key: str, side: Side, changed: bool, red: bool, width: f32, high: f32, open: bool) {
+    let there = side.n != NONE
+    let back = if !there { grey(12) } else if !changed { paper() } else if red { ui.Color.srgb(34,11,16,1.0) } else { ui.Color.srgb(17,23,14,1.0) }
+    let over = if !open { back } else if changed { ui.Color.srgb(28,37,24,1.0) } else { grey(22) }
+    let color = if !changed { grey(180) } else if red { ui.Color.srgb(244,170,180,1.0) } else { ui.Color.srgb(190,217,184,1.0) }
+    let style = v.style(ui.Style { bg: .Some(back), hover_bg: .Some(over), pad: ui.Insets { left: 0.0, right: 6.0, top: 0.0, bottom: 0.0 } })
+    v.row(key,ui.Box { w: .Fixed(width), h: .Fixed(high), style, gap: 9.0 }) { mut v =>
+        let hot = open && v.hover_within(v.last_id())
+        v.row("no",ui.Box { w: .Fixed(36.0), h: .Fixed(LINE), justify: .End, align: .Center }) { mut v =>
+            if hot {
+                v.row("add",ui.Box { w: .Fixed(20.0), h: .Fixed(16.0), justify: .Center, align: .Center, style: v.style(ui.Style { bg: .Some(accent()) }) }) { mut v => v.text("t","+",ink(mut v,14.0,grey(5))) }
+            } else { v.text("n",if there { "${side.n+1}" } else { " " },ink(mut v,12.0,grey(if changed { 130 } else { 90 }))) }
+        }
+        if !there { return }
+        v.row("sign",ui.Box { w: .Fixed(8.0), h: .Fixed(LINE), align: .Center }) { mut v => v.text("t",if !changed { " " } else if red { "−" } else { "+" },ink(mut v,13.0,if red { accent() } else { moss() })) }
+        let parts: Vec<Piece> = [Piece { text: side.line.clone(), changed: false }]
+        if changed && !side.other.is_empty() && !side.line.is_empty() { parts = pieces(side.line,side.other) }
+        let mark = if red { ui.Color.srgb(112,24,40,1.0) } else { ui.Color.srgb(48,78,42,1.0) }
+        toned(mut v,"words",dye(parts,side.tones),width-GUTTER,color,mark)
+    }
+}
+
+/// What of a scroll shows, and the job whose comments belong under the lines.
+priv struct Sight { priv top: f32, priv from: f32, priv to: f32, priv row: Option<Row> = .None, priv open: bool = false }
+
+/// The bands of a file that are in sight. What lies between is left as empty room.
+priv fn file_rows(s: Desk, f: FileDiff, laid: Fit, p: Pane, sight: Sight, mut v: ui.View<Action>) {
+    let (y,skipped,holes) = (sight.top,0.0f32,0u64)
+    let keep: Vec<u64> = if sight.row is .Some(r) { noted(s,r.job,f.path) } else { [] }
+    let wide = (p.width-1.0)*0.5
+    let may = sight.open
+    for b in laid.bands {
+        let high = b.high(p.tight)
+        let line = if keep.is_empty() { 0 } else { b.subject(f) }
+        let written = line > 0 && keep.contains(line)
+        if y+high < sight.from || y > sight.to { skipped += high }
+        else {
+            if skipped > 0.0 { v.rect("hole$holes",ui.Box { h: .Fixed(skipped) }); holes += 1; skipped = 0.0 }
+            match b {
+                .Fold(from,to,key) => {
+                    let style = v.style(ui.Style { bg: .Some(grey(14)), hover_bg: .Some(grey(24)) })
+                    v.row("gap$from",ui.Box { h: .Fixed(high), align: .Center, justify: .Center, style }) { mut v => v.text("text","Show ${to-from} unchanged lines",ink(mut v,12.0,grey(120))) }
+                    v.on_click(.Fold("gap${f.path}:$key"))
+                }
+                .Both(i,_) => {
+                    let pair = f.rows[i]
+                    v.row("row$i",ui.Box { gap: 1.0 }) { mut v =>
+                        half(mut v,"old",old_side(f,pair),pair.changed,true,wide,high,false)
+                        half(mut v,"new",new_side(f,pair),pair.changed,false,wide,high,may && pair.right != NONE)
+                        if may && pair.right != NONE { v.on_click(.Annotate(f.path.clone(),pair.right+1)) }
+                    }
+                }
+                .Old(i,_) => half(mut v,"old$i",old_side(f,f.rows[i]),true,true,p.width,high,false)
+                .New(i,_) => {
+                    half(mut v,"new$i",new_side(f,f.rows[i]),true,false,p.width,high,may)
+                    if may { v.on_click(.Annotate(f.path.clone(),f.rows[i].right+1)) }
+                }
+                .Same(i,_) => {
+                    half(mut v,"same$i",new_side(f,f.rows[i]),false,false,p.width,high,may)
+                    if may { v.on_click(.Annotate(f.path.clone(),f.rows[i].right+1)) }
+                }
+            }
+        }
+        y += high
+        if written && sight.row is .Some(r) {
+            if skipped > 0.0 { v.rect("hole$holes",ui.Box { h: .Fixed(skipped) }); holes += 1; skipped = 0.0 }
+            line_notes(s,r,f.path,line,p.width,mut v)
+            y += notes_high(s,r.job,f.path,line,p.width)
+        }
+    }
+    if skipped > 0.0 { v.rect("hole$holes",ui.Box { h: .Fixed(skipped) }) }
+}
+
+/// What the commit changed in one test. All of it is drawn, because a test is short, but not without end.
+priv fn test_diff(s: Desk, f: FileDiff, width: f32, mut v: ui.View<Action>) {
+    let tight = small(mut v)
+    let p = Pane { nav: false, width, split: !tight, side: 0.0, tight }
+    file_rows(s,f,fit_file(s,f,[],columns(p),p.split,tight),p,Sight { top: 0.0, from: 0.0, to: 200.0*LINE },mut v)
+}
+
+/// The end of a path, which says more than its start.
+priv fn path_end(path: str, room: u64) -> str {
+    if path.len() <= room { return path.clone() }
+    let at = path.len()-std.num.max(room,2)+1
+    while at < path.len() && !path.is_char_boundary(at) { at += 1 }
+    "…${path[at..path.len()]}"
+}
+
+priv fn counts(mut v: ui.View<Action>, f: FileDiff, size: f32) {
+    if f.added > 0 { v.text("added","+${f.added}",ink(mut v,size,moss())) }
+    if f.removed > 0 { v.text("removed","−${f.removed}",ink(mut v,size,accent())) }
+}
+
+priv fn file_bar(s: Desk, f: FileDiff, p: Pane, done: bool, mut v: ui.View<Action>) {
+    let shut = is_shut(s,f.path)
+    let bar = v.style(ui.Style { bg: .Some(grey(22)), hover_bg: .Some(grey(30)), pad: ui.Insets { left: 10.0, right: 4.0, top: 0.0, bottom: 0.0 } })
+    v.row("name",ui.Box { h: .Fixed(head_high(p.tight)), gap: 10.0, align: .Center, style: bar }) { mut v =>
+        v.text("sign",if shut { "+" } else { "−" },ink(mut v,13.0,accent()))
+        v.text("path",path_end(f.path,(std.num.max(p.width-(if done { 250.0 } else { 150.0 }),80.0)/8.4).to_u64()),ink(mut v,14.0,grey(249)))
+        v.space()
+        if !f.note.is_empty() && f.rows.is_empty() { v.text("note",f.note,ink(mut v,13.0,grey(150))) }
+        counts(mut v,f,13.0)
+        if done { action(mut v,s.print,"seen",if s.viewed.contains(seen_key(s,f.path)) { "✓ Viewed" } else { "Viewed" },false,.Seen(f.path.clone())) }
+    }
+    v.describe(0u8,"${f.path}, ${f.added} added, ${f.removed} removed")
+    v.on_click(.Fold("shut${f.path}"))
+}
+
+/// One line for each changed file. A click goes to it.
+priv fn file_list(s: Desk, j: Job, width: f32, mut v: ui.View<Action>) {
+    let tight = small(mut v)
+    for i in 0..s.files.len() {
+        let f = s.files[i]
+        let (folder,name) = (std.path.parent(f.path) ?? "",std.path.file_name(f.path) ?? f.path.clone())
+        let here = i == s.at
+        let seen = s.viewed.contains(seen_key(s,f.path))
+        let style = v.style(ui.Style { bg: .Some(if here { grey(29) } else { paper() }), hover_bg: .Some(grey(if here { 34 } else { 20 })) })
+        v.row("go$i",ui.Box { w: .Fill, gap: 0.0, style }) { mut v =>
+            v.rect("here",ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(if here { accent() } else { grey(18) }) }) })
+            v.col("copy",ui.Box { w: .Fill, gap: 3.0, pad: ui.Insets.xy(10.0,if tight { 10.0 } else { 6.0 }) }) { mut v =>
+                v.row("first",ui.Box { gap: 7.0, align: .Center }) { mut v =>
+                    let taken: f32 = 30.0+7.3*("+${f.added}-${f.removed}".len()).to_f32()
+                    v.text("name",cut(name,(std.num.max(width-taken,60.0)/8.0).to_u64()),ink(mut v,13.0,grey(if seen { 125 } else if here { 249 } else { 215 })))
+                    v.space()
+                    counts(mut v,f,12.0)
+                }
+                let notes = j.reviews.filter({ r => on_line(j,r) && r.file == f.path }).len()
+                if !folder.is_empty() || notes > 0 || seen {
+                    v.row("second",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("folder",path_end(folder,(std.num.max(width-(if notes > 0 { 110.0 } else { 80.0 }),40.0)/7.2).to_u64()),ink(mut v,12.0,grey(110)))
+                        v.space()
+                        if notes > 0 { v.text("notes",plural(notes,"note"),ink(mut v,12.0,wax())) }
+                        if seen { v.text("seen","✓",ink(mut v,12.0,wax())) }
+                    }
+                }
+            }
+        }
+        v.describe(0u8,"Go to ${f.path}")
+        v.on_click(.Jump(f.path.clone(),0))
+    }
+}
+
+/// What stands above the lines: the file in sight, the way to its neighbors, and how they are shown.
+priv fn diff_bar(s: Desk, r: Row, p: Pane, main: f32, mut v: ui.View<Action>) {
+    let live = r.stage == .Working
+    let n = s.files.len()
+    let at = std.num.min(s.at,n-1)
+    let listed = s.unfolded.contains("filelist")
+    v.row("bar",ui.Box { gap: if p.tight { 6.0 } else { 8.0 }, h: .Fixed(if p.tight { 52.0 } else { 40.0 }), align: .Center, pad: ui.Insets.xy(p.side,0.0) }) { mut v =>
+        if live { v.text("live","Live",ink(mut v,13.0,accent())) }
+        if !p.nav && p.tight { action(mut v,s.print,"files",if listed { "Files ▴" } else { "Files ▾" },false,.Fold("filelist")) }
+        else { action(mut v,s.print,"files",if s.nav_off { "Show files" } else { "Hide files" },false,.ToggleNav) }
+        action(mut v,s.print,"up","↑",false,.Step(false))
+        action(mut v,s.print,"down","↓",false,.Step(true))
+        v.text("count","${at+1} of $n",ink(mut v,12.0,grey(140)))
+        if p.tight { v.text("path",path_end(std.path.file_name(s.files[at].path) ?? "",(std.num.max(main-265.0,40.0)/7.9).to_u64()),ink(mut v,12.0,grey(201))) }
+        else { v.text("path",path_end(s.files[at].path,(std.num.max(p.width-(if live { 520.0 } else { 470.0 }),40.0)/7.9).to_u64()),ink(mut v,13.0,grey(201))) }
+        v.space()
+        if !live && !p.tight {
+            let seen = s.files.filter({ f => s.viewed.contains(seen_key(s,f.path)) }).len()
+            if seen > 0 { v.text("seen","$seen viewed",ink(mut v,12.0,wax())) }
+        }
+        if !p.tight { action(mut v,s.print,"sides",if p.split { "Unified" } else { "Side by side" },false,.Sides(if p.split { 2 } else { 1 })) }
+    }
+}
+
+/// The files with their lines, and the list of them where there is room for it.
+priv fn diff_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
+    let live = r.stage == .Working
+    if !s.trouble.is_empty() && s.files.is_empty() { picture(mut v,s.print,"none",.Snuffed,cut(s.trouble,90)); return }
+    if live && s.files.is_empty() { picture(mut v,s.print,"none",.Altar,"The agent has not changed a file yet."); return }
+    if !live && r.job.commit.is_empty() { picture(mut v,s.print,"none",.Snuffed,"This agent left no commit."); return }
+    if s.files.is_empty() { picture(mut v,s.print,"none",.Altar,if s.shown.is_empty() { "Reading the changes" } else { "This revision changes no file." }); return }
+    let p = pane_of(s,main,small(mut v))
+    v.row("review",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if p.nav {
+            v.col("nav",ui.Box { w: .Fixed(NAV), h: .Fill }) { mut v =>
+                v.row("head",ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(12.0,0.0) }) { mut v => v.text("size",diff_size(s.files),ink(mut v,12.0,grey(150))) }
+                v.scroll("list${s.open}",ui.Box { h: .Fill }) { mut v => file_list(s,r.job,NAV,mut v) }
+            }
+            rule(mut v,"split",true)
+        }
+        v.col("diff",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            diff_bar(s,r,p,main,mut v)
+            if p.tight && s.unfolded.contains("filelist") {
+                v.scroll("list${s.open}",ui.Box { h: .Fixed(std.num.min(v.height()*0.4,s.files.len().to_f32()*58.0)) }) { mut v => file_list(s,r.job,main,mut v) }
+            }
+            // Until the window has been seen to, the lines are measured here.
+            v.col("lines",ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if s.fit_key == fit_key(s,r.job,p) { diff_files(s,r,s.fits,p,mut v) } else { diff_files(s,r,fit_all(s,r.job,p),p,mut v) }
+            }
+            v.on_input { move e => if e.kind is .Wheel { dx, dy, precise } { .Send(.Glide(dy)) } else { .Pass } }
+        }
+    }
+    if !writing(s) && s.menu == NONE {
+        v.key(.Char { ch: 'n' },ui.Mods {},.Step(true))
+        v.key(.Char { ch: 'p' },ui.Mods {},.Step(false))
+        let page = std.num.max(120.0,s.tall-60.0)
+        for (key,far) in [(ui.KeyIn.PageDown,page),(.PageUp,-page),(.Home,-10000000.0),(.End,10000000.0)] { v.key(key,ui.Mods {},.Glide(far)) }
+    }
+}
+
+priv fn diff_files(s: Desk, r: Row, fits: Vec<Fit>, p: Pane, mut v: ui.View<Action>) {
+    let live = r.stage == .Working
+    let tall = if s.tall > 0.0 { s.tall } else { v.height() }
+    let tops = file_tops(s,r.job,fits,p)
+    // A scroll that is past the end comes back to it, so the end has to be there.
+    let top = std.num.min(s.top,tops[s.files.len()])
+    let (from,to) = (top-BEYOND,top+tall+BEYOND)
+    let may = reviewable(s,r) && !s.waiting
+    v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: FILE_GAP, pad: ui.Insets { left: p.side, right: p.side, top: 0.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..s.files.len() {
+            let f = s.files[i]
+            let end = tops[i+1]-FILE_GAP
+            v.col("file$i",ui.Box {}) { mut v =>
+                if (end < from || tops[i] > to) && (is_shut(s,f.path) || noted(s,r.job,f.path).is_empty()) { v.rect("away",ui.Box { h: .Fixed(end-tops[i]) }); return }
+                file_bar(s,f,p,!live,mut v)
+                if is_shut(s,f.path) { return }
+                file_rows(s,f,fits[i],p.of_file(f),Sight { top: tops[i]+head_high(p.tight), from, to, row: .Some(Row { job: r.job.clone(), stage: r.stage }), open: may },mut v)
+            }
+        }
+        // Room below lets the last file stand at the top too.
+        v.rect("foot",ui.Box { h: .Fixed(tall*0.6) })
+    }
+}
+
+/// Runs after each message. Measures the lines again if something about them changed, and moves
+/// the diff where the wheel or a click on a file wants it.
+priv fn follow_diff(mut s: Desk, mut w: ui.Scene<Action>) {
+    let glide = std.mem.replace(mut s.glide,0.0)
+    s.unsettled = false
+    if !reading_files(s) || s.files.is_empty() { return }
+    let .Some(row) = current(s) else { return }
+    let .Some(area) = w.rect_of(main_id()) else { return }
+    let p = pane_of(s,area.w,w.vp().w < 900.0)
+    let key = fit_key(s,row.job,p)
+    let id = diff_id(s)
+    let same = key == s.fit_key
+    if !same { s.fits = fit_all(s,row.job,p); s.fit_key = key }
+    let .Some(r) = w.rect_of(id) else { return }
+    if same { measure_notes(mut s,row.job,id,w) }
+    s.tall = r.h
+    if glide != 0.0 { w.scroll_move(id,glide); w.invalidate() }
+    let was = s.top
+    let tops = file_tops(s,row.job,s.fits,p)
+    if !s.goto.is_empty() {
+        let (path,line) = (std.mem.replace(mut s.goto,""),s.goto_line)
+        for i in 0..s.files.len() {
+            if s.files[i].path != path { continue }
+            // The layout knows better than the sum where the file is, if comments are above it.
+            let y = if w.rect_of(id.child("file$i")) is .Some(at) { at.y-r.y+w.scroll_of(id) } else { tops[i] }
+            if line > 0 {
+                y += head_high(p.tight)-std.num.min(r.h*0.3,160.0)
+                let keep = noted(s,row.job,path)
+                for b in s.fits[i].bands {
+                    let n = b.subject(s.files[i])
+                    if n == line { break }
+                    y += b.high(p.tight)
+                    if n > 0 && keep.contains(n) { y += notes_high(s,row.job,path,n,p.width) }
+                }
+            }
+            w.scroll_move(id,y-w.scroll_of(id))
+            s.at = i
+            s.top = w.scroll_of(id)
+            w.invalidate()
+        }
+        list_along(s,mut w)
+        return
+    }
+    s.top = w.scroll_of(id)
+    if s.top == was { return }
+    s.at = 0
+    for i in 0..s.files.len() { if tops[i] <= s.top+30.0 { s.at = i } }
+    list_along(s,mut w)
+}
+
+/// Keeps the file at the top of the diff in sight in the list beside it.
+priv fn list_along(s: Desk, mut w: ui.Scene<Action>) {
+    let list = main_id().child("review").child("nav").child("list${s.open}")
+    let (Option.Some(r),Option.Some(at)) = (w.rect_of(list),w.rect_of(list.child("go${s.at}"))) else { return }
+    let far = if at.y < r.y { at.y-r.y } else if at.y+at.h > r.y+r.h { at.y+at.h-r.y-r.h } else { return }
+    w.scroll_move(list,far)
+    w.invalidate()
+}
+
+/// A comment on a line far from any change must still show, and a fold must not take its field away.
+test "a commented line is never folded away" {
+    let s = Desk { state: "", program: "", settings: [] }
+    let old: Vec<str> = ["line $k" for k in 0u64..100]
+    let new = old.clone()
+    new[50] = "changed"
+    let f = FileDiff { path: "x", old, new }
+    f.rows = align(whole(f.old),whole(f.new))
+    let laid = fit_file(s,f,[11],80,false,false)
+    let lines: Vec<u64> = []
+    let high: f32 = 0.0
+    for b in laid.bands { lines.push(b.subject(f)); high += b.high(false) }
+    assert lines.contains(11) && !lines.contains(30) && lines.contains(51) && high == laid.high
+}

@@ -1,0 +1,254 @@
+namespace desk
+
+// The pull request: what a chat's commit is, what people say about it, and what still keeps it
+// from being merged.
+
+/// The jobs that make up the pull request of `id`, oldest first. It goes on to the newest
+/// revision, and begins after the last one that was merged.
+priv fn lineage(s: Desk, id: str) -> Vec<str> {
+    let tip = id.clone()
+    let steps: u64 = 0
+    while steps < s.rows.len() {
+        let next = ""
+        for r in s.rows { if r.job.after == tip { next = r.job.id.clone(); break } }
+        if next.is_empty() { break }
+        tip = next
+        steps += 1
+    }
+    let ids = chain(s.rows,tip)
+    let first: u64 = 0
+    for i in 0..ids.len() {
+        // The one that is open belongs to it in any case.
+        if ids[i] == id { break }
+        if i+1 < ids.len() && s.rows.any({ r => r.job.id == ids[i] && r.stage == .Merged }) { first = i+1 }
+    }
+    [ids[i].clone() for i in first..ids.len()]
+}
+
+priv fn row_of(s: Desk, id: str) -> Option<Row> {
+    for r in s.rows { if r.job.id == id { return .Some(Row { job: r.job.clone(), stage: r.stage }) } }
+    .None
+}
+
+/// Whether the merge of this job can be offered. Altar itself checks all of it again.
+priv fn mergeable(s: Desk, r: Row) -> bool {
+    s.can_publish && r.stage.waiting() && !r.job.queued && decision(r.job) != "changes" && newest(s,r.job.id)
+}
+
+/// Where the review stands, in a word or two, and its color.
+priv fn standing(s: Desk, r: Row) -> (str, ui.Color) {
+    if r.stage == .Merged { return ("Merged",wax()) }
+    if !newest(s,r.job.id) { return ("Superseded",grey(150)) }
+    if r.stage.busy() || s.gating { return ("At the gate",accent()) }
+    match decision(r.job) { "approval" => ("Approved",wax()), "changes" => ("Changes requested",accent()), _ => ("Awaiting review",grey(225)) }
+}
+
+priv fn pull_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
+    // Without a commit there is nothing to decide, only files to watch.
+    if r.job.commit.is_empty() { diff_view(s,r,main,mut v); return }
+    let (tight,side) = (small(mut v),margin(main))
+    let files = if r.job.changes is .Some(c) { c.files } else { s.files.len() }
+    v.row("strip",ui.Box { align: .Center, gap: 12.0, h: .Fixed(if tight { 50.0 } else { 48.0 }), pad: ui.Insets.xy(side,0.0) }) { mut v =>
+        tabs(mut v,s.print,"views",["Overview",if files == 0 { "Files" } else { "Files $files" }],s.view,14.0,true)
+        if tight { v.space() }
+        let (text,color) = standing(s,r)
+        v.row("standing",ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(grey(24)), pad: ui.Insets.xy(9.0,5.0) }) }) { mut v => v.text("text",text,ink(mut v,12.0,color)) }
+        if !tight { v.space(); decide(s,r,mut v) }
+    }
+    if tight && reviewable(s,r) { v.row("decide",ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: side, right: side, top: 0.0, bottom: 8.0 } }) { mut v => decide(s,r,mut v) } }
+    rule(mut v,"stripEnd",false)
+    if s.asking {
+        v.col("ask",ui.Box { pad: ui.Insets.xy(side,10.0) }) { mut v => remark_box(s,"Request changes. This blocks the merge until someone approves.","Request changes",mut v) }
+    }
+    if s.view == FILES { diff_view(s,r,main,mut v) } else { pull_overview(s,r,main,mut v) }
+}
+
+/// The two decisions. They stand above both views, so whoever has read the last file can decide there.
+priv fn decide(s: Desk, r: Row, mut v: ui.View<Action>) {
+    if !reviewable(s,r) { return }
+    if s.waiting { v.text("sending","Saving…",ink(mut v,12.0,grey(150))); return }
+    if !s.asking { action(mut v,s.print,"changes","Request changes",false,.AskChanges) }
+    if decision(r.job) != "approval" { action(mut v,s.print,"approve","Approve PR",!s.asking,.ApprovePr) }
+}
+
+priv fn pull_overview(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
+    let side = margin(main)
+    let width = std.num.min(main-side*2.0,1180.0)
+    let wide = !small(mut v) && main >= 940.0
+    v.scroll("overview${r.job.id}",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
+        v.col("page",ui.Box { w: .Fixed(width), gap: 18.0 }) { mut v =>
+            if !newest(s,r.job.id) {
+                let ids = lineage(s,r.job.id)
+                let last = ids[ids.len()-1].clone()
+                v.row("old",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    v.text("text","A newer revision replaced this one.",ink(mut v,14.0,accent()))
+                    action(mut v,s.print,"latest","Open the latest",true,.Revision(last.clone()))
+                }
+            }
+            if wide {
+                let rail: f32 = 340.0
+                v.row("columns",ui.Box { gap: 32.0 }) { mut v =>
+                    v.col("story",ui.Box { w: .Fixed(width-rail-32.0), gap: 18.0 }) { mut v => story(s,r,width-rail-32.0,mut v) }
+                    v.col("rail",ui.Box { w: .Fixed(rail), gap: 22.0 }) { mut v => merge_state(s,r,rail,mut v); revisions(s,r,rail,mut v) }
+                }
+            } else {
+                v.col("rail",ui.Box { gap: 22.0 }) { mut v => merge_state(s,r,width,mut v) }
+                v.col("story",ui.Box { gap: 18.0 }) { mut v => story(s,r,width,mut v) }
+                v.col("past",ui.Box {}) { mut v => revisions(s,r,width,mut v) }
+            }
+        }
+    }
+}
+
+/// What the agent said when it was done.
+priv fn last_word(s: Desk, id: str) -> str {
+    let out = ""
+    for p in s.parts { if p.id == id { for e in p.events { if e.kind == .Answer || e.kind == .Say { out = e.text.clone() } } } }
+    out
+}
+
+/// A text that may be very long. Its beginning shows until someone asks for the rest.
+priv fn long_text(s: Desk, key: str, text: str, color: ui.Color, mut v: ui.View<Action>) {
+    let (all,most) = (s.unfolded.contains("all$key"),700u64)
+    let start = head(clip(text,most),14)
+    let cut_off = text.len() > most || text.lines().len() > 14
+    prose(s,mut v,key,if all || !cut_off { text } else { start },color)
+    if cut_off { v.row("more$key",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if all { "Show less" } else { "Show all" },false,.Fold("all$key")) } }
+}
+
+/// The left column: the task, what became of it, and what was said about it.
+priv fn story(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
+    let ids = lineage(s,r.job.id)
+    section(mut v,s.print,"asked","What was asked",width)
+    if row_of(s,ids[0]) is .Some(first) { long_text(s,"task",first.job.task.trim(),grey(232),mut v) }
+    let said = last_word(s,r.job.id)
+    if !said.is_empty() {
+        section(mut v,s.print,"answered","What the agent did",width)
+        long_text(s,"answer",said,grey(215),mut v)
+    }
+    if r.job.changes is .Some(c) {
+        v.row("size",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            action(mut v,s.print,"files","Read ${file_count(c.files)}",false,.View(FILES))
+            v.text("text","+${c.added} −${c.removed}",ink(mut v,13.0,grey(150)))
+        }
+    }
+    section(mut v,s.print,"said","Conversation",width)
+    let any = false
+    for k in 0..ids.len() {
+        let .Some(one) = row_of(s,ids[k]) else { continue }
+        let shown = [i for i in 0..one.job.reviews.len()].filter { i => one.job.reviews[i].kind != "deleted" }
+        if shown.is_empty() && k == 0 { continue }
+        any = true
+        v.col("revision$k",ui.Box { gap: 9.0 }) { mut v =>
+            if ids.len() > 1 { v.text("name","REVISION ${k+1} · ${one.stage.name()}",ink(mut v,12.0,grey(if one.job.id == r.job.id { 215 } else { 140 }))) }
+            if k > 0 { prose(s,mut v,"task",clip(one.job.task.trim(),600),grey(190)) }
+            let round: u64 = 0
+            for i in shown {
+                let n = one.job.reviews[i]
+                // Judging again asks for a new decision, so what came before stands apart.
+                if n.round != round && one.job.review_round > 1 { v.text("round$i","Round ${n.round}",ink(mut v,12.0,grey(120))) }
+                round = n.round
+                note_card(s,one,i,false,mut v)
+            }
+        }
+    }
+    if !any { prose(s,mut v,"quiet",if reviewable(s,r) { "Nobody has reviewed this yet. Open Files and click a line to comment on it." } else { "Nobody has said anything about this." },grey(140)) }
+    if s.can_publish && !r.stage.busy() && r.stage != .Merged && newest(s,r.job.id) && !feedback(r.job).is_empty() {
+        v.row("follow",ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            action(mut v,s.print,"up","Draft a message to the agent",decision(r.job) == "changes",.Feedback)
+        }
+        prose(s,mut v,"followHint","The agent does not see comments. This puts them in the chat, where you can edit and send them.",grey(130))
+    }
+}
+
+/// One thing that a merge needs, and how it stands.
+priv struct Need { priv state: str, priv name: str, priv said: str }
+
+priv fn need(mut v: ui.View<Action>, key: str, n: Need) {
+    let (mark,color) = sign(n.state)
+    v.row(key,ui.Box { gap: 10.0 }) { mut v =>
+        v.row("mark",ui.Box { w: .Fixed(14.0), justify: .Center }) { mut v => v.text("text",mark,ink(mut v,14.0,color)) }
+        v.col("copy",ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text("name",n.name,ink(mut v,14.0,grey(232)))
+            v.text_box("said",n.said,.Fill,.Hug,ink(mut v,12.0,grey(150)))
+        }
+    }
+}
+
+/// The right column begins with this: the review, the gate and the queue, and what to do next.
+priv fn merge_state(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
+    let j = r.job
+    section(mut v,s.print,"merge",if r.stage == .Merged { "Merged into ${j.into}" } else { "Merge into ${j.into}" },width)
+    let by = if decider(j) is .Some(d) && !d.operator.is_empty() { " by ${d.operator}" } else { "" }
+    let (state,said) = match decision(j) {
+        "approval" => ("pass","Approved$by.")
+        "changes" => ("fail","Changes requested$by. An approval lifts the block.")
+        _ => if j.review_round == 0 { ("wait","This was judged before Altar kept reviews. Rejudge it to review it.") } else { ("wait","Not reviewed yet.") }
+    }
+    need(mut v,"review",Need { state, name: "Review", said })
+    let (state,said) = match r.stage {
+        .Ready | .Merged => ("pass",if s.report.rules.is_empty() { "Passed every rule." } else { "${summary(s)}." })
+        .Ask => ("ask","Nothing failed, but ${plural(j.asks.len(),"point")} need approval.")
+        .Refused => ("fail",listed(j.fails)), .Working | .Judging => ("run","Testing the commit.")
+        _ => ("wait","There is no verdict.")
+    }
+    need(mut v,"gate",Need { state: if s.gating { "run" } else { state }, name: "Gate", said: if s.gating { "Testing the commit." } else { clip(said,280) } })
+    if j.queued || !j.queue_note.is_empty() { need(mut v,"queued",Need { state: if j.queued { "run" } else { "ask" }, name: "Merge queue", said: if j.queue_note.is_empty() { "Waiting for its turn." } else { j.queue_note.clone() } }) }
+    v.row("next",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        action(mut v,s.print,"gate","See the gate",false,.Tab(GATE))
+        if queueable(s,r) && !s.queue.contains(j.id) { action(mut v,s.print,"add","Add to merge queue",false,.PickQueue(j.id.clone())) }
+    }
+    if !s.can_publish && r.stage != .Merged { prose(s,mut v,"owner","Only an owner can approve or merge.",grey(140)) }
+    if r.stage == .Ask { criteria_rows(s,r,mut v) }
+    queue_list(s,r,mut v)
+}
+
+/// What the gate leaves to a person. Points of review can be accepted one by one, the rest go
+/// with the merge.
+priv fn criteria_rows(s: Desk, r: Row, mut v: ui.View<Action>) {
+    let j = r.job
+    v.text("asks","NEEDS APPROVAL",ink(mut v,12.0,grey(140)))
+    for i in 0..j.asks.len() {
+        let item = j.asks[i]
+        let manual = item.starts_with("acceptance: ") || item == "read the independent review before approving"
+        let done = manual && j.reviews.any({ n => n.round == j.review_round && n.commit == j.commit && n.criterion == item })
+        v.col("criterion$i",ui.Box { gap: 6.0 }) { mut v =>
+            v.row("line",ui.Box { gap: 10.0 }) { mut v =>
+                let (mark,color) = sign(if done { "pass" } else { "ask" })
+                v.row("mark",ui.Box { w: .Fixed(14.0), justify: .Center }) { mut v => v.text("text",mark,ink(mut v,14.0,color)) }
+                v.text_box("text",std.text.strip_prefix(item,"acceptance: ") ?? item,.Fill,.Hug,ink(mut v,13.0,if done { wax() } else { grey(225) }))
+            }
+            if manual && !done && s.can_publish && !s.waiting && !s.gating && newest(s,j.id) {
+                v.row("do",ui.Box { pad: ui.Insets { left: 24.0, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v => action(mut v,s.print,"accept","Accept criterion",false,.ApproveItem(item.clone(),j.review_round)) }
+            }
+        }
+    }
+}
+
+/// Every commit of this pull request, newest first.
+priv fn revisions(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
+    let ids = lineage(s,r.job.id)
+    v.col("revisions",ui.Box { gap: 8.0 }) { mut v =>
+        section(mut v,s.print,"title","Revisions",width)
+        for k in 0..ids.len() {
+            let at = ids.len()-1-k
+            let .Some(one) = row_of(s,ids[at]) else { continue }
+            let here = one.job.id == r.job.id
+            let style = v.style(ui.Style { bg: .Some(grey(if here { 24 } else { 13 })), hover_bg: .Some(grey(if here { 24 } else { 22 })), pad: ui.Insets.xy(10.0,if small(mut v) { 11.0 } else { 8.0 }) })
+            v.col("revision$at",ui.Box { w: .Fill, gap: 4.0, style }) { mut v =>
+                v.row("first",ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("name","Revision ${at+1}",ink(mut v,13.0,grey(if here { 249 } else { 205 })))
+                    v.text("stage",one.stage.name(),ink(mut v,12.0,tone(one.stage)))
+                    v.space()
+                    v.text("when",ago(s,one.job.started),ink(mut v,12.0,grey(115)))
+                }
+                let more: Vec<str> = [if one.job.commit.is_empty() { "no commit" } else { short(one.job.commit) }]
+                if one.job.changes is .Some(c) { more.push("+${c.added} −${c.removed}") }
+                match decision(one.job) { "approval" => more.push("approved"), "changes" => more.push("changes requested"), _ => {} }
+                v.text("more",cut(std.text.join(more," · "),((width-20.0)/7.3).to_u64()),ink(mut v,12.0,grey(135)))
+            }
+            v.describe(0u8,"Revision ${at+1}, ${one.stage.name()}")
+            if !here { v.on_click(.Revision(one.job.id.clone())) }
+        }
+    }
+}

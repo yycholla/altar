@@ -2,7 +2,10 @@ namespace desk
 
 priv enum Action {
     SelectText(ui.Id,ui.InputEvent),
-    Annotate(str,u64), Comment(ui.FieldChange), SaveComment, ApproveItem(str,u64), ToggleEvidence,
+    ApproveItem(str,u64), ToggleEvidence,
+    // The pull request: its two views, what is decided and written about it, and the way through its files.
+    View(u64), ApprovePr, AskChanges, Annotate(str,u64), SaveRemark, Cancel, Drop(u64), DropNow(u64), Feedback,
+    Jump(str,u64), Step(bool), Seen(str), ToggleNav, Sides(u64), Glide(f32), Settle,
     AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
     ShowArchive, Archive, ClearWorktree, ToggleDefault(str,bool),
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
@@ -65,6 +68,14 @@ priv fn print_kit(put: |move Vec<u8>, u64, u64| -> ui.ImageId) -> PrintKit {
     }
 }
 
+/// The tabs of a chat.
+priv const CHAT: u64 = 0
+priv const PR: u64 = 1
+priv const GATE: u64 = 2
+/// The views of a pull request.
+priv const OVERVIEW: u64 = 0
+priv const FILES: u64 = 1
+
 /// The fields below a new task.
 priv const SETTINGS: [str; 9] = ["Project", "Branch", "Dollars", "Minutes", "Model", "Agent", "Effort", "Speed", "Model for chat titles and branch names"]
 
@@ -115,7 +126,32 @@ priv struct Desk {
     priv asked: bool = false
     /// Groups of steps that are folded out, and whatever else opens or closes.
     priv unfolded: Vec<str> = []
-    priv anchor: str = "", priv at_line: u64 = 0, priv comment: ui.TextField = ui.TextField {}, priv evidence_only: bool = false
+    priv evidence_only: bool = false
+    /// Which view of the pull request shows.
+    priv view: u64 = 0
+    /// What is being written about it: a comment on line `at_line` of file `anchor`, or what has to change.
+    priv anchor: str = "", priv at_line: u64 = 0
+    priv asking: bool = false
+    priv remark: Vec<Line> = [Line {}]
+    priv remark_cols: u64 = 60
+    /// Remarks that were left without being sent, by job and place.
+    priv stash: Vec<Kept> = []
+    /// The comment that a second click deletes.
+    priv dropping: u64 = NONE
+    /// Files that the person is done with, each with its commit.
+    priv viewed: Vec<str> = []
+    /// Whether the list of files is put away, and how the lines stand: 0 as the width allows, 1 beside each other, 2 in one column.
+    priv nav_off: bool = false
+    priv sides: u64 = 0
+    /// Changes with `files`, and the files as they fit the window that `fit_key` tells of.
+    priv edition: u64 = 0
+    priv fits: Vec<Fit> = [], priv fit_key: str = ""
+    /// Where the diff has been scrolled to, how high it is, and the file at its top.
+    priv top: f32 = 0.0, priv tall: f32 = 0.0, priv at: u64 = 0
+    /// How high the comments among the lines are, and whether that is news to the last frame.
+    priv measured: Vec<Measured> = [], priv unsettled: bool = false
+    /// How far it still has to move, and the file and line it has to show.
+    priv glide: f32 = 0.0, priv goto: str = "", priv goto_line: u64 = 0
     priv criteria: Vec<Criterion> = []
     priv draft: Vec<Line> = [Line {}]
     priv kept: Vec<Kept> = []
@@ -221,10 +257,11 @@ priv fn can_archive(s: Desk, r: Row) -> bool {
 }
 
 /// Whether the open job's files are worth another look: an agent works, and someone watches.
-priv fn watching(s: Desk) -> bool { s.tab == 1 && (if current(s) is .Some(r) { r.stage == .Working } else { false }) }
+priv fn watching(s: Desk) -> bool { s.tab == PR && (if current(s) is .Some(r) { r.stage == .Working } else { false }) }
 
 /// Shows the chat that ends in `id`, or a new one. A message that was not sent stays with its chat.
 priv fn open_job(mut s: Desk, id: str) {
+    put_away(mut s)
     let (old,typed) = (s.open.clone(),draft_text(s.draft))
     s.kept = s.kept.filter { k => k.id != old }
     if !typed.trim().is_empty() { s.kept.push(Kept { id: old, text: typed }) }
@@ -239,7 +276,13 @@ priv fn open_job(mut s: Desk, id: str) {
     s.shown = ""
     s.trouble = ""
     s.watched = 0
-    s.anchor = ""; s.comment.set(""); s.evidence_only = false
+    s.evidence_only = false
+    s.view = OVERVIEW
+    s.dropping = NONE
+    s.edition += 1
+    s.top = 0.0
+    s.at = 0
+    s.goto = ""
     s.version.set("")
     s.evidence.set("")
     s.publishing = false
@@ -251,7 +294,8 @@ priv fn open_job(mut s: Desk, id: str) {
     s.retry = Retest {}
     s.gating = false
     s.asked = false
-    s.tab = 0
+    // Finished work is there to be reviewed. Anything else goes on in the chat.
+    s.tab = if current(s) is .Some(r) && !r.stage.busy() && !r.job.commit.is_empty() { PR } else { CHAT }
     s.unfolded.clear()
     s.sent.clear()
     s.confirm = false
@@ -301,7 +345,8 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     if o.verb == "set" && o.repo == s.scope && note.is_empty() {
         if o.key == "instructions" && o.text == "inherit" { s.instructions.set(s.prefs.instructions) }
     }
-    if o.verb == "comment" && note.is_empty() && s.open == o.job && s.comment.value == o.text { s.anchor = ""; s.comment.set("") }
+    if (o.verb == "comment" || o.verb == "request-changes") && note.is_empty() { sent_remark(mut s,o) }
+    if o.verb == "delete-comment" { s.dropping = NONE }
     if o.verb == "delivery" && note.is_empty() && s.open == o.job { s.evidence.set("") }
     if o.verb == "release" && note.is_empty() && s.open == o.job { s.version.set(""); s.publishing = true }
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
@@ -322,13 +367,21 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     s.starting = o.verb == "run"
     s.sent.push(o.text.clone())
     if draft_text(s.draft).trim() == o.text { s.draft = lay("",s.cols) }
-    s.tab = 0
+    s.tab = CHAT
     s.jump = true
     s.grown += 1
 }
 
 priv fn main_id() -> ui.Id { ui.key("all").child("desk").child("main") }
-priv fn line_id(i: u64) -> ui.Id { main_id().child("composer").child("box").child("lines").child("line$i") }
+/// The lines of the message, or of the remark while one is being written.
+priv fn lines_id(s: Desk) -> ui.Id {
+    if !writing(s) { return main_id().child("composer").child("box").child("lines") }
+    if s.asking { return main_id().child("ask").child("compose").child("lines") }
+    let at: u64 = 0
+    for i in 0..s.files.len() { if s.files[i].path == s.anchor { at = i } }
+    diff_id(s).child("file$at").child("notes${s.at_line}").child("compose").child("lines")
+}
+priv fn line_id(s: Desk, i: u64) -> ui.Id { lines_id(s).child("line$i") }
 priv fn chat_id(id: str) -> ui.Id { main_id().child("chat$id") }
 
 /// Puts `text` in the message and the caret at byte `caret`.
@@ -340,10 +393,15 @@ priv fn rewrite(mut s: Desk, text: str, caret: u64, mut cmds: ui.Cmds<Action>) {
 }
 
 /// Puts the caret in line `i` of the message. The page's own field keeps its caret itself.
-priv fn caret_to(s: Desk, mut cmds: ui.Cmds<Action>, i: u64) { if !s.page { cmds.focus(line_id(i)) } }
+priv fn caret_to(s: Desk, mut cmds: ui.Cmds<Action>, i: u64) { if !s.page && (writing(s) || s.tab == CHAT || s.open.is_empty()) { cmds.focus(line_id(s,i)) } }
 
 /// Puts the caret back in the message when a list closes. The settings have none.
 priv fn to_message(s: Desk, mut cmds: ui.Cmds<Action>) { if !s.setup { caret_to(s,mut cmds,s.draft.len()-1) } }
+
+/// Lets `follow` run once more when the frame after this one has its layout.
+priv fn settle_soon(mut cmds: ui.Cmds<Action>) { cmds.after(std.time.millis(0),.Settle) }
+
+priv fn flip(mut keys: Vec<str>, key: str) { if keys.contains(key) { keys = keys.filter { k => k != key } } else { keys.push(key.clone()) } }
 
 /// The timer runs faster while there is something to animate.
 priv fn moving(s: Desk) -> bool { s.starting || s.gating || if current(s) is .Some(r) { r.stage.busy() } else { false } }
@@ -368,11 +426,23 @@ priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
 /// The half of every message that only concerns the desk itself. What `altar` has to do comes
 /// back as an order, because a window runs it at once and a page sends it to its server.
 priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Option<Order> {
-    if !(msg is .SelectText(_,_)) && !(msg is .Beat(_)) { s.selection = Selection {} }
+    if !writing(s) || !(msg is .Edit(_,_) || msg is .Newline(_) || msg is .Join(_) || msg is .Up(_) || msg is .Down(_)) { return change_desk(mut s,move msg,mut cmds) }
+    // A remark is typed like a message, so it takes the message's place for a moment.
+    let remark = std.mem.take(mut s.remark)
+    let draft = std.mem.replace(mut s.draft,move remark)
+    let cols = std.mem.replace(mut s.cols,s.remark_cols)
+    let out = change_desk(mut s,move msg,mut cmds)
+    s.cols = cols
+    s.remark = std.mem.replace(mut s.draft,move draft)
+    out
+}
+
+priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Option<Order> {
+    if !(msg is .SelectText(_,_)) && !(msg is .Beat(_)) && !(msg is .Settle) && !(msg is .Glide(_)) { s.selection = Selection {} }
     let clear = msg is .ClearWorktree
     match move msg {
         .SelectText(id,event) => s.selection.pending = .Some((id,move event))
-        .Beat(_) => {}
+        .Beat(_) | .Settle => {}
         .AddCriterion => s.criteria.push(Criterion {})
         .DropCriterion => if !s.criteria.is_empty() { s.criteria.truncate(s.criteria.len()-1) }
         .CriterionName(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].name.apply_change(c) }
@@ -386,7 +456,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             return .Some(Order { verb, job: s.open.clone() })
         }
         .New => { open_job(mut s,""); caret_to(s,mut cmds,s.draft.len()-1) }
-        .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1) }
+        .Open(id) => { open_job(mut s,id); caret_to(s,mut cmds,s.draft.len()-1); settle_soon(mut cmds) }
         .List => { s.board = Board {}; stop_browsing(mut s); s.list = true; s.setup = false; s.menu = NONE; s.note = ""; s.confirm = false }
         .Report(verb,repo) => {
             if s.waiting { return .None }
@@ -423,8 +493,79 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Browse(dir) => walk(mut s,dir)
         .Browsed => stop_browsing(mut s)
         .Forget(dir) => return .Some(Order { verb: "forget", text: dir })
-        .Tab(i) => { s.tab = i; s.confirm = false; s.watched = 0 }
-        .Fold(key) => if s.unfolded.contains(key) { s.unfolded = s.unfolded.filter { k => k != key } } else { s.unfolded.push(key) }
+        .Tab(i) => { s.tab = i; s.confirm = false; s.watched = 0; s.dropping = NONE; caret_to(s,mut cmds,if writing(s) { s.remark.len()-1 } else { s.draft.len()-1 }); settle_soon(mut cmds) }
+        .View(i) => { s.view = i; s.dropping = NONE; if writing(s) { caret_to(s,mut cmds,s.remark.len()-1) }; settle_soon(mut cmds) }
+        .ApprovePr => {
+            let .Some(r) = current(s) else { return .None }
+            if !reviewable(s,r) || s.waiting || decision(r.job) == "approval" { return .None }
+            return .Some(Order { verb: "approve-pr", job: s.open.clone(), round: r.job.review_round })
+        }
+        .AskChanges => {
+            let .Some(r) = current(s) else { return .None }
+            if !reviewable(s,r) || s.asking { return .None }
+            write_about(mut s,"",0)
+            caret_to(s,mut cmds,s.remark.len()-1)
+        }
+        .Annotate(path,line) => {
+            let .Some(r) = current(s) else { return .None }
+            if !reviewable(s,r) || writing(s) && s.anchor == path && s.at_line == line { return .None }
+            write_about(mut s,path,line)
+            s.tab = PR
+            s.view = FILES
+            caret_to(s,mut cmds,s.remark.len()-1)
+            settle_soon(mut cmds)
+        }
+        .SaveRemark => return send_remark(s)
+        .Cancel => put_away(mut s)
+        .Drop(i) => s.dropping = i
+        .DropNow(i) => {
+            let .Some(r) = current(s) else { return .None }
+            if s.waiting || s.dropping != i || !droppable(s,r,i) { return .None }
+            return .Some(Order { verb: "delete-comment", job: s.open.clone(), index: i, round: r.job.review_round })
+        }
+        .Feedback => {
+            let .Some(r) = current(s) else { return .None }
+            let asked = feedback(r.job)
+            if asked.is_empty() { return .None }
+            put_away(mut s)
+            s.tab = CHAT
+            let before = draft_text(s.draft).trim().clone()
+            // Asking twice doesn't say it twice.
+            let text = if before.is_empty() || before.contains(asked) { if before.is_empty() { asked } else { before } } else { "$before\n\n$asked" }
+            rewrite(mut s,text,text.len(),mut cmds)
+        }
+        .Jump(path,line) => {
+            s.tab = PR
+            s.view = FILES
+            if is_shut(s,path) && line > 0 { flip(mut s.unfolded,"shut$path") }
+            s.unfolded = s.unfolded.filter { k => k != "filelist" }
+            s.goto = path
+            s.goto_line = line
+            settle_soon(mut cmds)
+        }
+        .Step(on) => {
+            if s.files.is_empty() { return .None }
+            let to = if on { std.num.min(s.at+1,s.files.len()-1) } else if s.at > 0 { s.at-1 } else { 0 }
+            s.goto = s.files[to].path.clone()
+            s.goto_line = 0
+            settle_soon(mut cmds)
+        }
+        .Seen(path) => {
+            flip(mut s.viewed,seen_key(s,path))
+            s.unfolded = s.unfolded.filter { k => k != "shut$path" }
+            s.goto = path
+            s.goto_line = 0
+            settle_soon(mut cmds)
+        }
+        .ToggleNav => s.nav_off = !s.nav_off
+        .Sides(n) => s.sides = n
+        .Glide(dy) => s.glide += dy
+        .Fold(key) => {
+            flip(mut s.unfolded,key)
+            // A long file that closes would leave the window somewhere far below it.
+            let path = std.text.strip_prefix(key,"shut") ?? ""
+            if !path.is_empty() && is_shut(s,path) { s.goto = path.clone(); s.goto_line = 0; settle_soon(mut cmds) }
+        }
         .Again => {
             let .Some(row) = current(s) else { return .None }
             let text = row.job.task.trim().clone()
@@ -476,16 +617,9 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
                 rewrite(mut s,"${text[0..at]}${text[end..text.len()]}",at,mut cmds)
             }
         }
-        .Up(i) => if i > 0 { cmds.focus(line_id(i-1)) }
-        .Down(i) => if i+1 < s.draft.len() { cmds.focus(line_id(i+1)) }
+        .Up(i) => if i > 0 { cmds.focus(line_id(s,i-1)) }
+        .Down(i) => if i+1 < s.draft.len() { cmds.focus(line_id(s,i+1)) }
         .ToggleEvidence => s.evidence_only = !s.evidence_only
-        .Annotate(path,line) => { s.anchor = path; s.at_line = line }
-        .Comment(c) => { let _ = s.comment.apply_change(c) }
-        .SaveComment => {
-            let .Some(r) = current(s) else { return .None }
-            if !s.can_publish || s.waiting || s.anchor.is_empty() { return .None }
-            return .Some(Order { verb: "comment", job: s.open.clone(), text: s.comment.value.clone(), key: s.anchor.clone(), line: s.at_line, round: r.job.review_round })
-        }
         .ApproveItem(item,round) => {
             if !s.can_publish || s.waiting { return .None }
             return .Some(Order { verb: "approve", job: s.open.clone(), text: item, round })
@@ -524,7 +658,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             if token.is_empty() { return .None }
             return .Some(Order { verb: "sync", job: s.open.clone(), text: token })
         }
-        .Revision(id) => { open_job(mut s,id); s.tab = 1 }
+        .Revision(id) => { open_job(mut s,id); s.tab = PR; settle_soon(mut cmds) }
         .PickQueue(id) => {
             if s.queue.contains(id) { s.queue = s.queue.filter { item => item != id } }
             else if current(s) is .Some(row) && row.job.id == id && queueable(s,row) { s.queue.push(id.clone()) }
@@ -538,7 +672,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Retest(name) => return .Some(Order { verb: "retest", job: s.open.clone(), text: name })
         .Judge => {
             if s.asked || moving(s) { return .None }
-            s.tab = 2
+            s.tab = GATE
             s.confirm = false
             s.note = ""
             return .Some(Order { verb: "judge", job: s.open.clone() })
@@ -547,11 +681,12 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Confirm(on) => {
             s.confirm = on
             // Whoever approves must have the reasons in sight.
-            if on { s.tab = 2 }
+            if on { s.tab = PR; s.view = OVERVIEW; s.dropping = NONE }
         }
         .Merge => {
             s.confirm = false
             let .Some(row) = current(s) else { return .None }
+            if !mergeable(s,row) { return .None }
             return .Some(Order { verb: "merge", job: row.job.id.clone(), approve: row.stage == .Ask })
         }
     }
@@ -561,7 +696,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
 priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Grammar } {
     if msg is .Beat(n) {
         if n != s.beat { return move cmds }
-        if n == 0 { cmds.focus(line_id(0)) }
+        if n == 0 { caret_to(s,mut cmds,0) }
         s.beat += 1
         let quick = moving(s)
         if !quick || s.beat%8 == 0 {
@@ -574,11 +709,11 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         cmds.after(std.time.millis(if quick { 60 } else { 450 }),.Beat(s.beat))
         return move cmds
     }
-    let look = msg is .Revision(_) || msg is .Open(_) || msg is .Merge || msg is .Menu(_) || msg is .Setup || msg is .Browse(_) || msg is .Browsed || msg is .Tab(_)
+    let look = msg is .Jump(_,_) || msg is .Revision(_) || msg is .Open(_) || msg is .Merge || msg is .Menu(_) || msg is .Setup || msg is .Browse(_) || msg is .Browsed || msg is .Tab(_)
     if change(mut s,move msg,mut cmds) is .Some(order) {
         let note = carry_out(s.state,s.program,order)
         settle(mut s,order,note)
-        if s.setup || order.verb == "archive" || order.verb == "restore" || order.verb == "clear-worktree" { look = true }
+        if s.setup || order.verb == "archive" || order.verb == "restore" || order.verb == "clear-worktree" || about_review(order.verb) { look = true }
     }
     if look { let _ = refresh(mut s) }
     move cmds
@@ -607,7 +742,12 @@ priv fn follow(mut s: Desk, mut w: ui.Scene<Action>) {
     select_text(mut s.selection,mut w)
     if !s.page && w.rect_of(main_id()) is .Some(r) { s.cols = letters(r.w) }
     if s.menu != NONE { for id in field_ids(s.menu) { if w.rect_of(id) is .Some(r) { s.spot = r } } }
-    if s.tab != 0 || s.open.is_empty() { return }
+    if writing(s) && !s.page && w.rect_of(lines_id(s)) is .Some(r) {
+        let cols = std.num.max(8,((r.w-16.0)/LETTER).to_u64())
+        if cols != s.remark_cols { s.remark_cols = cols; s.remark = lay(draft_text(s.remark),cols) }
+    }
+    follow_diff(mut s,mut w)
+    if s.tab != CHAT || s.open.is_empty() { return }
     let id = chat_id(s.open)
     // A chat that has not been drawn yet has no layout, so it stays due.
     let (Option.Some(end),Option.Some(r)) = (w.at_end(id),w.rect_of(id)) else { return }

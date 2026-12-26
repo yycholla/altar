@@ -84,6 +84,10 @@ field.addEventListener('compositionstart', () => { composing = true })
 field.addEventListener('compositionend', () => { composing = false })
 field.addEventListener('keydown', e => {
   e.stopPropagation()
+  if (e.key === 'Escape' && !e.isComposing) {
+    if (ui.exports.desk_cancel(ui.handle)) { e.preventDefault(); field.blur(); send() }
+    return
+  }
   // On a phone Enter starts a line, because there is no other key for it.
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || finger) return
   e.preventDefault()
@@ -91,7 +95,9 @@ field.addEventListener('keydown', e => {
   send()
 })
 // The desk must not take the press for its own and move the focus.
-for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel']) field.addEventListener(type, e => e.stopPropagation())
+for (const type of ['pointerdown', 'pointermove', 'pointerup']) field.addEventListener(type, e => e.stopPropagation())
+// A field that shows all its lines leaves the wheel to the page behind it.
+field.addEventListener('wheel', e => { if (field.scrollHeight > field.clientHeight + 1) e.stopPropagation() })
 
 /// Puts the field where the desk left room for it, with the text that the desk has.
 function placeField(surfaces) {
@@ -101,6 +107,9 @@ function placeField(surfaces) {
   field.style.transform = `translate(${x}px,${y}px)`
   field.style.width = `${w}px`
   field.style.height = `${h}px`
+  // A field among the lines of a diff scrolls with them, and must not cover what is above them.
+  const [cx, cy, cw, ch] = slot.clip, cut = n => `${Math.max(0, n)}px`
+  field.style.clipPath = cw > 0 && ch > 0 ? `inset(${cut(cy - y)} ${cut(x + w - cx - cw)} ${cut(y + h - cy - ch)} ${cut(cx - x)})` : ''
   const shown = field.hidden
   field.hidden = false
   const now = JSON.parse(text('desk_typed'))
@@ -110,7 +119,7 @@ function placeField(surfaces) {
   const other = !composing && field.value !== now.text
   if (other) field.value = now.text
   // Another text wants another height, and so does another width.
-  if (other || shown || w !== fieldWidth) queueMicrotask(typed)
+  if (other || shown || moved || w !== fieldWidth) queueMicrotask(typed)
   fieldWidth = w
   // On a phone the focus would bring up the keyboard unasked.
   if ((moved || shown) && !finger) field.focus({ preventScroll: true })

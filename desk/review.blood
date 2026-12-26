@@ -1,49 +1,166 @@
 namespace desk
 
+// What people decide and write about a commit: approvals, requests for changes and comments on lines.
+
 @derive(std.Json)
 priv struct Review {
-    priv round: u64, priv commit: str, priv operator: str, priv at: u64,
-    priv criterion: str, priv file: str, priv line: u64, priv note: str,
+    /// `approval` or `changes` for a decision, `deleted` for a comment that is gone, and nothing
+    /// for a comment or an approved criterion.
+    priv kind: str = "",
+    priv round: u64, priv commit: str, priv operator: str = "", priv at: u64 = 0,
+    priv criterion: str = "", priv file: str = "", priv line: u64 = 0, priv note: str = "",
 }
 
-priv fn decision_rows(s: Desk, row: Row, width: f32, mut v: ui.View<Action>) {
-    let j = row.job
-    for i in 0..j.asks.len() {
-        let item = j.asks[i]
-        if !(item.starts_with("acceptance: ") || item == "read the independent review before approving") { continue }
-        let done = j.reviews.any({ r => r.round == j.review_round && r.commit == j.commit && r.criterion == item })
-        prose(s,mut v,"criterion$i",item,if done { moss() } else { grey(230) })
-        if done { label(mut v,"accepted$i","Approved for this round") }
-        else if s.can_publish && row.stage == .Ask && !s.waiting {
-            v.row("accept$i",ui.Box {}) { mut v => action(mut v,s.print,"accept","Approve criterion",false,.ApproveItem(item.clone(),j.review_round)) }
+/// What was decided last about the current commit in this round. It has to agree with `pr_decision` of altar.
+priv fn decision(j: Job) -> str {
+    let out = ""
+    for r in j.reviews { if r.commit == j.commit && r.round == j.review_round && (r.kind == "approval" || r.kind == "changes") { out = r.kind.clone() } }
+    out
+}
+
+/// The entry that made the decision.
+priv fn decider(j: Job) -> Option<Review> {
+    let out: Option<Review> = .None
+    for r in j.reviews { if r.commit == j.commit && r.round == j.review_round && (r.kind == "approval" || r.kind == "changes") { out = .Some(r.clone()) } }
+    out
+}
+
+priv fn about_review(verb: str) -> bool { verb == "approve-pr" || verb == "request-changes" || verb == "delete-comment" || verb == "comment" || verb == "approve" }
+
+/// Whether this is a comment on a line of the commit that the job has now.
+priv fn on_line(j: Job, r: Review) -> bool { r.kind.is_empty() && r.criterion.is_empty() && r.line > 0 && !r.file.is_empty() && r.commit == j.commit }
+
+priv fn newest(s: Desk, id: str) -> bool { !s.rows.any({ r => r.job.after == id }) }
+
+/// Whether the person may decide about this job now.
+priv fn reviewable(s: Desk, r: Row) -> bool {
+    s.can_publish && r.job.status == "committed" && r.job.review_round > 0 && !r.job.commit.is_empty() && !r.stage.busy() && !s.gating && !s.asked && newest(s,r.job.id)
+}
+
+priv fn droppable(s: Desk, r: Row, i: u64) -> bool { reviewable(s,r) && i < r.job.reviews.len() && on_line(r.job,r.job.reviews[i]) }
+
+/// Whether something is being written about the pull request, where it can be seen.
+priv fn writing(s: Desk) -> bool { s.tab == PR && !s.open.is_empty() && (s.asking || s.view == FILES && !s.anchor.is_empty()) }
+
+priv fn target(s: Desk) -> str { "${s.open} ${if s.asking { "" } else { "${s.anchor}:${s.at_line}" }}" }
+
+/// Closes the field for a remark. What was typed waits for the next time.
+priv fn put_away(mut s: Desk) {
+    if !s.asking && s.anchor.is_empty() { return }
+    let (id,text) = (target(s),draft_text(s.remark))
+    s.stash = s.stash.filter { k => k.id != id }
+    if !text.trim().is_empty() { s.stash.push(Kept { id, text }) }
+    s.asking = false
+    s.anchor = ""
+    s.at_line = 0
+    s.remark = [Line {}]
+}
+
+/// Opens it for a line, or without one for what has to change.
+priv fn write_about(mut s: Desk, path: str, line: u64) {
+    put_away(mut s)
+    s.asking = path.is_empty()
+    s.anchor = path.clone()
+    s.at_line = line
+    s.dropping = NONE
+    let id = target(s)
+    for k in s.stash { if k.id == id { s.remark = lay(k.text,if s.page { ENDLESS } else { s.remark_cols }) } }
+}
+
+priv fn send_remark(s: Desk) -> Option<Order> {
+    let .Some(r) = current(s) else { return .None }
+    let text = draft_text(s.remark).trim().clone()
+    if text.is_empty() || s.waiting || !writing(s) || !reviewable(s,r) { return .None }
+    if s.asking { return .Some(Order { verb: "request-changes", job: s.open.clone(), text, round: r.job.review_round }) }
+    .Some(Order { verb: "comment", job: s.open.clone(), text, key: s.anchor.clone(), line: s.at_line, round: r.job.review_round })
+}
+
+/// The remark arrived, so its field goes, unless something else is in it by now.
+priv fn sent_remark(mut s: Desk, o: Order) {
+    let id = "${o.job} ${if o.verb == "comment" { "${o.key}:${o.line}" } else { "" }}"
+    s.stash = s.stash.filter { k => k.id != id || k.text.trim() != o.text }
+    if s.open != o.job || (s.asking || !s.anchor.is_empty()) && target(s) != id || draft_text(s.remark).trim() != o.text { return }
+    s.remark = [Line {}]
+    put_away(mut s)
+}
+
+/// What the reviewers want from the next revision, as a message to the agent.
+priv fn feedback(j: Job) -> str {
+    let out: Vec<str> = []
+    if decision(j) == "changes" && decider(j) is .Some(r) { out.push(r.note.trim().clone()) }
+    for r in j.reviews { if on_line(j,r) { out.push("${r.file}:${r.line}\n${r.note.trim()}") } }
+    if out.is_empty() { "" } else { "Address this review feedback:\n\n${std.text.join(out,"\n\n")}" }
+}
+
+priv fn ago(s: Desk, at: u64) -> str {
+    if at == 0 || s.now == 0 { return "" }
+    let n = s.now-std.num.min(at,s.now)
+    if n < 60 { "just now" } else if n < 3600 { "${n/60} min ago" } else if n < 86400 { "${n/3600} h ago" } else { "${plural(n/86400,"day")} ago" }
+}
+
+/// One entry of the review, by its place `i` among those of `r`. `here` is false in the overview,
+/// where a comment also says which line it is about.
+priv fn note_card(s: Desk, r: Row, i: u64, here: bool, mut v: ui.View<Action>) {
+    let n = r.job.reviews[i]
+    let (title,color) = match n.kind {
+        "approval" => ("Approved this revision",wax())
+        "changes" => ("Requested changes",accent())
+        _ => if n.criterion.is_empty() { ("Commented",grey(200)) } else { ("Accepted a criterion",wax()) }
+    }
+    let style = v.style(ui.Style { bg: .Some(grey(18)), border: .Some(if n.kind == "changes" { accent() } else if n.kind == "approval" { wax() } else { grey(44) }), border_w: 1.0, pad: ui.Insets.xy(12.0,9.0) })
+    let jump = !here && on_line(r.job,n) && r.job.id == s.open
+    v.col("note$i",ui.Box { w: .Fill, gap: 6.0, style }) { mut v =>
+        v.row("who",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("title",title,ink(mut v,12.0,color))
+            if !n.operator.is_empty() { v.text("name",cut(n.operator,if small(mut v) { 16 } else { 32 }),ink(mut v,12.0,grey(150))) }
+            v.space()
+            v.text("when",ago(s,n.at),ink(mut v,12.0,grey(115)))
         }
-    }
-    if j.reviews.is_empty() { return }
-    section(mut v,s.print,"reviewLog","Review history",width)
-    for i in 0..j.reviews.len() {
-        let r = j.reviews[i]
-        let name = if r.criterion.is_empty() { "${r.file} · line ${r.line}" } else { "Approved ${r.criterion}" }
-        prose(s,mut v,"decision$i","Round ${r.round} · ${r.operator} · $name\n${r.note}",grey(215))
-    }
-}
-
-priv fn inline_review(s: Desk, path: str, line: u64, mut v: ui.View<Action>) {
-    if s.tab != 1 { return }
-    for row in s.rows { if row.job.id == s.open { line_review(s,row.job,path,line,mut v); return } }
-}
-
-priv fn line_review(s: Desk, j: Job, path: str, line: u64, mut v: ui.View<Action>) {
-    if j.status == "committed" && s.can_publish && j.review_round > 0 {
-        v.on_click(.Annotate(path.clone(),line))
-        if s.anchor == path && s.at_line == line {
-            v.col("compose$line",ui.Box { gap: 4.0 }) { mut v =>
-                v.text_field("comment","Comment on line $line",s.comment,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.comment.value.is_empty()) }) { move c => .Comment(move c) }
-                if !s.waiting && !s.comment.value.trim().is_empty() { v.row("send",ui.Box {}) { mut v => action(mut v,s.print,"save","Save comment",true,.SaveComment) } }
+        if !here && n.line > 0 { v.text_box("place","${n.file}:${n.line}",.Fill,.Hug,ink(mut v,12.0,grey(140))) }
+        if !n.criterion.is_empty() { prose(s,mut v,"criterion",n.criterion,grey(215)) }
+        if !n.note.trim().is_empty() { prose(s,mut v,"text",n.note.trim(),grey(232)) }
+        let may = droppable(s,r,i) && r.job.id == s.open
+        if jump || may {
+            v.row("do",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                if jump { action(mut v,s.print,"show","View in files",false,.Jump(n.file.clone(),n.line)) }
+                if may && s.dropping == i {
+                    if !small(mut v) { v.text("sure","Delete this comment for everyone?",ink(mut v,12.0,grey(200))) }
+                    action(mut v,s.print,"delete",if s.waiting { "Deleting…" } else { "Delete comment" },true,.DropNow(i))
+                    action(mut v,s.print,"keep","Keep",false,.Drop(NONE))
+                } else if may { action(mut v,s.print,"drop","Delete",false,.Drop(i)) }
             }
         }
     }
-    for i in 0..j.reviews.len() {
-        let r = j.reviews[i]
-        if r.file == path && r.line == line && r.commit == j.commit { prose(s,mut v,"note$i","${r.operator} · ${r.note}",wax()) }
+}
+
+/// The comments on a line, and the field for another one.
+priv fn line_notes(s: Desk, r: Row, path: str, line: u64, width: f32, mut v: ui.View<Action>) {
+    let left: f32 = if small(mut v) { 8.0 } else { 54.0 }
+    let most = std.num.min(width-left-8.0,820.0)
+    v.col("notes$line",ui.Box { w: .Fixed(left+most), gap: 8.0, pad: ui.Insets { left, right: 0.0, top: 8.0, bottom: 8.0 } }) { mut v =>
+        for i in 0..r.job.reviews.len() { let n = r.job.reviews[i]; if on_line(r.job,n) && n.file == path && n.line == line { note_card(s,r,i,true,mut v) } }
+        if !s.asking && s.anchor == path && s.at_line == line { remark_box(s,"Comment on line $line","Save comment",mut v) }
+    }
+}
+
+priv fn remark_hint(s: Desk) -> str { if s.asking { "What has to change before this can merge?" } else { "Leave a comment" } }
+
+/// Where a remark is typed. The page puts the browser's own field there, like for a message.
+priv fn remark_box(s: Desk, title: str, save: str, mut v: ui.View<Action>) {
+    let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(accent()), border_w: 1.0, pad: ui.Insets.xy(10.0,9.0) })
+    let empty = draft_text(s.remark).trim().is_empty()
+    v.col("compose",ui.Box { w: .Fill, gap: 7.0, style }) { mut v =>
+        v.text("title",title,ink(mut v,12.0,grey(170)))
+        if s.page {
+            let high = std.num.clamp(s.high,if small(mut v) { 62.0 } else { 50.0 },std.num.max(62.0,v.height()*0.3))
+            if s.menu == NONE { v.surface("message",MESSAGE,.Fill,.Fixed(high)) } else { v.rect("message",ui.Box { h: .Fixed(high) }) }
+        } else { type_lines(s,s.remark,remark_hint(s),2,true,mut v) }
+        v.row("foot",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if !small(mut v) { v.text("keys","Enter saves · Shift Enter starts a line · Esc closes",ink(mut v,12.0,grey(105))) }
+            v.space()
+            action(mut v,s.print,"cancel","Cancel",false,.Cancel)
+            if s.waiting { v.text("saving","Saving…",ink(mut v,12.0,grey(150))) }
+            else { action(mut v,s.print,"save",save,!empty,.SaveRemark) }
+        }
     }
 }

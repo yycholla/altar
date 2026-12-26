@@ -46,7 +46,7 @@ test "only a job that may merge offers it, and it asks once more" {
             if !offered { continue }
             book.input_with(mut s,.Activate { id: bar().child("merge") },draw,update)
             // The first click only asks, with the gate's reasons beside it.
-            assert s.confirm && s.tab == 2 && s.note.is_empty()
+            assert s.confirm && s.tab == PR && s.view == OVERVIEW && s.note.is_empty()
             let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
             assert book.rect_of(bar().child("cancel")) is .Some(_)
             book.input_with(mut s,.Activate { id: bar().child("cancel") },draw,update)
@@ -85,7 +85,7 @@ test "a message keeps its text when it is typed, split, joined and left for a wh
         book.input_with(mut s,.Activate { id: show },draw,update)
         assert s.open.is_empty() && draft_text(s.draft) == "Add a thing\nand test it" && s.settings[0].value == "/p/thing"
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
-        book.input_with(mut s,.Focus { id: line_id(1) },draw,update)
+        book.input_with(mut s,.Focus { id: line_id(s,1) },draw,update)
         s.draft[1].field.select(3,3)
         book.input_with(mut s,.Key { key: .Enter, mods: ui.Mods { shift: true } },draw,update)
         assert draft_text(s.draft) == "Add a thing\nand\n test it"
@@ -309,7 +309,7 @@ test "deployment orders use separate environment and version arguments" {
 test "owners can submit inline comments and approve a manual item in the displayed round" {
     for wide in [1360.0f32,390.0] {
         let s = bench("committed","ask")
-        s.tab = 2
+        s.tab = PR
         s.page = true
         s.rows[0].job.commit = "0123456789ab"
         s.rows[0].job.review_round = 3
@@ -317,7 +317,7 @@ test "owners can submit inline comments and approve a manual item in the display
         let book = ui.Scene.open<Action>(512,wide,3000.0)
         defer book.close()
         let shell = ui.FakeShell {}
-        let approve = main_id().child("gatea").child("page").child("accept0").child("accept")
+        let approve = rail(wide).child("criterion0").child("do").child("accept")
         s.can_publish = false
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
         assert book.rect_of(approve) is .None
@@ -328,21 +328,23 @@ test "owners can submit inline comments and approve a manual item in the display
         book.input_with(mut s,.Activate { id: approve },draw,page_update)
         assert s.order == Order { verb: "approve", job: "a", text: "acceptance: check docs", round: 3 }
         settle(mut s,s.order.clone(),"")
-        s.tab = 1
+        s.view = FILES
+        s.sides = 1
         let f = FileDiff { path: "lib.blood", old: ["a"], new: ["b"] }
         f.rows = align(whole(f.old),whole(f.new))
         s.files = [f]
+        s.edition += 1
         book.invalidate()
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
-        let file = main_id().child("changesa").child("file0")
-        let line = file.child(if wide > 500.0 { "row0" } else { "new0" })
+        let file = diff_id(s).child("file0")
+        let line = if wide > 500.0 { file.child("row0").child("new") } else { file.child("new0") }
         assert book.rect_of(line) is .Some(_)
         book.input_with(mut s,.Activate { id: line },draw,page_update)
         assert s.anchor == "lib.blood" && s.at_line == 1
-        s.comment.set("Explain")
+        s.remark = lay("Explain",ENDLESS)
         book.invalidate()
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
-        let save = file.child("compose1").child("send").child("save")
+        let save = file.child("notes1").child("compose").child("foot").child("save")
         book.input_with(mut s,.Activate { id: save },draw,page_update)
         assert s.order == Order { verb: "comment", job: "a", key: "lib.blood", text: "Explain", line: 1, round: 3 }
     }
@@ -632,7 +634,7 @@ test "queue approval keeps selection order and rejects stale or cross-project ro
     for wide in [1360.0f32,390.0] {
         let s = bench("committed","pass")
         s.page = true
-        s.tab = 2
+        s.tab = PR
         s.rows[0].job.commit = "0123456789ab"
         s.rows[0].job.asks = []
         let second = s.rows[0].clone()
@@ -641,9 +643,8 @@ test "queue approval keeps selection order and rejects stale or cross-project ro
         let book = ui.Scene.open<Action>(512,wide,3000.0)
         defer book.close()
         let shell = ui.FakeShell {}
-        let page = main_id().child("gatea").child("page")
-        let add = page.child("pick").child("add")
-        let submit = page.child("queue").child("submit")
+        let add = rail(wide).child("next").child("add")
+        let submit = rail(wide).child("queue").child("send").child("submit")
         s.can_publish = false
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
         assert book.rect_of(add) is .None
@@ -664,6 +665,11 @@ test "queue approval keeps selection order and rejects stale or cross-project ro
         assert submit_queue(s) is .None
         s.rows[1].job.repo = "/p/thing"
         s.rows[1].stage = .Ask
+        assert submit_queue(s) is .None
+        // Requested changes keep a passing job out of the queue as well.
+        s.rows[1].stage = .Ready
+        assert submit_queue(s) is .Some(_)
+        s.rows[1].job.reviews.push(Review { kind: "changes", round: 0, commit: "0123456789ab" })
         assert submit_queue(s) is .None
         assert order_args(Order { verb: "queue", job: "a", ids: ["a","--approve"] }) is .None
     }

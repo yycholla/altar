@@ -49,6 +49,12 @@ pub fn Scene.scroll_to_end<Msg>(mut w: Scene<Msg>, id: ui.Id) {
     let _ = w.eph.scroll_by(id,10000000.0,10000000.0,w.now_ns)
 }
 
+/// Moves the scroll view `id` by `dy`, but not past its ends.
+pub fn Scene.scroll_move<Msg>(mut w: Scene<Msg>, id: ui.Id, dy: f32) {
+    let most = if w.scroll_range_for(id.bits) is .Some(r) { r.most } else { 0.0 }
+    let _ = w.eph.scroll_by(id,dy,most,w.now_ns)
+}
+
 /// Measures the fonts in `assets`, in which every letter is as wide as the next. The page uses it
 /// because `ui.web` lays text out before a browser has seen it.
 @derive(Copy)

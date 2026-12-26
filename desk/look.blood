@@ -47,7 +47,7 @@ priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
 @derive(std.Json, Eq)
 priv struct Order {
     priv ids: Vec<str> = [],
-    priv round: u64 = 0, priv line: u64 = 0,
+    priv round: u64 = 0, priv line: u64 = 0, priv index: u64 = 0,
     priv spec: str = "",
     priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
     priv repo: str = "", priv base: str = "", priv budget: str = "", priv minutes: str = "", priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
@@ -84,6 +84,9 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
         "comment" => .Some(["comment",o.job.clone()," ${o.text}","--file",o.key.clone(),"--line","${o.line}","--round","${o.round}"])
+        "approve-pr" => .Some(["approve-pr",o.job.clone(),"--round","${o.round}"])
+        "request-changes" => if o.text.trim().is_empty() { .None } else { .Some(["request-changes",o.job.clone()," ${o.text}","--round","${o.round}"]) }
+        "delete-comment" => .Some(["delete-comment",o.job.clone(),"${o.index}","--round","${o.round}"])
         "approve" => .Some(["approve",o.job.clone(),o.text.clone(),"--round","${o.round}"])
         "deploy" => if valid_version(o.text) && valid_version(o.key) { .Some(["deploy",o.job.clone(),o.text.clone(),"--environment",o.key.clone()]) } else { .None }
         "release" => if valid_version(o.text) { .Some(["release",o.job.clone(),o.text.clone()]) } else { .None }
@@ -121,7 +124,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
 
 priv fn want(s: Desk) -> Want {
     let (menu,repo) = asked(s)
-    let gate = if s.tab == 2 && s.board.verb.is_empty() && !s.setup && !s.list { s.open.clone() } else { "" }
+    let gate = if s.tab != CHAT && s.board.verb.is_empty() && !s.setup && !s.list { s.open.clone() } else { "" }
     Want { menu, repo, gate, gated: s.gated.clone(), known: s.known_mark.clone(), parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
 }
 
@@ -199,6 +202,7 @@ priv fn take(mut s: Desk, look: Look) {
         s.files = read_files(look.patch)
         for f in mut s.files { for c in look.shades { if c.key == f.path { f.old_tones = c.old.clone(); f.new_tones = c.new.clone() } } }
         s.patch = look.patch.clone()
+        s.edition += 1
     }
 }
 
@@ -225,6 +229,15 @@ test "an order becomes the arguments of altar, and nonsense becomes nothing" {
     for bad in [Order { verb: "merge" },Order { verb: "merge", job: "../x" },Order { verb: "stop", job: "--all.x" },Order { verb: "tell", job: "a" },Order { verb: "gate", job: "a", text: "b" }] {
         assert order_args(bad) is .None
     }
+}
+
+/// Decisions name the round they are about, and free text must never pass for an option.
+test "review orders carry their round, and a request without a reason is none" {
+    assert order_args(Order { verb: "approve-pr", job: "a", round: 3 }) == .Some(["approve-pr","a","--round","3"])
+    assert order_args(Order { verb: "request-changes", job: "a", text: "--no", round: 2 }) == .Some(["request-changes","a"," --no","--round","2"])
+    assert order_args(Order { verb: "request-changes", job: "a", text: " \n", round: 2 }) is .None
+    assert order_args(Order { verb: "delete-comment", job: "a", index: 4, round: 2 }) == .Some(["delete-comment","a","4","--round","2"])
+    for verb in ["approve-pr","request-changes","delete-comment"] { assert order_args(Order { verb: verb.clone(), job: "../a", text: "x", round: 1 }) is .None }
 }
 
 /// A failed refresh must leave the most recent successful diff on screen.

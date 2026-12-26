@@ -80,14 +80,14 @@ priv fn cut(text: str, most: u64) -> str {
 
 priv fn short(commit: str) -> str { commit[0..std.num.min(commit.len(),10)].clone() }
 
-priv fn tabs(mut v: ui.View<Action>, kit: PrintKit, key: str, names: Vec<str>, picked: u64, size: f32) {
+priv fn tabs(mut v: ui.View<Action>, kit: PrintKit, key: str, names: Vec<str>, picked: u64, size: f32, views: bool = false) {
     let gap: f32 = if small(mut v) { 26.0 } else { 14.0 }
     v.col(key,ui.Box { w: .Hug, gap: if small(mut v) { 0.0 } else { 6.0 } }) { mut v =>
         v.row("tabs",ui.Box { w: .Hug, gap }) { mut v =>
             for i in 0..names.len() {
                 let pad = if small(mut v) { ui.Insets.xy(0.0,9.0) } else { ui.Insets.unset() }
                 v.col("tab$i",ui.Box { w: .Hug, pad }) { mut v => tab_label(mut v,"label",names[i],i == picked,size) }
-                v.on_click(.Tab(i))
+                v.on_click(if views { .View(i) } else { .Tab(i) })
             }
         }
         let font = ui.Font.sized(size,ui.FACE_USER)
@@ -310,8 +310,8 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
                 } else if last && r.stage.halted() { v.text_box("hint",if r.stage == .Refused { "Write a message to have it repaired." } else if !j.rebased.is_empty() && j.commit.is_empty() { "The change before the rebase still stands. Rebase again on the Gate tab, or write a message to go on from that change." } else if j.commit.is_empty() { "Write a message to try again. The next agent learns what this one was asked." } else { "Write a message to go on from here." },.Fill,.Hug,ink(mut v,13.0,grey(130))) }
                 if last && !j.commit.is_empty() {
                     v.row("next",ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        action(mut v,s.print,"changes","See changes",false,.Tab(1))
-                        action(mut v,s.print,"gate","See the gate",false,.Tab(2))
+                        action(mut v,s.print,"changes",if r.stage == .Merged { "See pull request" } else { "Review pull request" },r.stage.waiting(),.Tab(PR))
+                        action(mut v,s.print,"gate","See the gate",false,.Tab(GATE))
                     }
                 }
             }
@@ -399,143 +399,6 @@ priv fn picture(mut v: ui.View<Action>, kit: PrintKit, key: str, p: Plate, text:
     }
 }
 
-priv const DIFF_ROWS: u64 = 1500
-priv const CODE: f32 = 7.8
-
-/// A line in its tones. `mark` is the ground of the words that changed.
-priv fn toned(mut v: ui.View<Action>, key: str, parts: Vec<Piece>, room: f32, color: ui.Color, mark: ui.Color) {
-    let lit = v.style(ui.Style { bg: .Some(mark), color: .Some(grey(250)), font: ui.Font.sized(13.0,ui.FACE_USER) })
-    let lines = wrap(parts,std.num.max(8,(room/CODE).to_u64()))
-    v.col(key,ui.Box { w: .Fill }) { mut v =>
-        for k in 0..lines.len() {
-            v.row("line$k",ui.Box { w: .Fill }) { mut v =>
-                for i in 0..lines[k].len() {
-                    let p = lines[k][i]
-                    if p.changed { v.row("mark$i",ui.Box { w: .Hug, style: lit }) { mut v => v.text("t",p.text,ink(mut v,13.0,tone_color(p.tone,grey(250),true))) } }
-                    else { v.text("same$i",p.text,ink(mut v,13.0,tone_color(p.tone,color,false))) }
-                }
-            }
-        }
-    }
-}
-
-/// One side of a row: line `n`, its tones as `shade` writes them, and the line on the other side.
-priv struct Side { priv line: str, priv other: str, priv tones: str, priv n: u64 }
-
-/// Draws the number and the line, with the changed words lit.
-priv fn half(mut v: ui.View<Action>, key: str, side: Side, changed: bool, red: bool, width: f32) {
-    let there = side.n != NONE
-    let back = if !there { grey(12) } else if !changed { paper() } else if red { ui.Color.srgb(34,11,16,1.0) } else { ui.Color.srgb(17,23,14,1.0) }
-    let color = if !changed { grey(180) } else if red { ui.Color.srgb(244,170,180,1.0) } else { ui.Color.srgb(190,217,184,1.0) }
-    let style = v.style(ui.Style { bg: .Some(back), pad: ui.Insets { left: 0.0, right: 6.0, top: 1.0, bottom: 1.0 } })
-    v.row(key,ui.Box { w: .Fixed(width), h: .Fill, style, gap: 10.0 }) { mut v =>
-        v.row("no",ui.Box { w: .Fixed(36.0), justify: .End }) { mut v => v.text("n",if there { "${side.n+1}" } else { " " },ink(mut v,12.0,grey(if changed { 130 } else { 90 }))) }
-        if !there { return }
-        let room = width-54.0
-        let marked = changed && !side.other.is_empty() && !side.line.is_empty()
-        if marked || !side.tones.is_empty() {
-            let parts: Vec<Piece> = [Piece { text: side.line.clone(), changed: false }]
-            if marked { parts = pieces(side.line,side.other) }
-            let mark = if red { ui.Color.srgb(112,24,40,1.0) } else { ui.Color.srgb(48,78,42,1.0) }
-            toned(mut v,"words",dye(parts,side.tones),room,color,mark)
-        } else { v.text_box("code",if side.line.is_empty() { " " } else { side.line },.Fill,.Hug,ink(mut v,13.0,color)) }
-    }
-}
-
-/// Rows for a narrow window: the lines that went, and under them the ones that came.
-priv fn stacked(s: Desk, f: FileDiff, from: u64, end: u64, width: f32, mut v: ui.View<Action>) {
-    let i = from
-    while i < end {
-        let start = i
-        while i < end && f.rows[i].changed { i += 1 }
-        for k in start..i {
-            let p = f.rows[k]
-            if p.left != NONE { v.row("old$k",ui.Box {}) { mut v => half(mut v,"line",Side { line: f.old[p.left].clone(), other: line_at(f.new,p.right), tones: line_at(f.old_tones,p.left), n: p.left },true,true,width) } }
-        }
-        for k in start..i {
-            let p = f.rows[k]
-            if p.right != NONE { v.row("new$k",ui.Box {}) { mut v => half(mut v,"line",Side { line: f.new[p.right].clone(), other: line_at(f.old,p.left), tones: line_at(f.new_tones,p.right), n: p.right },true,false,width) }; inline_review(s,f.path,p.right+1,mut v) }
-        }
-        if i < end { let p = f.rows[i]; v.row("same$i",ui.Box {}) { mut v => half(mut v,"line",Side { line: f.new[p.right].clone(), other: "", tones: line_at(f.new_tones,p.right), n: p.right },false,false,width) }; inline_review(s,f.path,p.right+1,mut v); i += 1 }
-    }
-}
-
-/// The end of a path, which says more than its start.
-priv fn path_end(path: str, room: u64) -> str {
-    if path.len() <= room { return path.clone() }
-    let at = path.len()-std.num.max(room,2)+1
-    while at < path.len() && !path.is_char_boundary(at) { at += 1 }
-    "…${path[at..path.len()]}"
-}
-
-/// A file with its old version on the left and its new one on the right. Returns the rows drawn.
-priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Action>) -> u64 {
-    let shut = "shut${f.path}"
-    let closed = s.unfolded.contains(shut)
-    let bar = v.style(ui.Style { bg: .Some(grey(22)), hover_bg: .Some(grey(30)), pad: ui.Insets.xy(10.0,7.0) })
-    v.row("name",ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
-        v.text("sign",if closed { "+" } else { "−" },ink(mut v,13.0,accent()))
-        v.text("path",path_end(f.path,(std.num.max(width-140.0,80.0)/8.4).to_u64()),ink(mut v,14.0,grey(249)))
-        v.space()
-        if !f.note.is_empty() && f.rows.is_empty() { v.text("note",f.note,ink(mut v,13.0,grey(150))) }
-        if f.added > 0 { v.text("added","+${f.added}",ink(mut v,13.0,moss())) }
-        if f.removed > 0 { v.text("removed","−${f.removed}",ink(mut v,13.0,accent())) }
-    }
-    v.on_click(.Fold(shut.clone()))
-    if closed { 0 } else { file_rows(s,f,room,width,mut v) }
-}
-
-/// The lines of both versions. Returns the rows drawn, which are at most `room`.
-priv fn file_rows(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Action>) -> u64 {
-    let (wide,one) = ((width-1.0)*0.5,small(mut v))
-    let n: u64 = 0
-    for t in stretches(f.rows) {
-        if n >= room { break }
-        let gap = "gap${f.path}:${t.from}"
-        if t.hidden && !s.unfolded.contains(gap) {
-            let style = v.style(ui.Style { bg: .Some(grey(14)), hover_bg: .Some(grey(24)), pad: ui.Insets.xy(10.0,4.0) })
-            v.row("gap${t.from}",ui.Box { justify: .Center, style }) { mut v => v.text("text","${t.to-t.from} lines are the same",ink(mut v,12.0,grey(120))) }
-            v.on_click(.Fold(gap.clone()))
-            n += 1
-            continue
-        }
-        let end = std.num.min(t.to,t.from+(room-n))
-        if one { stacked(s,f,t.from,end,width,mut v); n += end-t.from; continue }
-        for i in t.from..end {
-            let p = f.rows[i]
-            let (old,new) = (line_at(f.old,p.left),line_at(f.new,p.right))
-            v.row("row$i",ui.Box { gap: 1.0 }) { mut v =>
-                half(mut v,"old",Side { line: old.clone(), other: new.clone(), tones: line_at(f.old_tones,p.left), n: p.left },p.changed,true,wide)
-                half(mut v,"new",Side { line: new.clone(), other: old.clone(), tones: line_at(f.new_tones,p.right), n: p.right },p.changed,false,wide)
-            }
-            if p.right != NONE { inline_review(s,f.path,p.right+1,mut v) }
-            n += 1
-        }
-    }
-    n
-}
-
-priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
-    let live = r.stage == .Working
-    if !s.trouble.is_empty() && s.files.is_empty() { picture(mut v,s.print,"none",.Snuffed,cut(s.trouble,90)); return }
-    if live && s.files.is_empty() { picture(mut v,s.print,"none",.Altar,"The agent has not changed a file yet."); return }
-    if !live && r.job.commit.is_empty() { picture(mut v,s.print,"none",.Snuffed,"This agent left no commit."); return }
-    let side: f32 = if small(mut v) { 8.0 } else { 24.0 }
-    v.row("summary",ui.Box { pad: ui.Insets { left: side, right: side, top: 12.0, bottom: 0.0 } }) { mut v =>
-        if live { busy_line(s,"Live · ${diff_size(s.files)}",mut v) }
-        else { v.text("counts",diff_size(s.files),ink(mut v,14.0,grey(201))) }
-    }
-    v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(side,14.0) }) { mut v =>
-        if !live && s.can_publish && r.job.status == "committed" { prose(s,mut v,"hint","Select a candidate line to comment.",grey(170)) }
-        let room = DIFF_ROWS
-        for i in 0..s.files.len() {
-            if room == 0 { break }
-            v.col("file$i",ui.Box {}) { mut v => room -= file_view(s,s.files[i],room,main-side*2.0,mut v) }
-        }
-        if room == 0 { prose(s,mut v,"rest","This is not all of it. Read the rest with: altar diff ${r.job.id}",grey(140)) }
-    }
-}
-
 /// Who did the work, such as "Codex, gpt-5, high effort, fast".
 priv fn worker(s: Desk, j: Job) -> str {
     let out = agent_of(s,j.agent).title
@@ -584,7 +447,7 @@ priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
         action(mut v,s.print,"merge",if r.stage == .Ask { "Approve and merge" } else { "Merge now" },true,.Merge)
     } else if r.job.status == "committed" {
         action(mut v,s.print,"judge","Rejudge",false,.Rejudge)
-        if r.stage.waiting() && !r.job.queued && !s.rows.any({ other => other.job.after == r.job.id }) { action(mut v,s.print,"merge","Merge into ${r.job.into}",true,.Confirm(true)) }
+        if mergeable(s,r) { action(mut v,s.print,"merge","Merge into ${r.job.into}",decision(r.job) == "approval",.Confirm(true)) }
     }
     else if r.stage == .Lost { action(mut v,s.print,"recover","Recover",false,.Recover) }
     else if r.stage == .Working { action(mut v,s.print,"stop","Stop agent",false,.Stop) }
@@ -594,25 +457,31 @@ priv fn tools(s: Desk, r: Row, mut v: ui.View<Action>) {
 priv fn composer(s: Desk, main: f32, hint: str, mut v: ui.View<Action>) {
     if s.page { page_composer(s,main,mut v); return }
     let style = v.style(ui.Style { bg: .Some(grey(15)), border: .Some(grey(46)), border_w: 1.0 })
-    let dim = s.draft.len() == 1 && s.draft[0].field.value.is_empty()
-    let field = v.style(ui.Style { font: ui.Font.sized(15.0,ui.FACE_USER), bg: .Some(grey(15)), color: .Some(grey(if dim { 110 } else { 240 })), caret_ink: .Some(accent()), pressed_bg: .Some(grey(15)), hover_bg: .Some(grey(15)), pad: ui.Insets.xy(8.0,2.0) })
     v.row("composer",ui.Box { justify: .Center, pad: ui.Insets { left: 24.0, right: 24.0, top: 6.0, bottom: 16.0 } }) { mut v =>
         v.col("box",ui.Box { w: .Fixed(measure(main)), style, gap: 2.0, pad: ui.Insets.xy(12.0,9.0) }) { mut v =>
-            v.scroll("lines",ui.Box { h: .Fixed(24.0*std.num.min(s.draft.len(),12).to_f32()) }) { mut v =>
-                for i in 0..s.draft.len() {
-                    v.text_field("line$i",if dim { hint } else { "" },s.draft[i].field,ui.FieldSpec { h: .Fixed(24.0), style: field }) { move change => .Edit(i,move change) }
-                    v.on_key(.Enter,ui.Mods { shift: true },.Newline(i))
-                    v.on_key(.Enter,ui.Mods {},.Submit)
-                    v.on_key(.Backspace,ui.Mods {},.Join(i))
-                    v.on_key(.Up,ui.Mods {},.Up(i))
-                    v.on_key(.Down,ui.Mods {},.Down(i))
-                }
-            }
+            type_lines(s,s.draft,hint,1,false,mut v)
             v.row("foot",ui.Box { align: .Center, pad: ui.Insets { left: 8.0, right: 0.0, top: 2.0, bottom: 0.0 } }) { mut v =>
                 v.text("keys","Enter sends, Shift Enter starts a line",ink(mut v,12.0,grey(105)))
                 v.space()
                 action(mut v,s.print,"send","Send",true,.Submit)
             }
+        }
+    }
+}
+
+/// The lines of what is typed, a message or a remark, at least `least` of them high.
+priv fn type_lines(s: Desk, lines: Vec<Line>, hint: str, least: u64, remark: bool, mut v: ui.View<Action>) {
+    let dim = lines.len() == 1 && lines[0].field.value.is_empty()
+    let field = v.style(ui.Style { font: ui.Font.sized(15.0,ui.FACE_USER), bg: .Some(grey(15)), color: .Some(grey(if dim { 110 } else { 240 })), caret_ink: .Some(accent()), pressed_bg: .Some(grey(15)), hover_bg: .Some(grey(15)), pad: ui.Insets.xy(8.0,2.0) })
+    v.scroll("lines",ui.Box { h: .Fixed(24.0*std.num.clamp(lines.len(),least,12).to_f32()) }) { mut v =>
+        for i in 0..lines.len() {
+            v.text_field("line$i",if dim { hint } else { "" },lines[i].field,ui.FieldSpec { h: .Fixed(24.0), style: field }) { move change => .Edit(i,move change) }
+            v.on_key(.Enter,ui.Mods { shift: true },.Newline(i))
+            v.on_key(.Enter,ui.Mods {},if remark { .SaveRemark } else { .Submit })
+            v.on_key(.Backspace,ui.Mods {},.Join(i))
+            v.on_key(.Up,ui.Mods {},.Up(i))
+            v.on_key(.Down,ui.Mods {},.Down(i))
+            if remark { v.on_key(.Escape,ui.Mods {},.Cancel) }
         }
     }
 }
@@ -662,21 +531,22 @@ priv fn open_view(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
         }
         if !tight { tools(s,r,mut v) }
     }
-    if tight && has_tools(r) {
+    // On a phone the lines of the files need the room more.
+    if tight && has_tools(r) && !(s.tab == PR && s.view == FILES && !r.job.commit.is_empty()) {
         if s.confirm { v.row("sure",ui.Box { pad: ui.Insets.xy(side,4.0) }) { mut v => v.text_box("text","${r.job.into} moves to this commit.",.Fill,.Hug,ink(mut v,13.0,grey(201))) } }
         v.row("tools",ui.Box { gap: 10.0, pad: ui.Insets { left: side, right: side, top: 0.0, bottom: 8.0 } }) { mut v => tools(s,r,mut v) }
     }
     v.row("tabs",ui.Box { align: .Center, pad: ui.Insets { left: side, right: side, top: 2.0, bottom: 0.0 } }) { mut v =>
-        tabs(mut v,s.print,"strip",["Chat","Changes","Gate"],s.tab,14.0)
+        tabs(mut v,s.print,"strip",["Chat",if r.job.commit.is_empty() { "Changes" } else { "Pull request" },"Gate"],s.tab,14.0)
         if can_archive(s,r) {
             v.space()
             action(mut v,s.print,"archive",if r.job.archived { "Restore" } else { "Archive" },false,.Archive)
         }
     }
     rule(mut v,"under",false)
-    match s.tab { 0 => chat(s,r,main,mut v), 1 => changes(s,r,main,mut v), _ => gate(s,r,main,mut v) }
+    match s.tab { CHAT => chat(s,r,main,mut v), PR => pull_view(s,r,main,mut v), _ => gate(s,r,main,mut v) }
     complaint(s,main,mut v)
-    if s.tab == 0 { composer(s,main,if r.stage == .Working { "Tell the agent something" } else { "Ask for something else, or for a correction" },mut v) }
+    if s.tab == CHAT { composer(s,main,if r.stage == .Working { "Tell the agent something" } else { "Ask for something else, or for a correction" },mut v) }
 }
 
 /// One of the fields below a new task or in the settings, `wide` points across.

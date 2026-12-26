@@ -151,7 +151,7 @@ priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
         label(mut v, "edited", "What the commit changed in it")
         let f = FileDiff { path: key.clone(), old: t.before.lines(), new: t.text.lines(), old_tones: t.old_tones.clone(), new_tones: t.new_tones.clone() }
         f.rows = align(whole(f.old), whole(f.new))
-        v.col("code", ui.Box {}) { mut v => let _ = file_rows(s, f, 200, width-(if small(mut v) { 16.0 } else { 38.0 }), mut v) }
+        v.col("code", ui.Box {}) { mut v => test_diff(s, f, width-(if small(mut v) { 16.0 } else { 38.0 }), mut v) }
     } else if !t.text.is_empty() { let room = width-(if small(mut v) { 36.0 } else { 58.0 }); code_block(s,mut v, "code", t.text, t.new_tones, room) }
     else { label(mut v, "code", "Its text was not found.") }
 }
@@ -225,6 +225,7 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             }
             if !s.report.trouble.is_empty() && !s.gating { block(s,mut v, "trouble", "The gate could not finish: ${s.report.trouble}", accent()) }
             else if known && !s.gating && s.report.ended == 0 { block(s,mut v, "trouble", "The gate was interrupted, so this is not complete.", accent()) }
+            if !r.job.commit.is_empty() && r.stage != .Merged { v.row("review", ui.Box {}) { mut v => action(mut v, s.print, "open", "Review pull request", !busy && r.stage.waiting(), .Tab(PR)) } }
             if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", if cache_retry(r.job) { "Repair cache and retry" } else { "Run the gate again" }, !known || cache_retry(r.job), .Judge) } }
             if !busy && !s.starting && (r.job.status == "committed" || r.stage == .Unchanged && !r.job.after.is_empty() || !r.job.rebased.is_empty() && (r.stage == .Failed || r.stage == .Stopped)) {
                 v.row("replay", ui.Box {}) { mut v => action(mut v, s.print, "rebase", "Rebase and rerun gate", false, .Rebase) }
@@ -239,8 +240,6 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 v.text_box("cost", "If the change conflicts with ${r.job.into}, an agent resolves it in this chat, within your budget.", .Fill, .Hug, ink(mut v, 12.0, grey(130)))
             }
             if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
-            if !r.job.commit.is_empty() { pull_request(s,r,width,mut v) }
-            if !busy { decision_rows(s,r,width,mut v) }
             if r.stage == .Merged { release_panel(s, width, mut v) }
             if known {
                 section(mut v, s.print, "what", "What was checked", width)

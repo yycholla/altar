@@ -5,7 +5,7 @@ priv struct Position { priv note: str, priv pid: u64, priv owner: str, priv acti
 
 priv fn queueable(s: Desk, r: Row) -> bool {
     s.can_publish && !s.waiting && !s.gating && r.stage == .Ready && !r.job.queued &&
-        !r.job.commit.is_empty() && !s.rows.any({ other => other.job.after == r.job.id })
+        !r.job.commit.is_empty() && decision(r.job) != "changes" && newest(s,r.job.id)
 }
 
 priv fn submit_queue(s: Desk) -> Option<Order> {
@@ -17,40 +17,21 @@ priv fn submit_queue(s: Desk) -> Option<Order> {
     .Some(Order { verb: "queue", job: s.queue[0].clone(), ids: s.queue.clone() })
 }
 
-priv fn pull_request(s: Desk, row: Row, width: f32, mut v: ui.View<Action>) {
-    let ids = chain(s.rows,row.job.id)
-    let first: u64 = 0
-    for i in 0..ids.len() {
-        if i+1 < ids.len() && s.rows.any({ r => r.job.id == ids[i] && r.stage == .Merged }) { first = i+1 }
-    }
-    section(mut v,s.print,"pr","Pull request ${ids[first]} · ${row.job.into}",width)
-    for i in first..ids.len() {
-        for r in s.rows {
-            if r.job.id != ids[i] { continue }
-            if !r.job.queue_note.is_empty() { prose(s,mut v,"status$i",r.job.queue_note,wax()) }
-            if r.job.id == row.job.id { continue }
-            v.row("revision$i",ui.Box {}) { mut v =>
-                action(mut v,s.print,"show","Revision ${i-first+1} · ${r.job.id} · ${r.stage.name()}",false,.Revision(r.job.id.clone()))
-            }
-            for k in 0..r.job.reviews.len() {
-                let note = r.job.reviews[k]
-                let where = if note.criterion.is_empty() { "${note.file} · line ${note.line}" } else { note.criterion.clone() }
-                prose(s,mut v,"history$i-$k","${note.operator} · $where\n${note.note}",grey(180))
+/// The jobs that were picked, in the order in which they will be merged.
+priv fn queue_list(s: Desk, row: Row, mut v: ui.View<Action>) {
+    if !s.can_publish || s.queue.is_empty() { return }
+    v.col("queue",ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title","MERGE QUEUE",ink(mut v,12.0,grey(140)))
+        v.text_box("explain","Merges in this order after the gate passes. Conflicts, changed diffs and new approval requests stop the queue.",.Fill,.Hug,ink(mut v,12.0,grey(150)))
+        for i in 0..s.queue.len() {
+            let id = s.queue[i].clone()
+            v.row("item$i",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("name","${i+1}. ${chat_name(s,id)}",.Fill,.Hug,ink(mut v,13.0,grey(if id == row.job.id { 249 } else { 205 })))
+                action(mut v,s.print,"drop","Remove",false,.PickQueue(id.clone()))
             }
         }
+        if submit_queue(s) is .Some(_) {
+            v.row("send",ui.Box {}) { mut v => action(mut v,s.print,"submit","Approve and merge into ${row.job.into}",true,.SubmitQueue) }
+        } else { v.text_box("blocked","Choose passing revisions for the same project and target.",.Fill,.Hug,ink(mut v,12.0,wax())) }
     }
-    if !s.can_publish { return }
-    if queueable(s,row) && !s.queue.contains(row.job.id) {
-        v.row("pick",ui.Box {}) { mut v => action(mut v,s.print,"add","Add to merge queue",false,.PickQueue(row.job.id.clone())) }
-    }
-    if s.queue.is_empty() { return }
-    prose(s,mut v,"explain","Merge in this order after the gate passes. Conflicts, changed diffs and new approval requests stop the queue.",grey(185))
-    for i in 0..s.queue.len() {
-        let id = s.queue[i].clone()
-        prose(s,mut v,"item$i","${i+1}. ${chat_name(s,id)} · $id",grey(230))
-        v.row("remove$i",ui.Box {}) { mut v => action(mut v,s.print,"drop","Remove",false,.PickQueue(id.clone())) }
-    }
-    if submit_queue(s) is .Some(_) {
-        v.row("queue",ui.Box {}) { mut v => action(mut v,s.print,"submit","Approve and merge into ${row.job.into}",true,.SubmitQueue) }
-    } else { prose(s,mut v,"blocked","Choose passing revisions for the same project and target.",wax()) }
 }

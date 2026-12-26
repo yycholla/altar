@@ -1,0 +1,241 @@
+namespace desk
+
+/// The right column of the overview, which stands above the rest in a small window.
+priv fn rail(wide: f32) -> ui.Id {
+    let page = main_id().child("overviewa").child("page")
+    if wide > 900.0 { page.child("columns").child("rail") } else { page.child("rail") }
+}
+priv fn story_id(wide: f32) -> ui.Id {
+    let page = main_id().child("overviewa").child("page")
+    if wide > 900.0 { page.child("columns").child("story") } else { page.child("story") }
+}
+
+/// A commit that waits for its review, with `n` files of `lines` changed lines each.
+priv fn reviewed(n: u64, lines: u64) -> Desk {
+    let s = bench("committed","pass")
+    s.now = 5000
+    s.rows[0].job.commit = "0123456789ab"
+    s.rows[0].job.review_round = 1
+    s.rows[0].job.asks = []
+    for i in 0..n {
+        let f = FileDiff { path: "src/file$i.blood", old: ["old line $k" for k in 0..lines], new: ["new line $k" for k in 0..lines], added: lines, removed: lines }
+        f.rows = align(whole(f.old),whole(f.new))
+        s.files.push(f)
+    }
+    s.shown = "0123456789ab"
+    s.edition += 1
+    s.tab = PR
+    s
+}
+
+priv fn decide_id(wide: f32) -> ui.Id { main_id().child(if wide > 900.0 { "strip" } else { "decide" }) }
+
+/// Shows the frame that a message leads to, and lets the diff follow as both hosts do.
+priv fn show(mut book: ui.Scene<Action>, mut s: Desk, mut shell: ui.FakeShell) {
+    for _ in 0..3 {
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        follow(mut s,mut book)
+    }
+    book.invalidate()
+    let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+}
+
+/// Core refuses a merge after a request for changes, so the desk has to read decisions the same way.
+test "the last decision on this commit and round counts, and comments change nothing" {
+    let s = reviewed(0,0)
+    let j = s.rows[0].job.clone()
+    let one = Review { round: 1, commit: j.commit.clone(), operator: "ada" }
+    assert decision(j).is_empty() && mergeable(s,Row { job: j.clone(), stage: .Ready })
+    j.reviews = [Review { kind: "changes", note: "no", ..one.clone() },Review { file: "a", line: 1, note: "x", ..one.clone() },Review { criterion: "acceptance: x", ..one.clone() }]
+    assert decision(j) == "changes"
+    for bad in [Review { kind: "approval", round: 2, ..one.clone() },Review { kind: "approval", commit: "other", ..one.clone() }] { j.reviews.push(bad.clone()) }
+    assert decision(j) == "changes" && !mergeable(s,Row { job: j.clone(), stage: .Ready }) && !queueable(s,Row { job: j.clone(), stage: .Ready })
+    assert feedback(j).contains("no") && feedback(j).contains("a:1\nx")
+    j.reviews.push(Review { kind: "approval", ..one.clone() })
+    assert decision(j) == "approval" && mergeable(s,Row { job: j.clone(), stage: .Ready })
+}
+
+/// Approval is a click of its own that merges nothing. Only an owner sees it, and only once.
+test "approving is separate from merging, and only an owner is offered it" {
+    for wide in [1360.0f32,390.0] {
+        let s = reviewed(1,2)
+        s.page = true
+        let book = ui.Scene.open<Action>(512,wide,900.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let approve = decide_id(wide).child("approve")
+        s.can_publish = false
+        show(mut book,mut s,mut shell)
+        assert book.rect_of(approve) is .None
+        s.can_publish = true
+        for view in [OVERVIEW,FILES] {
+            s.view = view
+            show(mut book,mut s,mut shell)
+            let .Some(r) = book.rect_of(approve) else { assert false; return }
+            assert r.x >= 0.0 && r.x+r.w <= wide
+        }
+        book.input_with(mut s,.Activate { id: approve },draw,page_update)
+        assert s.order == Order { verb: "approve-pr", job: "a", round: 1 } && !s.confirm
+        settle(mut s,s.order.clone(),"")
+        s.rows[0].job.reviews.push(Review { kind: "approval", round: 1, commit: "0123456789ab" })
+        show(mut book,mut s,mut shell)
+        assert book.rect_of(approve) is .None && standing(s,s.rows[0]).0 == "Approved"
+        // A newer revision takes the decision away from this one.
+        let next = s.rows[0].clone()
+        next.job.id = "b"
+        next.job.after = "a"
+        s.rows.push(next)
+        assert !reviewable(s,s.rows[0]) && !mergeable(s,s.rows[0]) && lineage(s,"a") == ["a","b"]
+    }
+}
+
+/// A request needs its reason, can be given up without losing it, and goes only when it was taken.
+test "a request for changes is typed, put away, found again and sent" {
+    provide { std.sys.Host, Grammar } {
+        for wide in [1360.0f32,390.0] {
+            let s = reviewed(1,2)
+            let book = ui.Scene.open<Action>(512,wide,900.0)
+            defer book.close()
+            let shell = ui.FakeShell {}
+            show(mut book,mut s,mut shell)
+            book.input_with(mut s,.Activate { id: decide_id(wide).child("changes") },draw,page_update)
+            assert writing(s) && s.asking && send_remark(s) is .None
+            show(mut book,mut s,mut shell)
+            book.input_with(mut s,.Focus { id: line_id(s,0) },draw,page_update)
+            book.input_with(mut s,.Commit { text: "Split it" },draw,page_update)
+            book.input_with(mut s,.Key { key: .Enter, mods: ui.Mods { shift: true } },draw,page_update)
+            assert draft_text(s.remark) == "Split it\n" && draft_text(s.draft).is_empty()
+            show(mut book,mut s,mut shell)
+            book.input_with(mut s,.Activate { id: main_id().child("ask").child("compose").child("foot").child("cancel") },draw,page_update)
+            assert !writing(s) && s.order.verb.is_empty()
+            show(mut book,mut s,mut shell)
+            book.input_with(mut s,.Activate { id: decide_id(wide).child("changes") },draw,page_update)
+            assert draft_text(s.remark) == "Split it\n"
+            show(mut book,mut s,mut shell)
+            book.input_with(mut s,.Activate { id: main_id().child("ask").child("compose").child("foot").child("save") },draw,page_update)
+            let o = s.order.clone()
+            assert o == Order { verb: "request-changes", job: "a", text: "Split it", round: 1 }
+            settle(mut s,o,"the disk is full")
+            assert s.asking && draft_text(s.remark) == "Split it\n" && s.note.contains("full")
+            settle(mut s,o,"")
+            assert !s.asking && draft_text(s.remark).is_empty() && s.stash.is_empty()
+        }
+    }
+}
+
+/// Deleting asks once more, keeps the place of the others, and leaves no trace of the text.
+test "a comment is deleted by a second click, and a deleted one does not show" {
+    for wide in [1360.0f32,390.0] {
+        let s = reviewed(1,3)
+        s.page = true
+        s.view = FILES
+        let one = Review { round: 1, commit: "0123456789ab", operator: "ada", file: "src/file0.blood", line: 2, note: "why?" }
+        s.rows[0].job.reviews = [Review { kind: "deleted", round: 1, commit: "0123456789ab" },one]
+        let book = ui.Scene.open<Action>(512,wide,900.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        show(mut book,mut s,mut shell)
+        let card = diff_id(s).child("file0").child("notes2").child("note1")
+        assert book.rect_of(card) is .Some(_)
+        book.input_with(mut s,.Activate { id: card.child("do").child("drop") },draw,page_update)
+        assert s.dropping == 1 && s.order.verb.is_empty()
+        show(mut book,mut s,mut shell)
+        book.input_with(mut s,.Activate { id: card.child("do").child("delete") },draw,page_update)
+        assert s.order == Order { verb: "delete-comment", job: "a", index: 1, round: 1 }
+        settle(mut s,s.order.clone(),"")
+        s.view = OVERVIEW
+        show(mut book,mut s,mut shell)
+        let said = story_id(wide).child("revision0")
+        assert book.rect_of(said.child("note1")) is .Some(_) && book.rect_of(said.child("note0")) is .None
+    }
+}
+
+/// A jump puts the file at the top, wheels move on from there, and only what is near gets drawn.
+test "a click on a file goes to its lines, and a long diff draws only what is in sight" {
+    for wide in [1360.0f32,390.0] {
+        let s = reviewed(12,400)
+        s.page = true
+        s.view = FILES
+        s.unfolded.push("filelist")
+        s.sides = 1
+        let book = ui.Scene.open<Action>(512,wide,900.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        show(mut book,mut s,mut shell)
+        let id = diff_id(s)
+        let list = if wide > 900.0 { main_id().child("review").child("nav") } else { main_id().child("review").child("diff") }
+        book.input_with(mut s,.Activate { id: list.child("lista").child("go3") },draw,page_update)
+        show(mut book,mut s,mut shell)
+        let (Option.Some(view),Option.Some(file)) = (book.rect_of(id),book.rect_of(id.child("file3"))) else { assert false; return }
+        assert std.f32.abs(file.y-view.y) < 2.0 && s.at == 3
+        let line = if wide > 900.0 { "row0" } else { "old0" }
+        assert book.rect_of(id.child("file3").child(line)) is .Some(_)
+        assert book.rect_of(id.child("file3").child(if wide > 900.0 { "row300" } else { "old300" })) is .None
+        assert book.rect_of(id.child("file9").child("name")) is .None
+        book.input_with(mut s,.Wheel { x: view.x+view.w*0.5, y: view.y+view.h*0.5, dy: 1000.0 },draw,page_update)
+        show(mut book,mut s,mut shell)
+        let .Some(moved) = book.rect_of(id.child("file3")) else { assert false; return }
+        assert std.f32.abs(file.y-moved.y-1000.0) < 2.0
+        // What is drawn covers the window.
+        let covered = false
+        for i in 0..400 { for key in ["row$i","old$i","new$i"] { if book.rect_of(id.child("file3").child(key)) is .Some(r) && r.y <= view.y+1.0 && r.y+r.h > view.y { covered = true } } }
+        assert covered
+        let _ = page_update(mut s,.Jump("src/file7.blood",350),ui.Cmds.new<Action>())
+        show(mut book,mut s,mut shell)
+        let .Some(at) = book.rect_of(if wide > 900.0 { id.child("file7").child("row349") } else { id.child("file7").child("new349") }) else { assert false; return }
+        assert at.y > view.y && at.y < view.y+view.h
+    }
+}
+
+/// Finished work opens on its review, and work in progress on its chat.
+test "a chat opens where the next step is" {
+    let s = reviewed(0,0)
+    open_job(mut s,"a")
+    assert s.tab == PR && s.view == OVERVIEW
+    s.rows[0].stage = .Working
+    open_job(mut s,"a")
+    assert s.tab == CHAT
+    open_job(mut s,"")
+    assert s.tab == CHAT
+}
+
+/// Marking a file as viewed closes it, survives a look at another chat, and belongs to one commit.
+test "a viewed file stays closed until its commit changes" {
+    let s = reviewed(2,3)
+    let _ = page_update(mut s,.Seen("src/file0.blood"),ui.Cmds.new<Action>())
+    assert is_shut(s,"src/file0.blood") && !is_shut(s,"src/file1.blood")
+    let _ = page_update(mut s,.Fold("shutsrc/file0.blood"),ui.Cmds.new<Action>())
+    assert !is_shut(s,"src/file0.blood")
+    open_job(mut s,"a")
+    s.shown = "0123456789ab"
+    assert is_shut(s,"src/file0.blood")
+    s.shown = "fff"
+    assert !is_shut(s,"src/file0.blood")
+}
+
+/// Comments are as high as their text, so with many of them no part of the window may stay empty.
+test "a diff with many long comments has no holes" {
+    for wide in [1360.0f32,390.0] {
+        let s = reviewed(3,200)
+        s.page = true
+        s.view = FILES
+        for k in 0..30 { s.rows[0].job.reviews.push(Review { round: 1, commit: "0123456789ab", operator: "ada", file: "src/file${k%2}.blood", line: k*5+1, note: "A long remark that takes some lines on a small window." }) }
+        let book = ui.Scene.open<Action>(512,wide,900.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        show(mut book,mut s,mut shell)
+        let id = diff_id(s)
+        let (holes,bad) = (0u64,0u64)
+        for _ in 0..40 {
+            let .Some(view) = book.rect_of(id) else { assert false; return }
+            book.input_with(mut s,.Wheel { x: view.x+view.w*0.5, y: view.y+view.h*0.5, dy: 350.0 },draw,page_update)
+            follow(mut s,mut book)
+            show(mut book,mut s,mut shell)
+            for f in 0..3 { for h in 0..120 {
+                if book.rect_of(id.child("file$f").child("hole$h")) is .Some(r) { holes += 1; if r.y+r.h > view.y+1.0 && r.y < view.y+view.h-1.0 { bad += 1 } }
+            } }
+        }
+        assert holes > 0 && bad == 0
+    }
+}

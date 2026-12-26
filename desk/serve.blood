@@ -92,7 +92,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, opera
         }
         let order = std.json.decode<Order>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not an order.\n")) }
         if !may_order(req.header("Tailscale-User-Login"),users,operators,order.verb) {
-            return guarded(http.Response.text(403,"Only an owner can merge, release, record delivery or change settings.\n"))
+            return guarded(http.Response.text(403,"Only an owner can review, merge, release, record delivery or change settings.\n"))
         }
         guarded(http.Response.text(200,carry_out(state,program,order,req.header("Tailscale-User-Login") ?? "")))
     }
@@ -161,7 +161,7 @@ test "only the named people get in" {
 /// The web server checks each action against the caller’s role and rejects unknown actions.
 test "operators can direct jobs but only owners can change settings and merge" {
     let .Some(p) = post_of(["--port","8790","--user","owner","--operator","worker"]) else { assert false; return }
-    for verb in ["queue","upstream","sync","merge","set","add","forget","release","delivery"] {
+    for verb in ["approve-pr","request-changes","delete-comment","comment","approve","queue","upstream","sync","merge","set","add","forget","release","delivery"] {
         assert !may_order(.Some("worker"),p.users,p.operators,verb)
         assert may_order(.Some("owner"),p.users,p.operators,verb)
     }

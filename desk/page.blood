@@ -61,6 +61,7 @@ priv fn page_take(mut p: Page, look: Look) {
 }
 
 priv fn typed(s: Desk) -> Typed {
+    if writing(s) { return Typed { text: draft_text(s.remark), hint: remark_hint(s), chat: "# ${target(s)}" } }
     let hint = if current(s) is .Some(r) { if r.stage == .Working { "Tell the agent something" } else { "Ask for a change" } } else { "Describe the change" }
     Typed { text: draft_text(s.draft), hint, chat: s.open.clone() }
 }
@@ -85,8 +86,10 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     defer { std.hot.box_put<Page>(handle,move p) }
     let h = p.surface.step_with(mut p.desk,now_ns,kind,mods,a,b,draw,page_update)
     // Whatever was opened has its layout only now.
-    let due = p.desk.seen != p.desk.grown
+    let (top,tall) = (p.desk.top,p.desk.tall)
+    let due = p.desk.seen != p.desk.grown || p.desk.glide != 0.0 || !p.desk.goto.is_empty()
     follow(mut p.desk,mut p.surface.win)
+    if p.desk.top != top || p.desk.tall != tall || p.desk.unsettled { due = true }
     if due || moving(p.desk) != p.beating {
         wake(mut p)
         h = p.surface.step_with(mut p.desk,now_ns,0,0,0,0,draw,page_update)
@@ -185,7 +188,7 @@ pub fn desk_typed(handle: u64, mut out: [u8]) -> u32 {
 pub fn desk_type(handle: u64, high: f32, data: [u8]) -> bool {
     let .Some(p) = std.hot.try_box_take<Page>(handle) else { return false }
     defer { std.hot.box_put<Page>(handle,move p) }
-    p.desk.draft = lay(text_of(data),p.desk.cols)
+    if writing(p.desk) { p.desk.remark = lay(text_of(data),p.desk.cols) } else { p.desk.draft = lay(text_of(data),p.desk.cols) }
     p.desk.high = high
     wake(mut p)
     true
@@ -195,7 +198,18 @@ pub fn desk_type(handle: u64, high: f32, data: [u8]) -> bool {
 pub fn desk_send(handle: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Page>(handle) else { return false }
     defer { std.hot.box_put<Page>(handle,move p) }
-    let _ = page_update(mut p.desk,.Submit,ui.Cmds.new<Action>())
+    let _ = page_update(mut p.desk,if writing(p.desk) { .SaveRemark } else { .Submit },ui.Cmds.new<Action>())
+    wake(mut p)
+    true
+}
+
+/// Escape was pressed in the field. A message stays, a remark is put away.
+@export("desk_cancel")
+pub fn desk_cancel(handle: u64) -> bool {
+    let .Some(p) = std.hot.try_box_take<Page>(handle) else { return false }
+    defer { std.hot.box_put<Page>(handle,move p) }
+    if !writing(p.desk) { return false }
+    let _ = page_update(mut p.desk,.Cancel,ui.Cmds.new<Action>())
     wake(mut p)
     true
 }
