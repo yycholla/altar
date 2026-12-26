@@ -1,0 +1,7 @@
+[Unit]
+Description=Expire completed Altar agent logs according to root policy
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/altar prune
+NoNewPrivileges=true

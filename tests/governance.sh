@@ -36,6 +36,9 @@ cat > "$tmp/stub" <<'STUB'
 #!/bin/sh
 read -r request
 test -z "$XDG_RUNTIME_DIR" || exit 1
+if unshare -Ur true 2>/dev/null; then exit 1; fi
+if dd if=/dev/zero of=/tmp/limit bs=1M count=6 2>/dev/null; then exit 1; fi
+rm -f /tmp/limit
 case "$request" in *large*) truncate -s 8M large ;; esac
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Test report","total_cost_usd":0.25,"num_turns":1}'
 STUB

@@ -28,13 +28,31 @@ pub struct Reply { pub ok: bool, pub why: str, pub cost_usd: f64, pub turns: u64
 priv const ENTER: str = r#"
 socat TCP-LISTEN:443,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/tunnel & way=$!
 until grep -q '0100007F:01BB 00000000:0000 0A' /proc/net/tcp; do kill -0 $way || exit 97; sleep 0.02; done
-exec bwrap --unshare-user --uid 1000 --gid 1000 --cap-drop ALL --dev-bind / / /agent "$@"
+exec bwrap --unshare-user --disable-userns --die-with-parent --uid 1000 --gid 1000 --cap-drop ALL --dev-bind / / /agent "$@"
+"#
+
+/// The host-side launcher owns the export directory. Only the sized filesystem
+/// is writable by the nested agent. Never copy into a tree the agent controlled.
+priv const QUOTA: str = r#"
+dir=$1; shift
+q=$dir/quota
+mkdir "$q/tmp" "$q/home" "$q/cache"
+cp -a "$dir/work" "$q/work"
+"$@"
+used=$(du -sb "$q" | cut -f1)
+if [ "$used" -gt "$LIMIT" ]; then exit 98; fi
+cp -a --sparse=always "$q/work" "$dir/result"
+mv "$dir/work" "$dir/original"
+mv "$dir/result" "$dir/work"
+touch "$dir/exported"
 "#
 
 /// The agent in its sandbox. It can write `dir/work` and its own temporary folders, and reach
 /// only the tunnel. It is told what to do on its input. `dir` also holds `hosts`, the tunnel's socket `up`
 /// and, for some programs, the file `login`.
 priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
+    let bounded = a.disk_bytes > 0
+    let work = if bounded { "$dir/quota/work" } else { "$dir/work" }
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = [
         "--unshare-all", "--uid", "0", "--gid", "0", "--cap-add", "ALL",
@@ -50,13 +68,23 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
         "--ro-bind", a.program.clone(), "/agent",
         "--ro-bind", tools.blood.clone(), "/blood",
         "--ro-bind-try", tools.packages.clone(), "/packages",
-        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home/agent",
+        "--proc", "/proc", "--dev", "/dev",
+    ]
+    if bounded {
+        for arg in ["--bind","$dir/quota/tmp","/tmp","--bind","$dir/quota/home","/home/agent"] { c.args.push(arg.clone()) }
+    } else {
+        for arg in ["--tmpfs","/tmp","--tmpfs","/home/agent"] { c.args.push(arg.clone()) }
+    }
+    for arg in [
         "--symlink", "/blood", "/home/agent/.blood",
         "--ro-bind-try", tools.skill.clone(), a.harness.skill_place(),
-        "--bind", "$dir/work", "/work",
-        "--tmpfs", "/work/.blood",
-        "--chdir", "/work",
-    ]
+        "--bind", work, "/work",
+    ] { c.args.push(arg.clone()) }
+    if bounded {
+        for arg in ["--bind","$dir/quota/cache","/work/.blood"] { c.args.push(arg.clone()) }
+    } else { c.args.push("--tmpfs"); c.args.push("/work/.blood") }
+    c.args.push("--chdir")
+    c.args.push("/work")
     if !a.login.is_empty() { for w in ["--ro-bind", "$dir/login", a.harness.login_place()] { c.args.push(w.clone()) } }
     for w in ["sh", "-c", ENTER, "sh"] { c.args.push(w.clone()) }
     for w in agent_args(a) { c.args.push(w.clone()) }
@@ -66,6 +94,13 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
     ]
     if a.harness == .Claude {
         for w in ["CLAUDE_CODE_OAUTH_TOKEN=${a.token}", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1"] { env.push(w.clone()) }
+    }
+    if bounded {
+        let outer = std.sys.command("/usr/bin/bwrap")
+        outer.args = ["--die-with-parent","--dev-bind","/","/","--size","${a.disk_bytes}","--tmpfs","$dir/quota",
+            "--setenv","LIMIT","${a.disk_bytes}","/usr/bin/sh","-ec",QUOTA,"quota",dir.clone(),"/usr/bin/bwrap"]
+        for arg in c.args { outer.args.push(arg.clone()) }
+        c = move outer
     }
     if a.max_file_bytes > 0 || a.max_address_bytes > 0 {
         let limited = std.sys.command("/usr/bin/prlimit")
@@ -128,8 +163,8 @@ priv fn disk_exceeded(dir: str, home: str, a: Agent) -> Option<str> needs { std.
     let limit = a.disk_bytes
     if limit == 0 { return .None }
     let c = std.sys.command("/usr/bin/du")
-    c.args = ["-sb","--total","--",dir.clone(),home.clone()]
-    if !a.prior_dir.is_empty() { c.args.push(a.prior_dir.clone()) }
+    c.args = ["-sb","--total","--","$dir/work",home.clone()]
+    if !a.prior_dir.is_empty() { c.args.push("${a.prior_dir}/work") }
     c.env = .Some(["LC_ALL=C"])
     c.timeout_ns = 5_000_000_000
     let out = std.sys.Process.run_status(c)?
@@ -211,6 +246,10 @@ pub fn run_agent(tools: Tools, a: Agent, task: str, dir: str, home: str) -> Repl
     let text = redact_log(log, a.token)?
     let _ = redact_log("$log.err", a.token)?
     let r = read_reply(a.harness, text)
+    if a.disk_bytes > 0 && !std.sys.Fs.exists("$dir/exported")? && cut is .None {
+        r.ok = false
+        r.why = "the agent exceeded its disk limit or sandbox export failed"
+    }
     if cut is .Some(why) { r.ok = false; r.why = why.clone() }
     r
 }

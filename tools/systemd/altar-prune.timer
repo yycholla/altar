@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Altar log retention
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
