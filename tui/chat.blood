@@ -4,10 +4,12 @@ namespace workspace
 priv struct Job {
     priv id: str, priv repo: str, priv task: str, priv status: str
     priv why: str = "", priv agent: str = "agent", priv after: str = ""
+    priv title: str = "", priv archived: bool = false
     priv planning: bool = false, priv pid: u64 = 0, priv started: u64 = 0
 }
 
 priv struct Chat {
+    priv choice: u64 = 0
     priv root: str = "", priv project: str = ".", priv id: str = ""
     priv input: tui.TextInputState = tui.TextInputState.multiline()
     priv note: str = "", priv launch: str = "", priv sent: str = ""
@@ -29,7 +31,8 @@ priv fn job(root: str, id: str) -> Option<Job> needs { std.sys.Fs } {
 }
 
 priv fn submit(mut c: Chat, binary: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
-    let text = c.input.text().trim().clone()
+    let draft = c.input.text().trim().clone()
+    let text = if draft.starts_with("//") { draft[1..draft.len()].clone() } else { draft.clone() }
     if text.is_empty() { return }
     if !c.launch.is_empty() { c.note = "Starting agent… Press Enter again when ready."; return }
     if text.len() > 64000 { c.note = "Message too long (64 KB maximum)"; return }
@@ -131,6 +134,9 @@ priv fn transcript(mut c: Chat, width: u64) needs { std.sys.Fs } {
         let j = chain[chain.len()-1-i]
         c.project = j.repo.clone()
         message(mut c,"You",j.task.trim(),width)
+        let saved = std.sys.Fs.read_text("${c.root}/jobs/${j.id}/inbox.json") ?? "[]"
+        let inbox = std.json.decode<Vec<str>>(saved) ?? []
+        for text in inbox { message(mut c,"You",text.trim(),width) }
         message(mut c,"${j.agent} · ${j.status}",j.why,width)
     }
     if !c.sent.is_empty() { message(mut c,"You",c.sent,width) }
@@ -154,7 +160,10 @@ priv fn message(mut c: Chat, label: str, body: str, width: u64) {
 priv fn chat_view(mut c: Chat, mut v: tui.View<u8>) {
     let h = v.height().to_u64()
     let reserved = if c.note.is_empty() { 6u64 } else { 7u64 }
-    let room = std.num.max(reserved+1,h)-reserved
+    let draft = c.input.text()
+    let showing = command_entry(draft)
+    let extra = if showing { std.num.min(std.num.max(1,matches(draft).len())+2,h) } else { 0u64 }
+    let room = std.num.max(reserved+extra+1,h)-reserved-extra
     let n = c.history.len()
     c.scroll = std.num.min(c.scroll,std.num.max(n,room)-room)
     let end = n-c.scroll
@@ -169,13 +178,15 @@ priv fn chat_view(mut c: Chat, mut v: tui.View<u8>) {
             }
         }
         if !c.note.is_empty() { v.text_untrusted(c.note,.{ height: .fixed(1), bold: true }) }
+        if showing { menu(c,mut v) }
         tui.text_input_themed(mut v,"prompt",mut c.input,"Ask the agent…",tui.TextInputOptions { height: .fixed(if h < 8 { 1 } else { 4 }), border: if h < 8 { .None } else { .Rounded } })
-        v.text("Enter send   Esc jobs   /new   /art   /quit   PgUp/PgDn scroll",.{ dim: true, height: .fixed(1) })
+        v.text(if showing { "↑↓ select   Enter run   Tab complete   Esc cancel" } else { "Enter send   / commands   /chats resume   Esc jobs   PgUp/PgDn scroll" },.{ dim: true, height: .fixed(1) })
     }
 }
 
 priv fn chat_key(mut s: State, ev: terminal.Event, bytes: [u8]) -> tui.Action needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if ev is .Paste { span } {
+        s.chat.choice = 0
         let off = span.off.to_u64()
         let end = off+span.len.to_u64()
         if end <= bytes.len() {
@@ -190,7 +201,24 @@ priv fn chat_key(mut s: State, ev: terminal.Event, bytes: [u8]) -> tui.Action ne
     if code == 'c' && mods == terminal.MOD_CTRL { return .Quit }
     if code == terminal.KEY_PAGE_UP { s.chat.scroll += 10; return .Redraw }
     if code == terminal.KEY_PAGE_DOWN { s.chat.scroll -= std.num.min(10,s.chat.scroll); return .Redraw }
+    let draft = s.chat.input.text()
+    if command_entry(draft) && mods == 0 {
+        let items = matches(draft)
+        let n = items.len()
+        if code == terminal.KEY_ESCAPE { s.chat.input.clear(); s.chat.choice = 0; return .Redraw }
+        if code == terminal.KEY_DOWN || code == terminal.KEY_UP {
+            if n > 0 { s.chat.choice = (s.chat.choice + if code == terminal.KEY_DOWN { 1 } else { n-1 }) % n }
+            return .Redraw
+        }
+        if code == terminal.KEY_TAB || code == terminal.KEY_ENTER {
+            if n == 0 { return .Redraw }
+            s.chat.input.set_text(items[s.chat.choice].name.clone())
+            s.chat.choice = 0
+            if code == terminal.KEY_TAB { return .Redraw }
+        }
+    }
     let action = s.chat.input.handle_key(tui.KeyEvent { code, mods, kind })
+    if action == .Changed { s.chat.choice = 0 }
     if action == .Cancel {
         if !s.chat.id.is_empty() { s.model = std.json.encode(Selection { id: s.chat.id.clone() }) }
         s.composing = false
@@ -199,6 +227,13 @@ priv fn chat_key(mut s: State, ev: terminal.Event, bytes: [u8]) -> tui.Action ne
     }
     if action == .Submit {
         let text = s.chat.input.text().trim().clone()
+        if text == "/chats" {
+            if !s.chat.launch.is_empty() { s.chat.note = "Waiting for the agent to start"; return .Redraw }
+            s.chat.input.clear()
+            s.picker = Picker { preview: Chat { root: s.chat.root.clone(), id: s.chat.id.clone() } }
+            s.picking = true
+            return .Redraw
+        }
         if text == "/quit" { return .Quit }
         if text == "/new" && !s.chat.launch.is_empty() { s.chat.note = "Waiting for the agent to start"; return .Redraw }
         if text == "/jobs" || text == "/art" {

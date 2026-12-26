@@ -22,7 +22,7 @@ def exercise(tmp):
         while True:
             screen = rex("capture", "-b", block)
             if all(part in screen for part in parts):
-                return
+                return screen
             assert time.monotonic() < deadline, (parts, screen)
             time.sleep(.1)
 
@@ -46,7 +46,7 @@ case "$1" in
       *'"key":"r"'*) if [ -e "$XDG_STATE_HOME/offline" ]; then exit 1; fi ;;
     esac
     exec """ + shlex.quote(str(root / "altar")) + """ "$@" ;;
-  tell) printf '%s' "$3" > "$XDG_STATE_HOME/told" ;;
+  tell) printf '["%s"]' "$3" > "$XDG_STATE_HOME/altar/jobs/$2/inbox.json" ;;
   run)
     if [ "$2" = ' fail' ]; then echo "Cannot start test agent" >&2; exit 2; fi
     if [ "$3" = --repo ]; then id=one; after=""; else id=two; after="$4"; fi
@@ -59,6 +59,7 @@ esac
     cli.chmod(0o700)
     job("first", 2)
     job("second", 1)
+    (tmp / "altar/jobs/first/inbox.json").write_text(json.dumps(["use tabs", "add tests"]))
     (tmp / "init.lua").touch()
     env = dict(os.environ, XDG_STATE_HOME=str(tmp))
     server = subprocess.Popen(["rex", "server", "run", "--listen", address, "--config",
@@ -75,6 +76,23 @@ esac
                                root / "altar-tui", cli, tmp))["block_ids"][0]
         resize(130)
         expect("New chat", "Enter send")
+        rex("send", "-b", block, "/")
+        expect("› /chats", "/new", "/quit")
+        rex("send-key", "-b", block, "down")
+        expect("› /new")
+        rex("send", "-b", block, "ch")
+        menu = expect("› /chats", "Tab complete")
+        assert "Start a new chat" not in menu
+        rex("send-key", "-b", block, "tab")
+        expect("│/chats")
+        rex("send-key", "-b", block, "escape")
+        expect("Enter send")
+        rex("send", "-b", block, "/nothing")
+        rex("send-key", "-b", block, "enter")
+        expect("No matching command", "/nothing")
+        assert not (tmp / "altar/jobs/one").exists()
+        rex("send-key", "-b", block, "escape")
+        expect("Enter send")
         rex("send", "-b", block, "fail")
         rex("send-key", "-b", block, "enter")
         expect("Cannot start test agent", "fail")
@@ -85,6 +103,34 @@ esac
         rex("send", "-b", block, "follow up")
         rex("send-key", "-b", block, "enter")
         expect("Chat   two", "fix x jobs", "follow up")
+        (tmp / "altar/jobs/one/inbox.json").write_text(json.dumps(["earlier instruction"]))
+        rex("send", "-b", block, "/ch")
+        rex("send-key", "-b", block, "enter")
+        view = expect("Chats   1/3", "Preview   two", "fix x jobs", "earlier instruction", "follow up")
+        assert view.index("earlier instruction") < view.index("follow up")
+        assert view.splitlines()[0].index("Preview") > 40
+        assert "> fix x jobs" in view
+        rex("send-key", "-b", block, "down")
+        expect("Preview   first", "A line")
+        resize(50)
+        expect("Chats   2/3", "Preview   first")
+        rex("send-key", "-b", block, "escape")
+        expect("Chat   two")
+        resize(130)
+        rex("send", "-b", block, "/chats")
+        rex("send-key", "-b", block, "enter")
+        expect("Preview   two")
+        rex("send-key", "-b", block, "down")
+        expect("Preview   first")
+        rex("send-key", "-b", block, "enter")
+        expect("Chat   first", "Enter send")
+        rex("send", "-b", block, "/chats")
+        rex("send-key", "-b", block, "enter")
+        expect("Preview   first")
+        rex("send-key", "-b", block, "up")
+        expect("Preview   two")
+        rex("send-key", "-b", block, "enter")
+        expect("Chat   two", "earlier instruction")
         for name in ["one", "two"]:
             path = tmp / "altar/jobs" / name / "job.json"
             data = json.loads(path.read_text())
@@ -92,8 +138,7 @@ esac
             path.write_text(json.dumps(data))
         rex("send", "-b", block, "also do this")
         rex("send-key", "-b", block, "enter")
-        expect("Queued for")
-        assert (tmp / "told").read_text().strip() == "also do this"
+        expect("Queued for", "also do this")
         rex("send-key", "-b", block, "escape")
         expect("Jobs", "Report   first")
         (tmp / "offline").touch()

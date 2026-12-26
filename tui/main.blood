@@ -31,6 +31,8 @@ priv struct State {
     priv chat: Chat = Chat {}
     priv project: str = "."
     priv composing: bool = true
+    priv picking: bool = false
+    priv picker: Picker = Picker {}
     priv binary: str
     priv model: str = ""
     priv pending: Vec<str> = []
@@ -161,6 +163,7 @@ priv fn draw(mut s: State, mut v: tui.View<u8>) needs { std.sys.Process, std.sys
     let w = v.width().to_u64()
     let h = v.height().to_u64()
     let now = v.now()
+    if s.picking { picker_view(mut s.picker,mut v); return }
     if s.composing {
         if w != s.width || s.last == 0 || now >= s.last+1_900_000_000 {
             s.last = now
@@ -235,7 +238,7 @@ pub fn main() -> u8 {
         let status = tui.run(mut rt,mut s,config,wake,inbox,
             { mut s, mut v => draw(mut s,mut v) },
             { mut _s, move _msg => .None },
-            { mut s, ev, bytes => if s.composing { chat_key(mut s,ev,bytes) } else { key(mut s,ev) } })
+            { mut s, ev, bytes => if s.picking { picker_key(mut s,ev) } else if s.composing { chat_key(mut s,ev,bytes) } else { key(mut s,ev) } })
         if status == 0 { 0 } else { 1 }
     }
 }

@@ -33,8 +33,18 @@ and reports. It does not stream individual tokens. Closing the window
 leaves the job running. Press Escape to browse jobs across this account's
 projects and i to resume one. New chats always use the startup project.
 
+Type `/` at the start of the prompt to open the command menu. Keep typing
+to narrow it down, use ↑/↓ to select, Tab to complete, Enter to run, or
+Escape to cancel. Start a literal slash message with `//`.
+
+In `/chats`, each conversation uses its opening title and resumes at the
+latest non-archived turn. Follow-up branches appear separately. Use ↑/↓
+to preview, Page Up/Down to scroll the preview, Enter to resume or Escape
+to go back. Below 64 columns the preview appears under the list.
+
 | Command | Action |
 | --- | --- |
+| /chats | Preview and resume conversations |
 | /new | Start a fresh chat |
 | /jobs or Escape | Browse jobs |
 | /art | Open the illustration gallery |
