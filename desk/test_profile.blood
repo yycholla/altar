@@ -1,0 +1,148 @@
+namespace desk
+
+/// A projection of gate.json, loaded only for the expanded job.
+@derive(std.Json)
+priv struct TestSample {
+    priv name: str, priv state: str, priv file: str = "", priv line: u64 = 0,
+    priv cases: u64 = 0, priv elapsed_ms: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct TestSheet {
+    priv commit: str = "", priv base: str = "", priv began: u64 = 0,
+    priv ended: u64 = 0, priv pid: u64 = 0, priv tests: Vec<TestSample> = [],
+    priv details: Vec<GateTime> = [],
+}
+
+@derive(std.Json)
+priv struct PhaseTime { priv stage: str, priv total_ns: u64 }
+
+@derive(std.Json)
+priv struct TestProfile {
+    priv job: str = "", priv gate: str = "", priv name: str = "",
+    priv pid: u64 = 0, priv owner: str = "", priv state: str = "", priv said: str = "",
+    priv engine: str = "", priv cases: u64 = 0, priv test_ns: u64 = 0,
+    priv wall_ns: u64 = 0, priv peak_rss_bytes: u64 = 0, priv stages: Vec<PhaseTime> = [],
+}
+
+priv struct TestPanel {
+    priv open: bool = false, priv error: str = "", priv rows: Vec<TestSample> = [],
+    priv first: u64 = 0, priv measured: u64 = 0, priv total: u64 = 0,
+    priv result: TestProfile = TestProfile {}, priv requested: u64 = 0,
+}
+
+priv fn test_samples(state: str, o: Order) -> str needs { std.sys.Fs } {
+    let stale = "Gate changed or unavailable. Refresh gate runtimes."
+    if !is_job(o.job) { return stale }
+    let dir = "$state/jobs/${o.job}"
+    let .Ok(j) = (try std.json.decode<Job>(std.sys.Fs.read_text("$dir/job.json") ?? "")) else { return stale }
+    let .Ok(r) = (try std.json.decode<TestSheet>(std.sys.Fs.read_text("$dir/gate.json") ?? "")) else { return stale }
+    if j.id != o.job || j.repo != o.repo || j.commit != r.commit || r.commit.is_empty() || r.ended == 0 ||
+        o.key != "${r.commit}:${r.base}:${r.began}:${r.pid}" { return stale }
+    let tests = r.tests.filter { t => t.state == "pass" || t.state == "fail" }
+    // Older gates recorded only their ten slowest tests in details.
+    let legacy: Map<str,u64> = Map.new()
+    for d in r.details {
+        let name = std.text.strip_prefix(d.name,"blood test · ") ?? continue
+        legacy.insert(name.clone(),d.ms)
+    }
+    for t in mut tests {
+        if t.elapsed_ms is .None { t.elapsed_ms = legacy.get_cloned(t.name) }
+    }
+    std.json.encode(tests)
+}
+
+priv fn load_samples(mut panel: TestPanel, raw: str) {
+    let rows = std.json.decode<Vec<TestSample>>(raw) catch { std.json.Bad { .. } => { panel.error = raw.clone(); return } }
+    for t in mut rows {
+        if t.elapsed_ms is .Some(ms) {
+            if ms > 3_600_000 { t.elapsed_ms = .None; continue }
+            panel.measured += 1
+            panel.total += ms
+        }
+    }
+    rows.sort_by() { a,b =>
+        let x = if a.elapsed_ms is .Some(ms) { ms+1 } else { 0 }
+        let y = if b.elapsed_ms is .Some(ms) { ms+1 } else { 0 }
+        if x > y { .Less } else if y > x { .Greater } else { std.text.cmp(a.name,b.name) }
+    }
+    panel.rows = rows
+}
+
+priv fn accept_profile(mut p: Profile, result: TestProfile, now: u64) {
+    if !p.panel.open { return }
+    let old = p.panel.result
+    if old.state == "starting" && (result.pid == old.pid || result.name != old.name || result.gate != p.gate || result.job != p.id) {
+        if now > p.panel.requested+15 { p.panel.result.state = "error"; p.panel.result.said = "Could not start profiling. Refresh and try again." }
+        return
+    }
+    if result.job.is_empty() || result.job != p.id || result.gate != p.gate || !p.panel.rows.any({ t => t.name == result.name }) { return }
+    p.panel.result = result.clone()
+    p.panel.result.stages.sort_by() { a,b => if a.total_ns > b.total_ns { .Less } else if a.total_ns < b.total_ns { .Greater } else { std.text.cmp(a.stage,b.stage) } }
+}
+
+priv fn fine_time(ns: u64) -> str {
+    if ns < 1000 { return "$ns ns" }
+    if ns < 1_000_000 { return "${ns/1000} µs" }
+    duration_text(ns/1_000_000)
+}
+
+priv fn phase_view(s: Desk, result: TestProfile, width: f32, mut v: ui.View<Action>) {
+    let r = result
+    if r.state.is_empty() { return }
+    part(mut v,"result","Isolated run",r.state)
+    prose(s,mut v,"name",r.name,grey(220))
+    if !r.said.is_empty() { prose(s,mut v,"said",r.said,grey(185)) }
+    if r.state != "pass" && r.state != "fail" { return }
+    datum(mut v,"execution","Test · ${r.engine} · ${plural(r.cases,"case")}",fine_time(r.test_ns),accent())
+    datum(mut v,"command","Blood command",fine_time(r.wall_ns),wax())
+    if r.peak_rss_bytes > 0 { datum(mut v,"memory","Blood peak RSS","${r.peak_rss_bytes/1048576} MiB",wax()) }
+    if r.stages.is_empty() { return }
+    prose(s,mut v,"phases","Longest Blood phases · includes build and runner",grey(155))
+    for i in 0..std.num.min(8u64,r.stages.len()) {
+        let t = r.stages[i]
+        datum(mut v,"phase$i",t.stage,fine_time(t.total_ns),wax())
+        meter(mut v,"meter$i",t.total_ns,r.stages[0].total_ns,width,if i == 0 { accent() } else { wax() })
+    }
+}
+
+priv fn test_timings_view(s: Desk, p: Profile, width: f32, mut v: ui.View<Action>) {
+    let panel = p.panel
+    v.row("testTools",ui.Box {}) { mut v =>
+        action(mut v,s.print,"toggle",if panel.open { "Hide test timings" } else { "Test timings" },false,.TestTimings)
+    }
+    if !panel.open { return }
+    if !panel.error.is_empty() { prose(s,mut v,"error",panel.error,grey(185)); return }
+    if panel.rows.is_empty() { label(mut v,"empty",if s.waiting { "Loading tests…" } else { "No individual tests recorded" }); return }
+    let end = std.num.min(panel.first+10,panel.rows.len())
+    part(mut v,"summary","Root tests","${panel.measured} of ${panel.rows.len()} timed")
+    prose(s,mut v,"hint","Bars compare with the slowest test. Shares use recorded test time only. Profiling reruns one test at this commit without changing the verdict.",grey(155))
+    let running = panel.result.state == "run" || panel.result.state == "starting"
+    if running { prose(s,mut v,"running","Profiling ${panel.result.name}…",accent()) }
+    for i in panel.first..end {
+        let t = panel.rows[i]
+        v.col("sample$i",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            let note = "${t.state} · ${plural(t.cases,"case")}"
+            if !t.file.is_empty() { note.push(" · ${t.file}:${t.line}") }
+            if t.elapsed_ms is .Some(ms) {
+                if panel.total > 0 { note.push(" · ${percent(ms,panel.total)} of timed tests") }
+                time_bar(mut v,"bar",GateTime { name: t.name.clone(), ms },panel.rows[0].elapsed_ms ?? 0,width,note,if i == 0 { accent() } else { wax() })
+            } else {
+                prose(s,mut v,"test",t.name,grey(220))
+                prose(s,mut v,"note","$note · No timing",grey(155))
+            }
+            if !running && !s.waiting {
+                v.row("tools",ui.Box {}) { mut v => action(mut v,s.print,"run","Profile test",false,.ProfileTest(i)) }
+            }
+            if !running && panel.result.name == t.name { phase_view(s,panel.result,width,mut v) }
+        }
+        hairline(mut v,"divider$i")
+    }
+    if panel.rows.len() > 10 {
+        v.row("pages",ui.Box { gap: 8.0 }) { mut v =>
+            if panel.first > 0 { action(mut v,s.print,"prev","Previous",false,.TestPage(panel.first-10)) }
+            label(mut v,"range","${panel.first+1}–$end")
+            if end < panel.rows.len() { action(mut v,s.print,"next","Next",false,.TestPage(end)) }
+        }
+    }
+}

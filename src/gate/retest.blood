@@ -7,14 +7,16 @@ pub struct Retest {
     pub state: str = "run", pub said: str = "", pub out: str = "",
 }
 
-priv fn run_one(j: Job, name: str, tools: Tools) -> TestRun needs { std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
+priv fn run_one(j: Job, name: str, tools: Tools, mut profile: TestProfile) -> TestRun needs { std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
     let dir = make_dir()?
     defer drop_dir(dir)
     export_commit(j.repo, j.commit, "$dir/head")?
     let (ready, trouble) = with_packages(j.repo, j.commit, j.base, tools)?
     let warm = job_tools(ready, j, dir, true) ?? ready.clone()
     defer release_store(warm)
-    let result = std.sys.Process.run_status(boxed(warm, "$dir/head", ["--json", "test", "--all-reaching", "--exact", "-k", name.clone()]))?
+    let args: Vec<str> = ["--json", "test", "--all-reaching", "--exact", "-k", name.clone()]
+    if !profile.gate.is_empty() { args.push("--self-profile-json"); args.push("--slowest"); args.push("1") }
+    let result = std.sys.Process.run_status(boxed(warm, "$dir/head", args))?
     let v = std.json.Value.parse(result.stdout) catch { std.json.Bad { .. } => fail Broken { why: "No test report. ${result.stderr.trim()} $trouble" } }
     let bad = Broken { why: "Blood did not report exactly the requested test." }
     let .Some(choices) = v.get_view("choices") else { fail bad }
@@ -22,6 +24,7 @@ priv fn run_one(j: Job, name: str, tools: Tools) -> TestRun needs { std.sys.Fs, 
     if choices.len() != 1 || text(c, "name") != name || count(v, "picked") != .Some(1) { fail bad }
     let t = test_run(c)
     if t.state == "pass" && (result.status != .Code(0) || count(v, "passed") != .Some(1) || count(v, "omitted") != .Some(0)) { fail bad }
+    if !profile.gate.is_empty() { read_profile(mut profile,result.stderr,c)? }
     t
 }
 
@@ -41,7 +44,8 @@ pub fn retest(state: str, id: str, name: str, tools: Tools) -> Retest needs { st
         }
         std.sys.Fs.write_atomic(path, std.json.encode(status))?
     }?
-    let t = run_one(j, name, tools) catch {
+    let unused = TestProfile {}
+    let t = run_one(j, name, tools, mut unused) catch {
         Broken { why } | GitError { why } => TestRun { name: name.clone(), state: "error", said: why },
         std.sys.IoError { path, kind } => TestRun { name: name.clone(), state: "error", said: "$path: $kind" },
     }

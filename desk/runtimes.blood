@@ -6,7 +6,7 @@ priv struct GateTime { priv name: str, priv ms: u64 }
 
 @derive(std.Json)
 priv struct TimingReport {
-    priv commit: str = "", priv began: u64 = 0, priv ended: u64 = 0,
+    priv base: str = "", priv pid: u64 = 0, priv commit: str = "", priv began: u64 = 0, priv ended: u64 = 0,
     priv wall_ms: Option<u64> = .None, priv timings: Vec<GateTime> = [], priv details: Vec<GateTime> = [],
 }
 
@@ -75,6 +75,7 @@ priv fn duration_text(ms: u64) -> str {
 }
 
 priv struct Profile {
+    priv gate: str = "", priv panel: TestPanel = TestPanel {},
     priv id: str = "", priv message: str = "", priv rows: Vec<GateTime> = [],
     priv notes: Vec<str> = [], priv peers: Vec<Option<u64>> = [], priv scale: u64 = 0,
 }
@@ -85,6 +86,8 @@ priv fn profile_job(times: Runtimes, id: str) -> Profile {
         if j.id != id { continue }
         let .Some(ms) = wall_time(j.report) else { break }
         let p = Profile { id: id.clone(), rows: j.report.timings.clone() }
+        let r = j.report
+        if !r.commit.is_empty() && r.commit == j.commit && r.ended > 0 { p.gate = "${r.commit}:${r.base}:${r.began}:${r.pid}" }
         by_duration(mut p.rows)
         let work = 0u64
         for t in p.rows { work += t.ms; p.scale = std.num.max(p.scale,t.ms) }
@@ -170,11 +173,12 @@ priv fn runtimes_view(s: Desk, times: Runtimes, width: f32, mut v: ui.View<Actio
                 for k in 0..p.rows.len() {
                     time_bar(mut v,"bar$k",p.rows[k],p.scale,width,p.notes[k],if k == 0 { accent() } else { wax() },p.peers[k])
                 }
-                if !r.details.is_empty() {
-                    label(mut v,"detailHeading","Tests and builds · already included above")
-                    for k in 0..r.details.len() {
-                        datum(mut v,"detail$k",r.details[k].name,duration_text(r.details[k].ms),wax())
-                    }
+                if !p.gate.is_empty() { test_timings_view(s,p,width,mut v) }
+                let heading_shown = false
+                for k in 0..r.details.len() {
+                    if p.panel.open && !p.panel.rows.is_empty() && r.details[k].name.starts_with("blood test · ") { continue }
+                    if !heading_shown { label(mut v,"detailHeading","Tests and builds · already included above"); heading_shown = true }
+                    datum(mut v,"detail$k",r.details[k].name,duration_text(r.details[k].ms),wax())
                 }
             } else if out {
                 for k in 0..r.timings.len() { datum(mut v,"gate$k",r.timings[k].name,duration_text(r.timings[k].ms),wax()) }

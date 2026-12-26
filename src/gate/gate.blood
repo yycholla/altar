@@ -52,7 +52,7 @@ priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs 
     let r = run_all([
         boxed(tools, head, ["check"]),
         boxed(tools, head, ["lint"]),
-        boxed(tools, head, ["--json", "test", "--all-reaching", "--slowest", "10"]),
+        boxed(tools, head, ["--json", "test", "--all-reaching", "--slowest", "500"]),
         boxed(tools, head, ["--json", "map", "--sig", "--all"]),
         boxed(tools, base, ["--json", "test", "--list", "--all-reaching"]),
         boxed(tools, base, ["--json", "map", "--sig", "--all"]),
@@ -151,7 +151,6 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     r.record("blood check", e.check)
     r.record("blood lint", e.lint)
     r.record("blood test", e.tests)
-    r.test_times(e.tests)
     r.record("Access · candidate", e.map)
     r.record("Test inventory · base", e.base_tests)
     r.record("Access · base", e.base_map)
@@ -218,6 +217,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
     r.rules = [r.rules[0].clone()]
     for x in f.rules { if x.name != BUILT_ON { r.rules.push(x.clone()) } }
     r.tests = f.tests.clone()
+    r.test_times(e.tests)
     let own = r.rules.len()
     for c in e.project.checks {
         let x = check_rule(c)
@@ -291,9 +291,17 @@ priv fn GateReport.detail(mut r: GateReport, group: str, name: str, ms: u64) {
 priv fn GateReport.test_times(mut r: GateReport, run: Run) {
     let report = std.json.Value.parse(run.out) catch { std.json.Bad { .. } => return }
     let .Some(rows) = report.get_view("slowest") else { return }
-    for i in 0..std.num.min(rows.len(),10) {
+    let times: Map<str,u64> = Map.new()
+    for i in 0..std.num.min(rows.len(),500) {
         let .Some(row) = rows.at_view(i) else { continue }
-        if count(row,"elapsed_ms") is .Some(ms) { r.detail("blood test", text(row,"name"), ms) }
+        let name = text(row,"name")
+        let .Some(ms) = count(row,"elapsed_ms") else { continue }
+        if name.is_empty() || ms > 3_600_000 { continue }
+        times.insert(name.clone(),ms)
+        if i < 10 { r.detail("blood test", name, ms) }
+    }
+    for t in mut r.tests {
+        if t.state != "gone" { t.elapsed_ms = times.get_cloned(t.name) }
     }
 }
 
@@ -343,4 +351,13 @@ test "batch keeps measured wall milliseconds for each command" {
         let runs = run_all([c])?
         assert (runs[0].elapsed_ms ?? 0) >= 20
     }
+}
+
+test "test profile stores exact timings beyond the summary without inflating gate work" {
+    let rows: Vec<str> = []
+    for i in 0..12 { rows.push(r#"{"name":"testN","elapsed_ms":0}"#.replace("N","$i")) }
+    let r = GateReport { tests: [TestRun { name: "test11", state: "pass" },TestRun { name: "test", state: "fail" }] }
+    r.test_times(Run { out: "{\"slowest\":[${std.text.join(rows,",")}]}", err: "", code: .Some(0) })
+    assert r.details.len() == 10 && r.timings.is_empty()
+    assert r.tests[0].elapsed_ms == .Some(0) && r.tests[1].elapsed_ms is .None
 }

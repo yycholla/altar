@@ -700,6 +700,10 @@ Projects stand in a table, the busiest first. A dash means that nothing was reco
 
 **Gate runtimes** shows the latest gate for each implementation job and ranks the five slowest steps by mean duration. The total is wall time. Checks can overlap, so their durations can add up to more than the total. **Profile job** also shows the ten slowest root tests and any project steps reported on stdout as `altar-time MILLISECONDS NAME`. These details are already included in their parent checks and do not affect rankings or verdicts. Altar reports the CLI and desk builds, the ten slowest desk tests and each integration script. Older reports may have only second-resolution wall times.
 
+Open **Gate runtimes → Profile job → Test timings** to rank individual root tests. The gate asks Blood for the 500 slowest durations in the existing run. Bars scale to the slowest test and percentages use the sum of recorded test durations. Tests without timings are listed last and can still be profiled.
+
+**Profile test** runs only that exact test in a sandbox from a temporary export of the recorded commit, with verdict caching disabled. The separate run shows test execution time, the full Blood command time, peak Blood memory use and the longest compiler and runner phases. These phases measure Blood itself, not functions inside the test. The latest diagnostic for the job is stored in `profile.json` and shown only for the matching gate. It leaves the verdict and original timings unchanged.
+
 Choose **Profile job** to chart the measured work and compare each step with its average over other timed jobs in this project. The desk computes this comparison on demand from saved timings. It runs no profiler or extra builds. **Ask agent** opens an editable follow-up with the findings in the selected job’s chat. Review the message and send it to start the investigation.
 
 The quality report groups failure causes once per affected attempt per category. Weekly delivery totals count events by their own date. Mean time from merge to first delivery uses only jobs with both times, attributed to the delivery week. A later revert appears in the week it happened.
