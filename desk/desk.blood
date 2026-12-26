@@ -8,7 +8,7 @@ priv enum Action {
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     Report(str,str), Inherit(str), Instructions(ui.FieldChange), SaveInstructions, Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
     Environment(ui.FieldChange), Deploy, Version(ui.FieldChange), Evidence(ui.FieldChange), Release, Delivery(str),
-    Stop, Recover, Rejudge, Judge, Merge, Confirm(bool), Again, List,
+    Stop, Recover, Rejudge, Judge, Retest(str), Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -99,6 +99,7 @@ priv struct Desk {
     /// What the gate wrote about the open job, its mark, and whether it still works on it.
     priv report: GateReport = GateReport {}
     priv gated: str = ""
+    priv retry: Retest = Retest {}
     priv gating: bool = false
     /// Whether it was told to begin and has not been seen to.
     priv asked: bool = false
@@ -223,6 +224,7 @@ priv fn open_job(mut s: Desk, id: str) {
     s.environment.set("")
     s.report = GateReport {}
     s.gated = ""
+    s.retry = Retest {}
     s.gating = false
     s.asked = false
     s.tab = 0
@@ -461,6 +463,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         }
         .Recover => return .Some(Order { verb: "recover", job: s.open.clone() })
         .Rejudge => return .Some(Order { verb: "rejudge", job: s.open.clone() })
+        .Retest(name) => return .Some(Order { verb: "retest", job: s.open.clone(), text: name })
         .Judge => { s.note = ""; return .Some(Order { verb: "judge", job: s.open.clone() }) }
         .Stop => return .Some(Order { verb: "stop", job: s.open.clone() })
         .Confirm(on) => {

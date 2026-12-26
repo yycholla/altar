@@ -127,6 +127,20 @@ priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
     if t.state == "gone" { v.text_box("gone", "The base has this test and the commit does not.", .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
     if !t.said.is_empty() { block(mut v, "said", t.said, if bad { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(190) }) }
     if !t.out.is_empty() { label(mut v, "printed", "It printed"); block(mut v, "out", t.out, grey(160)) }
+    if bad && s.report.ended > 0 && !s.gating && !s.asked {
+        if s.retry.name == t.name {
+            let title = match s.retry.state {
+                "run" => "Running this test…"
+                "pass" => "Rerun passed. Run the full gate to update the verdict."
+                "fail" => "Rerun failed. The gate verdict is unchanged."
+                _ => "The rerun could not finish."
+            }
+            block(mut v, "retry", "$title\n${s.retry.said}\n${s.retry.out}".trim(), if s.retry.state == "pass" { wax() } else { grey(220) })
+        }
+        if s.retry.state != "run" {
+            v.row("actions", ui.Box {}) { mut v => action(mut v, s.print, "retest", "Rerun failed test", false, .Retest(t.name.clone())) }
+        }
+    }
     if t.change == "edited" && !t.before.is_empty() {
         label(mut v, "edited", "What the commit changed in it")
         let f = FileDiff { path: key.clone(), old: t.before.lines(), new: t.text.lines(), old_tones: t.old_tones.clone(), new_tones: t.new_tones.clone() }

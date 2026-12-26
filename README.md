@@ -44,6 +44,10 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 
 A flag takes precedence over project settings, then global settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/altar/settings.json`. Fast mode costs more, and only some models have it.
 
+On the Gate tab, expand a failed Blood test and choose **Rerun failed test**. Altar runs only that test in a fresh sandbox at the job’s saved commit. The latest rerun appears beside the original failure. Choose **Run the gate again** to update the verdict before merging.
+
+The CLI accepts the full test name including its namespace, for example `./altar retest JOB "tiny.same prefix"`. Add `--json` for the result. Exit codes are 0 for a pass, 1 for a failure and 2 when the rerun could not finish.
+
 Then, with a job:
 
 ```sh

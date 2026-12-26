@@ -35,6 +35,7 @@ priv struct Look {
     /// The person's settings, and what the programs can do if `known` is new.
     priv prefs: Prefs = Prefs {}, priv known: str = "", priv agents: Vec<AgentInfo> = [],
     /// The job `gate`, whether its gate runs, and what it reported if `gated` is new.
+    priv retry: Retest = Retest {},
     priv gate: str = "", priv gating: bool = false, priv gated: str = "", priv report: str = "",
 }
 @derive(std.Json)
@@ -89,6 +90,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "recover" => .Some(["recover",o.job.clone()])
         "rejudge" => .Some(["rejudge",o.job.clone()])
         "stop" => .Some(["stop",o.job.clone()])
+        "retest" => if o.text.is_empty() || o.text.starts_with("-") { .None } else { .Some(["retest",o.job.clone(),o.text.clone()]) }
         "judge" => .Some(["judge",o.job.clone()])
         "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
         "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
@@ -153,6 +155,7 @@ priv fn take(mut s: Desk, look: Look) {
         s.publication = look.publication.clone()
         s.releases = look.releases.clone()
         if look.gating { s.asked = false }
+        s.retry = look.retry.clone()
         s.gating = look.gating
         if look.gated != s.gated {
             s.gated = look.gated.clone()

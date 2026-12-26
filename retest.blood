@@ -1,0 +1,50 @@
+namespace altar
+
+/// Diagnostic only. The original report, job and merge evidence stay untouched.
+@derive(std.Json)
+pub struct Retest {
+    pub gate: u64, pub began: u64, pub pid: u64, pub owner: str, pub name: str,
+    pub state: str = "run", pub said: str = "", pub out: str = "",
+}
+
+priv fn run_one(j: Job, name: str, tools: Tools) -> TestRun needs { std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
+    let dir = make_dir()?
+    defer drop_dir(dir)
+    export_commit(j.repo, j.commit, "$dir/head")?
+    let result = std.sys.Process.run_status(boxed(tools, "$dir/head", ["--json", "test", "--all-reaching", "--exact", "-k", name.clone()]))?
+    let v = std.json.Value.parse(result.stdout) catch { std.json.Bad { .. } => fail Broken { why: "No test report. ${result.stderr.trim()}" } }
+    let bad = Broken { why: "Blood did not report exactly the requested test." }
+    let .Some(choices) = v.get_view("choices") else { fail bad }
+    let .Some(c) = choices.at_view(0) else { fail bad }
+    if choices.len() != 1 || text(c, "name") != name || count(v, "picked") != .Some(1) { fail bad }
+    let t = test_run(c)
+    if t.state == "pass" && (result.status != .Code(0) || count(v, "passed") != .Some(1) || count(v, "omitted") != .Some(0)) { fail bad }
+    t
+}
+
+pub fn retest(state: str, id: str, name: str, tools: Tools) -> Retest needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let j = load_job(state, id)?
+    let r = std.json.decode<GateReport>(std.sys.Fs.read_text(report_path(state, id)) ?? "") catch { std.json.Bad { .. } => fail Broken { why: "No gate report." } }
+    if j.id != id || j.commit.is_empty() || r.commit != j.commit || r.base != j.base || r.ended == 0 || !r.tests.any({ t => t.state == "fail" && t.name == name }) {
+        fail Broken { why: "Choose a failed test from this job's completed gate." }
+    }
+    let path = "$state/jobs/$id/retest.json"
+    let pid = std.sys.Process.pid().to_u64()
+    let status = Retest { gate: r.pid, began: r.began, pid, owner: owner(pid), name: name.clone() }
+    std.sys.Fs.with_lock("$path.lock", .Exclusive) {
+        let last: Option<Retest> = try std.json.decode<Retest>(std.sys.Fs.read_text(path) ?? "")
+        if last is .Some(p) {
+            if p.state == "run" && !p.owner.is_empty() && owner(p.pid) == p.owner { fail Broken { why: "A test is already running." } }
+        }
+        std.sys.Fs.write_atomic(path, std.json.encode(status))?
+    }?
+    let t = run_one(j, name, tools) catch {
+        Broken { why } | GitError { why } => TestRun { name: name.clone(), state: "error", said: why },
+        std.sys.IoError { path, kind } => TestRun { name: name.clone(), state: "error", said: "$path: $kind" },
+    }
+    status.state = t.state.clone()
+    status.said = t.said.clone()
+    status.out = t.out.clone()
+    std.sys.Fs.write_atomic(path, std.json.encode(status))?
+    status
+}

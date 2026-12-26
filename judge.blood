@@ -116,7 +116,7 @@ priv fn failure(choice: std.json.Value) -> str {
 }
 
 /// What a person may want to know about one test of the report.
-priv fn test_run(choice: std.json.Value) -> TestRun {
+pub fn test_run(choice: std.json.Value) -> TestRun {
     let t = TestRun { name: text(choice, "name"), state: if finished(choice) { "pass" } else { "fail" }, cases: 0 }
     let .Some(seen) = choice.get_view("observation") else { t.said = "It did not run."; return t }
     t.cases = count(seen, "ran") ?? 0
