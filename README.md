@@ -52,7 +52,7 @@ Then, with a job:
 ./foundry merge JOB                             # moves the base branch to the commit
 ```
 
-1. The agent gets a copy of the base commit in a sandbox. The base is the branch that is checked out, unless `--base` names one. Your checkout, index and branches stay as they are.
+1. The agent gets a copy of the base commit in a sandbox. The base is the branch that is checked out, unless `--base` names one. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
 3. What it leaves becomes one commit on a new branch `foundry/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.

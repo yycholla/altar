@@ -143,11 +143,19 @@ pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: s
     // The window reads the record from another folder, so the path has to be whole.
     let root = git(repo, ["rev-parse", "--show-toplevel"])?.trim().clone()
     let commit = commit_id(root, base) catch { GitError { .. } => fail Broken { why: "$root has no branch or commit \"$base\"" }, _ => ? }
+    need_blood(root, commit)?
     let j = Job {
         id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
     begin(move j, task, tools, a, state)?
+}
+
+/// Refuses a commit that the gate could never pass, before an agent spends anything on it.
+priv fn need_blood(repo: str, commit: str) needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    if git(repo, ["ls-tree", "--name-only", commit.clone(), "--", "package.blood", "workspace.blood"])?.is_empty() {
+        fail Broken { why: "$repo is not a Blood project: ${commit[0..10]} has no package.blood or workspace.blood at its top, so the gate would refuse any work on it. If you have just added one, commit it first." }
+    }
 }
 
 /// Lets a new agent go on from the files of the finished job `id`, with `message` as its task.
@@ -158,6 +166,7 @@ pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str) -> 
     // After a merge the next change starts from the branch as it is now.
     let base = if old.status == "merged" { commit_id(old.repo, old.into)? } else { old.base.clone() }
     let start = if old.status == "merged" || old.commit.is_empty() { base.clone() } else { old.commit.clone() }
+    need_blood(old.repo, base)?
     let j = Job {
         id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,

@@ -2,6 +2,7 @@ namespace foundry.job_tests
 
 priv const TOKEN: str = "secret-token-for-tests"
 priv const DONE: str = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"All done.","total_cost_usd":0.25,"num_turns":3}'"#
+priv const MANIFEST: str = "Package { name: \"t\" }\n"
 priv const MINUTE: u64 = 60_000_000_000
 
 /// What a test looks at after a job. `git` runs in the user's repository.
@@ -31,6 +32,7 @@ priv fn job_with(h: foundry.Harness, script: str, limit_ns: u64, meanwhile: str)
     let _ = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/chmod", "+x", program.clone()]))?
     let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
     std.sys.write_text("$repo/a.txt", "one\n")?
+    std.sys.write_text("$repo/package.blood", MANIFEST)?
     let _ = foundry.git(repo, ["add", "-A"])?
     let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
     std.sys.write_text("$repo/a.txt", "not committed\n")?
@@ -70,7 +72,7 @@ test "a change becomes a commit on its own branch" {
 test "empty files left by Claude Code are not committed" {
     provide { std.sys.Host } {
         let r = job("touch .env package.json; mkdir sub; touch sub/keep; : > a.txt; $DONE", MINUTE)?
-        assert r.job.status == "committed" && r.files == "a.txt\nsub/keep\n"
+        assert r.job.status == "committed" && r.files == "a.txt\npackage.blood\nsub/keep\n"
     }
 }
 
@@ -189,6 +191,27 @@ test "a job merges only as judged, onto the base it was judged on" {
     }
 }
 
+test "a project that the gate can't judge is refused before an agent starts" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("foundry-other")?
+        defer t.close_quiet()
+        let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
+        std.sys.Fs.make_dir_all("$repo/part")?
+        std.sys.write_text(program, "#!/bin/sh\n$DONE\n")?
+        let _ = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/chmod", "+x", program.clone()]))?
+        let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+        // One below the top does not help, and neither does one that is not committed.
+        std.sys.write_text("$repo/part/package.blood", MANIFEST)?
+        let _ = foundry.git(repo, ["add", "-A"])?
+        let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
+        std.sys.write_text("$repo/package.blood", MANIFEST)?
+        let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        let agent = foundry.Agent { program, token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns: MINUTE }
+        let why = try { foundry.run_job(repo, "main", "Change a.txt", tools, agent, state)?.status } catch { foundry.Broken { why } => why, _ => ? }
+        assert why.contains("not a Blood project") && !std.sys.Fs.exists("$state/jobs")?
+    }
+}
+
 test "a follow-up goes on from the last files, and is judged from the first base" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("foundry-follow")?
@@ -199,7 +222,9 @@ test "a follow-up goes on from the last files, and is judged from the first base
         std.sys.write_text(program, "#!/bin/sh\nread -r task; echo \"$$task\" >> a.txt; $DONE\n")?
         let _ = std.sys.Process.run_status(std.sys.argv_command(["/usr/bin/chmod", "+x", program.clone()]))?
         let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
-        let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"])?
+        std.sys.write_text("$repo/package.blood", MANIFEST)?
+        let _ = foundry.git(repo, ["add", "-A"])?
+        let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"])?
         let .Some(tools) = foundry.Tools.find() else { assert false; return }
         let agent = foundry.Agent { program, token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns: MINUTE }
         let one = foundry.run_job(repo, foundry.current_branch(repo)?, "First task", tools, agent, state)?
