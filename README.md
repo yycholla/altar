@@ -11,7 +11,9 @@ blood build altar.main -o altar
 ./altar run "Add a --quiet flag" --repo ~/Projects/thing --budget 2
 ```
 
-There is a window for all of this too, see [below](#the-window), and the same thing [in a browser](#in-a-browser).
+Use [`altar desk`](#the-window) for the desktop window or [`altar web`](#in-a-browser) for the browser interface. Both launch the corresponding program beside `altar`. Use `altar desk JOB` to open a job or `altar desk new` to start a new chat.
+
+The optional commands `altar flow`, `altar ops`, `altar pilot` and `altar verify` look for the matching `altar-*` script beside `altar`, then in its `tools/` directory. Pass `--help` to see each tool’s options. When running from a checkout without `altar` on your PATH, use the tool’s `--altar ./altar` option for calls back to the CLI.
 
 It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. The packages in the project's `package.lock` are fetched before a sandbox starts, see [below](#how-it-works).
 
@@ -338,7 +340,7 @@ If `git read-tree` reports `Disk quota exceeded` for a file under `/tmp`, check 
 
 ```sh
 desk/build window   # makes ./altar-desk, which has to stay beside ./altar
-./altar-desk
+./altar desk
 ```
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. Tree-sitter colors the code in them, and the tests on the gate's page. It knows Blood, Python, JavaScript, TypeScript, Rust, C, Bash and JSON, by the end of a file's name or by the program its first line names. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. When a package is missing from the cache, choose “Repair cache and retry” in the chat or on the Gate tab to fetch locked dependencies and rerun the same commit without starting an agent. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
@@ -369,7 +371,7 @@ The window reads the job folder and runs `altar` for everything that changes som
 
 ```sh
 desk/build page     # makes ./altar-web and ./altar-page, which stay beside ./altar
-./altar-web --port 8790 --user you@example.com
+./altar web --port 8790 --user you@example.com
 tailscale serve --bg --https=10443 http://127.0.0.1:8790
 ```
 

@@ -68,3 +68,29 @@ test "queue preserves job order across options and requires a first job" {
     let .Some(jobs) = parse(["queue", "one", "two", "--json", "three"]) else { assert false; return }
     assert jobs.subject == "one" && jobs.more == ["two", "three"] && jobs.json
 }
+
+test "desk and web preserve companion arguments in order" {
+    assert parse(["desk"]) is .Some(d) && d.verb == "desk" && d.more.is_empty()
+    assert parse(["desk", "new"]) is .Some(n) && n.more == ["new"]
+    assert parse(["desk", "job 1"]) is .Some(j) && j.more == ["job 1"]
+    let .Some(w) = parse(["web", "--user", "a", "--port", "8790", "--user", "b", "--operator", "a"]) else { assert false; return }
+    assert w.verb == "web" && w.more == ["--user", "a", "--port", "8790", "--user", "b", "--operator", "a"]
+    assert parse(["--json", "web"]) is .None
+    assert parse(["run", "desk"]) is .Some(r) && r.verb == "run" && r.subject == "desk"
+}
+
+test "only named companion tools bypass the CLI flag parser" {
+    for verb in ["flow", "ops", "pilot", "verify"] {
+        assert parse([verb.clone(), "--repo", "a b", "--json", ""]) is .Some(a) && a.more == ["--repo", "a b", "--json", ""] && !a.json
+    }
+    assert parse(["other", "--help"]) is .None
+    assert parse(["../desk"]) is .None
+}
+
+test "CLI help describes host, panel and the companion tools together" {
+    assert USAGE.contains("host    handle one host API request")
+    assert USAGE.contains("panel   watch a job")
+    assert USAGE.contains("desk    open the desktop window")
+    assert USAGE.contains("web     serve the desk")
+    assert USAGE.contains("flow, ops, pilot, verify  run the matching altar-* tool")
+}

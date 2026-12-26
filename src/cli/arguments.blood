@@ -34,6 +34,9 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
        altar release JOB VERSION
        altar deploy JOB VERSION --environment NAME
        altar delivery JOB delivered|failed|reverted --reason TEXT
+       altar desk [new|JOB]
+       altar web --port PORT --user TAILSCALE_LOGIN [--user ...] [--operator TAILSCALE_LOGIN ...]
+       altar flow|ops|pilot|verify [ARGS...]
        altar dashboard
        altar metrics [--repo DIR]
        altar compliance [--repo DIR]
@@ -44,6 +47,9 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
 
   host    handle one host API request on stdin for DIR (see tools/altar-host)
   panel   watch a job in a terminal and report its state to Rex
+  desk    open the desktop window, optionally at a job
+  web     serve the desk for Tailscale users
+  flow, ops, pilot, verify  run the matching altar-* tool. Pass --help for its options.
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
   propose draft manual acceptance criteria for a new text task and wait for approval
@@ -113,7 +119,20 @@ priv fn positional_args(verb: str) -> Option<PositionalArgs> {
     }
 }
 
+priv fn companion(verb: str) -> bool {
+    match verb {
+        "desk" | "web" | "flow" | "ops" | "pilot" | "verify" => true,
+        _ => false,
+    }
+}
+
 priv fn parse(argv: Vec<str>) -> Option<CliArguments> {
+    // Companions own their entire argument list, including repeated flags.
+    if argv.len() > 0 && companion(argv[0]) {
+        let a = CliArguments { verb: argv[0].clone() }
+        for i in 1..argv.len() { a.more.push(argv[i].clone()) }
+        return .Some(a)
+    }
     let a = CliArguments {}
     let positional = PositionalArgs.NoSubject
     let i: u64 = 0

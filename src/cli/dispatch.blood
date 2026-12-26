@@ -1,6 +1,7 @@
 namespace altar
 
 priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+    if companion(a.verb) { return launch_companion(a)? }
     if a.verb == "recipe" { std.sys.Stdio.write_out(POSTGRES_RECIPE)?; return 0 }
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
@@ -250,4 +251,20 @@ priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.E
     }
     std.sys.Stdio.write_out(if a.json { "${std.json.encode(v)}\n" } else { describe(v) })?
     exit_code(v)
+}
+
+priv fn launch_companion(a: CliArguments) -> u8 needs { std.sys.Process, std.sys.Fs } fails { Broken, std.sys.IoError } {
+    let home = std.path.parent(std.sys.Process.self_path()?) ?? fail Broken { why: "cannot locate altar" }
+    let path = "$home/altar-${a.verb}"
+    if a.verb != "desk" && a.verb != "web" && !std.sys.Fs.exists(path)? {
+        path = "$home/tools/altar-${a.verb}"
+    }
+    let cmd = std.sys.RawCommand.new([std.bytes.Bytes.from_vec(std.bytes.of_str(path))])
+    for arg in a.more { cmd.argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(arg))) }
+    let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    match std.sys.run_raw_inherit(cmd,opts)? {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => 2,
+    }
 }
