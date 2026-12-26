@@ -1,0 +1,238 @@
+namespace desk
+
+// The page about the gate: what it checked, how that ended, and every test it ran.
+
+/// The most tests that one group shows.
+priv const TEST_ROWS: u64 = 300
+
+/// Whether something is unfolded. `s.unfolded` holds what the person turned from how it begins.
+priv fn is_out(s: Desk, key: str, begins: bool) -> bool { s.unfolded.contains(key) != begins }
+
+priv fn plural(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+/// The sign and the color of a state.
+priv fn sign(state: str) -> (str, ui.Color) {
+    match state {
+        "pass" => ("✓", mint())
+        "fail" | "gone" => ("×", accent())
+        "ask" => ("?", grey(249))
+        "run" => ("…", accent())
+        _ => ("·", grey(110))
+    }
+}
+
+/// A line that folds something out: how that ended, its name, a few words about it, and its key.
+priv struct Fold { priv state: str, priv name: str, priv said: str, priv key: str, priv out: bool }
+
+priv fn fold(mut v: ui.View<Action>, move f: Fold, width: f32) {
+    let (state, name, said, key, out) = (f.state, f.name, f.said, f.key, f.out)
+    let tight = small(mut v)
+    let style = v.style(ui.Style { bg: .Some(if out { grey(20) } else { paper() }), hover_bg: .Some(grey(26)), radius: 5.0, pad: ui.Insets.xy(8.0, if tight { 11.0 } else { 6.0 }) })
+    let (mark, color) = sign(state)
+    let font = ui.Font.sized(14.0, ui.FACE_USER)
+    let named = v.measure_text(name, font)
+    // What was said gives way to the name, and goes when only a few letters of it would be left.
+    let room = width-72.0-named
+    v.row("fold", ui.Box { w: .Fill, gap: 10.0, align: .Center, style }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed(12.0), justify: .Center }) { mut v => v.text("text", mark, ink(mut v, 14.0, color)) }
+        v.text_box("name", name, if room < 0.0 { .Fill } else { .Hug }, .Hug, ink(mut v, 14.0, grey(if state == "skip" || state == "wait" { 130 } else { 230 })))
+        v.space()
+        if room > 60.0 && !said.is_empty() { v.text("said", cut(said.lines()[0], (room/7.6).to_u64()), ink(mut v, 12.0, grey(130))) }
+        v.text("sign", if out { "−" } else { "+" }, ink(mut v, 13.0, grey(120)))
+    }
+    v.describe(0u8, "$name. $said")
+    v.on_click(.Fold(key.clone()))
+}
+
+/// Code, or what a program printed.
+priv fn block(mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(grey(15)), radius: 5.0, pad: ui.Insets.xy(10.0, 8.0) })
+    v.col(key, ui.Box { w: .Fill, style, gap: 1.0 }) { mut v =>
+        let lines = head(text, 80).lines()
+        for i in 0..lines.len() { v.text_box("line$i", if lines[i].is_empty() { " " } else { lines[i] }, .Fill, .Hug, ink(mut v, 13.0, color)) }
+    }
+}
+
+priv fn label(mut v: ui.View<Action>, key: str, text: str) { v.text(key, text, ink(mut v, 12.0, grey(130))) }
+
+/// What belongs to a line that is folded out.
+priv fn inner(mut v: ui.View<Action>, key: str, content: |mut ui.View<Action>|) {
+    v.col(key, ui.Box { w: .Fill, gap: 9.0, pad: ui.Insets { left: if small(mut v) { 8.0 } else { 30.0 }, right: 8.0, top: 6.0, bottom: 14.0 } }) { mut v => content(mut v) }
+}
+
+priv fn rule_row(s: Desk, i: u64, r: Rule, width: f32, mut v: ui.View<Action>) {
+    let key = "rule:${r.name}"
+    let bad = r.state == "fail" || r.state == "ask"
+    let out = is_out(s, key, bad)
+    let said = match r.state {
+        "fail" => if out { "Failed" } else { r.said }, "ask" => if out { "Needs your approval" } else { r.said }
+        "run" => "Running", "wait" => "Waiting", "skip" => "Not judged", _ => r.said
+    }
+    v.col("rule$i", ui.Box { w: .Fill }) { mut v =>
+        fold(mut v, move Fold { state: r.state.clone(), name: r.name.clone(), said: said.clone(), key, out }, width)
+        if !out { return }
+        inner(mut v, "more") { mut v =>
+            if !r.said.is_empty() {
+                if bad { block(mut v, "said", r.said, if r.state == "fail" { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(230) }) }
+                else { v.text_box("said", r.said, .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
+            }
+            v.text_box("about", r.about.replace("`", ""), .Fill, .Hug, ink(mut v, 13.0, grey(150)))
+            if !r.run.is_empty() { block(mut v, "run", "$$ ${r.run}", grey(190)) }
+            // A failure often says the same as the command did.
+            if !r.out.is_empty() && !r.said.contains(r.out) { label(mut v, "printed", "It printed"); block(mut v, "out", r.out, grey(160)) }
+        }
+    }
+}
+
+/// The names of a test apart: the namespace, and the title that a person wrote.
+priv fn split_name(name: str) -> (str, str) {
+    let at: u64 = 0
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '.' && i+1 < name.len() { at = i+1; continue }
+        if !(c == '_' || c == '#' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') { break }
+    }
+    (name[0..if at > 0 { at-1 } else { 0 }].clone(), name[at..name.len()].clone())
+}
+
+priv fn test_row(s: Desk, id: str, t: TestRun, width: f32, mut v: ui.View<Action>) {
+    let key = "test:${t.name}"
+    let bad = t.state == "fail"
+    let out = is_out(s, key, bad)
+    let (space, title) = split_name(t.name)
+    v.col(id, ui.Box { w: .Fill }) { mut v =>
+        fold(mut v, move Fold { state: t.state.clone(), name: title, said: if t.file.is_empty() { space } else { t.file.clone() }, key, out }, width)
+        if !out { return }
+        inner(mut v, "more") { mut v => test_more(s, t, width, mut v) }
+    }
+}
+
+priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
+    let (key, bad, space) = ("test:${t.name}", t.state == "fail", split_name(t.name).0)
+    let spot = if t.file.is_empty() { space.clone() } else { "${t.file}:${t.line}" }
+    if t.cases > 1 { spot.push(", ran with ${t.cases} inputs") }
+    label(mut v, "where", spot)
+    if t.state == "gone" { v.text_box("gone", "The base has this test and the commit does not.", .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
+    if !t.said.is_empty() { block(mut v, "said", t.said, if bad { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(190) }) }
+    if !t.out.is_empty() { label(mut v, "printed", "It printed"); block(mut v, "out", t.out, grey(160)) }
+    if t.change == "edited" && !t.before.is_empty() {
+        label(mut v, "edited", "What the commit changed in it")
+        let f = FileDiff { path: key.clone(), old: t.before.lines(), new: t.text.lines() }
+        f.rows = align(whole(f.old), whole(f.new))
+        v.col("code", ui.Box {}) { mut v => let _ = file_rows(s, f, 200, width-(if small(mut v) { 16.0 } else { 38.0 }), mut v) }
+    } else if !t.text.is_empty() { block(mut v, "code", t.text, grey(190)) }
+    else { label(mut v, "code", "Its text was not found.") }
+}
+
+/// Which of the groups a test belongs to: the more a person should look at it, the earlier.
+priv const GROUPS: [str; 5] = ["Failed", "Removed", "Edited by this commit", "New in this commit", "Unchanged"]
+priv fn group_of(t: TestRun) -> u64 {
+    if t.state == "fail" { 0 } else if t.state == "gone" { 1 } else if t.change == "edited" { 2 } else if t.change == "new" { 3 } else { 4 }
+}
+
+priv fn tests_view(s: Desk, width: f32, mut v: ui.View<Action>) {
+    for g in 0..GROUPS.len() {
+        let mine = [i for i in 0..s.report.tests.len()].filter { i => group_of(s.report.tests[i]) == g }
+        if mine.is_empty() { continue }
+        let key = "group$g"
+        let out = is_out(s, key, g < 4)
+        v.col(key, ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            let style = v.style(ui.Style { bg: .Some(grey(17)), hover_bg: .Some(grey(26)), radius: 5.0, pad: ui.Insets.xy(8.0, if small(mut v) { 11.0 } else { 7.0 }) })
+            v.row("fold", ui.Box { w: .Fill, gap: 10.0, align: .Center, style }) { mut v =>
+                v.text("name", GROUPS[g], ink(mut v, 13.0, if g < 2 { accent() } else { grey(200) }))
+                v.text("count", "${mine.len()}", ink(mut v, 13.0, grey(130)))
+                v.space()
+                v.text("sign", if out { "−" } else { "+" }, ink(mut v, 13.0, grey(120)))
+            }
+            v.on_click(.Fold(key.clone()))
+            if !out { return }
+            for k in 0..std.num.min(mine.len(), TEST_ROWS) { test_row(s, "test$k", s.report.tests[mine[k]], width, mut v) }
+            if mine.len() > TEST_ROWS { v.row("rest", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v => label(mut v, "text", "${mine.len()-TEST_ROWS} more are not shown") } }
+        }
+    }
+}
+
+/// The report in one line, such as "7 of 8 rules passed, 52 tests, 3 new, 1 edited, took 1 min 2 s".
+priv fn summary(s: Desk) -> str {
+    let r = s.report
+    let good = r.rules.filter { x => x.state == "pass" }.len()
+    let out = "$good of ${plural(r.rules.len(), "rule")} passed"
+    if !r.tests.is_empty() {
+        out.push(", ${plural(r.tests.filter { t => t.state != "gone" }.len(), "test")}")
+        for (g, name) in [(0u64, "failed"), (1u64, "removed"), (2u64, "edited"), (3u64, "new")] {
+            let n = r.tests.filter { t => group_of(t) == g }.len()
+            if n > 0 { out.push(", $n $name") }
+        }
+    }
+    if r.ended > 0 { out.push(", took ${span(r.ended-std.num.min(r.began, r.ended))}") }
+    else if s.gating { out.push(", ${span(std.num.max(s.now, r.began)-r.began)} so far") }
+    out
+}
+
+priv fn verdict(s: Desk, r: Row) -> str {
+    if s.gating { return "The gate is testing the commit in a sandbox of its own." }
+    match r.job.outcome {
+        "pass" => "The commit passed every rule."
+        "ask" => "Nothing failed, but you have to approve ${plural(r.job.asks.len(), "point")}."
+        "fail" => "The commit may not merge."
+        _ => if r.stage == .Judging { "The gate is testing the commit in a sandbox of its own." } else if r.stage == .Working { "The gate judges the commit when the agent is done." } else { "There is no verdict for this job." }
+    }
+}
+
+priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
+    let width = measure(main)
+    let known = !s.report.rules.is_empty()
+    let busy = s.gating || s.asked || r.stage.busy()
+    v.scroll("gate${r.job.id}", ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5, 18.0) }) { mut v =>
+        v.col("page", ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
+            v.row("way", ui.Box { justify: .Center }) { mut v => track(mut v, s.print, r.stage, std.num.min(width/5.0, 130.0), true) }
+            if !known { stage_scene(s, r, width, std.num.min(width*0.35, 230.0), mut v) }
+            v.col("verdict", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                v.text_box("text", verdict(s, r), .Fill, .Hug, ink(mut v, 16.0, if s.gating { grey(230) } else { tone(r.stage) }))
+                if known { v.text_box("sum", summary(s), .Fill, .Hug, ink(mut v, 13.0, grey(150))) }
+            }
+            if !s.report.trouble.is_empty() && !s.gating { block(mut v, "trouble", "The gate could not finish: ${s.report.trouble}", accent()) }
+            else if known && !s.gating && s.report.ended == 0 { block(mut v, "trouble", "The gate was interrupted, so this is not complete.", accent()) }
+            if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", "Run the gate again", !known, .Judge) } }
+            if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
+            if known {
+                section(mut v, s.print, "what", "What was checked", width)
+                v.col("rules", ui.Box { w: .Fill, gap: 2.0 }) { mut v => for i in 0..s.report.rules.len() { rule_row(s, i, s.report.rules[i], width, mut v) } }
+                if !s.report.tests.is_empty() {
+                    section(mut v, s.print, "which", "Tests", width)
+                    v.col("tests", ui.Box { w: .Fill, gap: 8.0 }) { mut v => tests_view(s, width, mut v) }
+                }
+            }
+            if !busy {
+                for i in 0..r.job.fails.len() { prose(mut v, "fail$i", "× ${r.job.fails[i]}", accent()) }
+                for i in 0..r.job.asks.len() { prose(mut v, "ask$i", "? ${r.job.asks[i]}", grey(249)) }
+                if !known && !r.job.commit.is_empty() { prose(mut v, "old", "This job was judged before the gate kept its details. Run the gate again to see each rule and test.", grey(150)) }
+            }
+            if !busy && !r.job.claims.is_empty() {
+                section(mut v,s.print,"proofs","Assay",width)
+                for i in 0..r.job.claims.len() {
+                    let c = r.job.claims[i]
+                    prose(mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { mint() } else { grey(220) })
+                }
+            }
+            section(mut v, s.print, "where", "Where", width)
+            prose(mut v, "facts", facts(s, r), grey(170))
+            if !busy { v.row("more", ui.Box {}) { mut v => action(mut v, s.print, "again", "Give the last message to a new agent", false, .Again) } }
+        }
+    }
+}
+
+priv fn facts(s: Desk, r: Row) -> str {
+    let j = r.job
+    let out = "project  ${j.repo}\ninto     ${if j.into.is_empty() { "unknown" } else { j.into }}, from ${short(j.base)}"
+    if !j.branch.is_empty() { out.push("\nbranch   ${j.branch}\ncommit   ${short(j.commit)}") }
+    out.push("\nagent    ${worker(s, j)}")
+    if j.turns > 0 { out.push("\nused     ${j.turns} turns, ${if j.agent == "codex" { "${thousands(j.tokens)} tokens" } else { "about ${dollars(j.cost_usd)}" }}") }
+    if !s.report.blood.is_empty() { out.push("\nwith     ${s.report.blood}") }
+    out
+}
+
+test "a name comes apart where its title begins" {
+    assert split_name("app.lib_tests.reads a.b and c") == ("app.lib_tests", "reads a.b and c")
+    assert split_name("t.one") == ("t", "one") && split_name("plain") == ("", "plain")
+}

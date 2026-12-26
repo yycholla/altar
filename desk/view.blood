@@ -408,7 +408,11 @@ priv fn file_view(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Ac
         if f.removed > 0 { v.text("removed","−${f.removed}",ink(mut v,13.0,accent())) }
     }
     v.on_click(.Fold(shut.clone()))
-    if closed { return 0 }
+    if closed { 0 } else { file_rows(s,f,room,width,mut v) }
+}
+
+/// The lines of both versions. Returns the rows drawn, which are at most `room`.
+priv fn file_rows(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Action>) -> u64 {
     let (wide,one) = ((width-1.0)*0.5,small(mut v))
     let n: u64 = 0
     for t in stretches(f.rows) {
@@ -451,40 +455,6 @@ priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             v.col("file$i",ui.Box {}) { mut v => room -= file_view(s,s.files[i],room,main-side*2.0,mut v) }
         }
         if room == 0 { prose(mut v,"rest","This is not all of it. Read the rest with: foundry diff ${r.job.id}",grey(140)) }
-    }
-}
-
-priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
-    let width = measure(main)
-    v.scroll("gate${r.job.id}",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
-        v.col("page",ui.Box { w: .Fixed(width), gap: 18.0 }) { mut v =>
-            v.row("way",ui.Box { justify: .Center }) { mut v => track(mut v,s.print,r.stage,std.num.min(width/5.0,130.0),true) }
-            stage_scene(s,r,width,std.num.min(width*0.35,230.0),mut v)
-            let verdict = match r.job.outcome {
-                "pass" => "The commit passed every rule."
-                "ask" => "Nothing failed, but you have to approve this:"
-                "fail" => "The commit may not merge:"
-                _ => if r.stage == .Judging { "The gate is testing the commit in a sandbox of its own." } else if r.stage == .Working { "The gate judges the commit when the agent is done." } else { "There is no verdict for this job." }
-            }
-            prose(mut v,"verdict",verdict,grey(226))
-            if !r.job.passed.is_empty() { prose(mut v,"passed","✓ ${std.text.join(r.job.passed,", ")}",mint()) }
-            for i in 0..r.job.fails.len() { prose(mut v,"fail$i","× ${r.job.fails[i]}",accent()) }
-            for i in 0..r.job.asks.len() { prose(mut v,"ask$i","? ${r.job.asks[i]}",grey(249)) }
-            if !r.job.claims.is_empty() {
-                section(mut v,s.print,"proofs","Assay",width)
-                for i in 0..r.job.claims.len() {
-                    let c = r.job.claims[i]
-                    prose(mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { mint() } else { grey(220) })
-                }
-            }
-            section(mut v,s.print,"where","Where",width)
-            let facts = "project  ${r.job.repo}\ninto     ${if r.job.into.is_empty() { "unknown" } else { r.job.into }}, from ${short(r.job.base)}"
-            if !r.job.branch.is_empty() { facts.push("\nbranch   ${r.job.branch}\ncommit   ${short(r.job.commit)}") }
-            facts.push("\nagent    ${worker(s,r.job)}")
-            if r.job.turns > 0 { facts.push("\nused     ${r.job.turns} turns, ${if r.job.agent == "codex" { "${thousands(r.job.tokens)} tokens" } else { "about ${dollars(r.job.cost_usd)}" }}") }
-            prose(mut v,"facts",facts,grey(170))
-            if !r.stage.busy() { v.row("more",ui.Box { gap: 8.0 }) { mut v => action(mut v,s.print,"again","Give the last message to a new agent",false,.Again) } }
-        }
     }
 }
 

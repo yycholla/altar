@@ -37,6 +37,20 @@ priv struct Override { priv repo: str, priv key: str, priv value: str }
 @derive(std.Json)
 priv struct Prefs { priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
 
+// What the gate wrote down while it judged a job. `foundry` says in `report.blood` what it means.
+@derive(std.Json)
+priv struct Rule { priv name: str, priv about: str = "", priv run: str = "", priv state: str = "wait", priv said: str = "", priv out: str = "" }
+@derive(std.Json)
+priv struct TestRun {
+    priv name: str, priv state: str, priv change: str = "", priv file: str = "", priv line: u64 = 0, priv cases: u64 = 0,
+    priv said: str = "", priv out: str = "", priv text: str = "", priv before: str = "",
+}
+@derive(std.Json)
+priv struct GateReport {
+    priv blood: str = "", priv began: u64 = 0, priv ended: u64 = 0, priv trouble: str = "",
+    priv rules: Vec<Rule> = [], priv tests: Vec<TestRun> = [],
+}
+
 /// Where a job stands, as a person would say it.
 @derive(Copy, Eq)
 pub enum Stage { Working, Judging, Ready, Ask, Refused, Merged, Failed, Stopped, Unchanged, Lost, Unjudged }

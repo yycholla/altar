@@ -5,7 +5,7 @@ priv enum Action {
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit,
     Setting(ui.FieldChange), Project(str), Menu(u64), Choose(u64,str), Typed,
     Scope(str), Setup, Adding(ui.FieldChange), Add(str), Forget(str), Browse(str), Browsed,
-    Stop, Recover, Rejudge, Merge, Confirm(bool), Again, List,
+    Stop, Recover, Rejudge, Judge, Merge, Confirm(bool), Again, List,
 }
 
 priv struct PrintKit {
@@ -85,7 +85,13 @@ priv struct Desk {
     /// Why the changes could not be read.
     priv trouble: str = ""
     priv tab: u64 = 0
-    /// Groups of steps that are folded out.
+    /// What the gate wrote about the open job, its mark, and whether it still works on it.
+    priv report: GateReport = GateReport {}
+    priv gated: str = ""
+    priv gating: bool = false
+    /// Whether it was told to begin and has not been seen to.
+    priv asked: bool = false
+    /// Groups of steps that are folded out, and whatever else opens or closes.
     priv unfolded: Vec<str> = []
     priv draft: Vec<Line> = [Line {}]
     priv kept: Vec<Kept> = []
@@ -188,6 +194,10 @@ priv fn open_job(mut s: Desk, id: str) {
     s.shown = ""
     s.trouble = ""
     s.watched = 0
+    s.report = GateReport {}
+    s.gated = ""
+    s.gating = false
+    s.asked = false
     s.tab = 0
     s.unfolded.clear()
     s.sent.clear()
@@ -226,6 +236,7 @@ priv fn submit(mut s: Desk) -> Option<Order> {
 priv fn settle(mut s: Desk, o: Order, note: str) {
     s.waiting = false
     if o.verb == "add" && note.is_empty() { s.adding.set("") }
+    if o.verb == "judge" && note.is_empty() && s.open == o.job { s.asked = true }
     if o.verb != "run" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
     // The person may have opened another chat or typed on in the meantime.
     s.kept = s.kept.filter { k => k.id != o.job || k.text.trim() != o.text }
@@ -258,7 +269,7 @@ priv fn caret_to(s: Desk, mut cmds: ui.Cmds<Action>, i: u64) { if !s.page { cmds
 priv fn to_message(s: Desk, mut cmds: ui.Cmds<Action>) { if !s.setup { caret_to(s,mut cmds,s.draft.len()-1) } }
 
 /// The timer runs faster while there is something to animate.
-priv fn moving(s: Desk) -> bool { s.starting || if current(s) is .Some(r) { r.stage.busy() } else { false } }
+priv fn moving(s: Desk) -> bool { s.starting || s.gating || if current(s) is .Some(r) { r.stage.busy() } else { false } }
 
 /// Sees whether a job that was launched has appeared, and opens it.
 priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
@@ -361,6 +372,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Submit => return submit(mut s)
         .Recover => return .Some(Order { verb: "recover", job: s.open.clone() })
         .Rejudge => return .Some(Order { verb: "rejudge", job: s.open.clone() })
+        .Judge => { s.note = ""; return .Some(Order { verb: "judge", job: s.open.clone() }) }
         .Stop => return .Some(Order { verb: "stop", job: s.open.clone() })
         .Confirm(on) => {
             s.confirm = on
@@ -392,7 +404,7 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         cmds.after(std.time.millis(if quick { 60 } else { 450 }),.Beat(s.beat))
         return move cmds
     }
-    let look = msg is .Open(_) || msg is .Merge || msg is .Menu(_) || msg is .Setup || msg is .Browse(_) || msg is .Browsed
+    let look = msg is .Open(_) || msg is .Merge || msg is .Menu(_) || msg is .Setup || msg is .Browse(_) || msg is .Browsed || msg is .Tab(_)
     if change(mut s,move msg,mut cmds) is .Some(order) {
         let note = carry_out(s.state,s.program,order)
         settle(mut s,order,note)

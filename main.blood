@@ -8,7 +8,7 @@ priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--spec FILE] [--ba
        foundry diff JOB [--whole]
        foundry merge JOB [--approve] [--reason TEXT]
        foundry recover JOB
-       foundry rejudge JOB [--json]
+       foundry judge|rejudge JOB [--json]
        foundry agents [--json]
        foundry settings [--repo DIR]
        foundry policy [--repo DIR] [--base REF]
@@ -83,7 +83,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
         else { return .None }
         i += 1
     }
-    let verbs: Vec<str> = ["recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
+    let verbs: Vec<str> = ["judge", "recover", "policy", "rejudge", "gate", "status", "run", "tell", "stop", "diff", "merge", "agents", "settings", "set", "add", "forget"]
     let alone = a.verb == "policy" || a.verb == "agents" || a.verb == "settings"
     if !verbs.contains(a.verb) || takes_two(a.verb) == a.text.trim().is_empty() || alone != a.subject.trim().is_empty() { return .None }
     if !a.after.is_empty() && (a.verb != "run" || !a.base.is_empty() || a.scoped) { return .None }
@@ -251,8 +251,8 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         "forget" => { change_prefs(.Forget { dir: a.subject.clone() })?; return 0 },
         _ => {},
     }
-    let found = if a.verb == "gate" {
-        let v = run_gate(a.repo, a.subject, a.base, tools)?
+    let found = if a.verb == "judge" { Option.Some(judge_again(state, a.subject, tools)?) } else if a.verb == "gate" {
+        let v = run_gate(a.repo, a.subject, a.base, tools, "")?
         save(state, v)?
         Option.Some(v)
     } else { recall(a.repo, a.subject, a.base, tools, state)? }

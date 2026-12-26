@@ -168,3 +168,44 @@ test "a library asks about changed public signatures and native code" {
     e.map = answer(0, r#"{"sigs":[{"name":"app.f","visibility":"pub","file":"app/a.blood","sig":"pub fn f(a: u64)"}]}"#)
     assert foundry.judge(e).asks == ["native code changed: native.c", "public signature removed or changed: app.f"]
 }
+
+test "a report has every rule once, and none disagrees with the verdict" {
+    let e = clean()
+    let good = foundry.judge(e)
+    let names = [r.name.clone() for r in foundry.own_rules()]
+    names.sort()
+    for f in [good.clone(), uncompiled()] {
+        let seen = [r.name.clone() for r in f.rules]
+        seen.sort()
+        assert seen == names
+    }
+    // Only the branch is left, which `run_gate` looks at.
+    for r in good.rules { assert (r.state == "pass") == (r.name != foundry.BUILT_ON) }
+    for r in uncompiled().rules { assert (r.state == "fail") == (r.name == foundry.COMPILES); assert r.name != foundry.LINT || r.state == "skip" }
+    e.changed = ["package.blood"]
+    for r in foundry.judge(e).rules { assert (r.state == "ask") == (r.name == foundry.GUARDED) }
+}
+
+priv fn uncompiled() -> foundry.Findings {
+    let e = clean()
+    e.check = answer(1, "bad type")
+    foundry.judge(e)
+}
+
+test "a report shows each test with its text and what the commit did to it" {
+    let e = clean()
+    e.tests = answer(0, report(["t.one", "t.two", "t.same"]))
+    e.base_tests = answer(0, report(["t.one", "t.same", "t.old"]))
+    let same = "test \"same\" { assert true }\n"
+    e.sources = [("a_tests.blood", "// Tests\nnamespace t\n\ntest \"one\" {\n    if true {\n    }\n    assert 2 == 2\n}\n\n${same}test \"two\" { assert true }\n")]
+    e.base_sources = [("a_tests.blood", "namespace t\n\ntest \"one\" {\n    assert 1 == 1\n}\n${same}test \"old\" { assert true }\n")]
+    let f = foundry.judge(e)
+    assert f.fails == ["test is gone: t.old"]
+    assert ["${t.name} ${t.state} ${t.change} ${t.line}" for t in f.tests] == ["t.one pass edited 4", "t.two pass new 11", "t.same pass  10", "t.old gone  7"]
+    assert f.tests[0].text.ends_with("assert 2 == 2\n}") && f.tests[0].before.contains("1 == 1") && f.tests[2].before.is_empty()
+}
+
+test "a title may have quotes in it" {
+    let found = foundry.tests_in([("a.blood", "namespace t\ntest \"says \\\"hi\\\"\" { assert true }\n")])
+    assert found.contains("t.says \"hi\"")
+}

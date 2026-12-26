@@ -202,8 +202,8 @@ function paint(ctx, frame, width, height, scale) {
     const was = field.hidden
     placeField(surfaces)
     carry()
-    // The field also goes away for a list. A list or a folder needs what is on the disk.
-    const { menu, repo } = JSON.parse(text('desk_want')), list = `${menu} ${repo}`
+    // The field also goes away for a list. A list, a folder or the gate needs what is on the disk.
+    const { menu, repo, gate } = JSON.parse(text('desk_want')), list = `${menu} ${repo} ${gate}`
     if (chat !== opened || field.hidden !== was || list !== listed) { opened = chat; listed = list; look() }
   })
 }

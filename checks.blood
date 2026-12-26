@@ -79,12 +79,28 @@ priv fn ending(r: Run) -> str {
 pub fn judge_checks(p: Project, runs: Vec<Run>, mut f: Findings) {
     let i: u64 = 0
     for c in p.checks {
-        if !c.skip.is_empty() { f.asks.push("${c.name} was not run: ${c.skip}"); continue }
+        let row = check_rule(c)
+        if !c.skip.is_empty() {
+            f.asks.push("${c.name} was not run: ${c.skip}")
+            row.state = "ask"
+            row.said = "Not run: ${c.skip}"
+            f.rules.push(row)
+            continue
+        }
         let r = if i < runs.len() { runs[i].clone() } else { lost() }
         i += 1
-        if r.ok() { f.passed.push(c.name.clone()); continue }
+        row.out = ending(r)
+        if r.ok() {
+            f.passed.push(c.name.clone())
+            row.state = "pass"
+            f.rules.push(row)
+            continue
+        }
         let why = match r.code { .Some(code) => "failed with $code", .None => "was stopped. It may run for ${c.minutes} minutes" }
         let said = ending(r)
+        row.state = if c.block { "fail" } else { "ask" }
+        row.said = why.clone()
+        f.rules.push(row)
         let line = if said.is_empty() { "${c.name} $why" } else { "${c.name} $why: $said" }
         if c.block { f.fails.push(line) } else { f.asks.push(line) }
     }

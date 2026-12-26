@@ -50,7 +50,7 @@ priv fn allowed(login: Option<str>, users: Vec<str>) -> bool {
 priv fn may_order(login: Option<str>, users: Vec<str>, operators: Vec<str>, verb: str) -> bool {
     if allowed(login,users) { return true }
     if !allowed(login,operators) { return false }
-    match verb { "agents" | "run" | "tell" | "stop" | "recover" | "rejudge" => true, _ => false }
+    match verb { "agents" | "run" | "tell" | "stop" | "recover" | "judge" | "rejudge" => true, _ => false }
 }
 
 priv layer Counter(state: str, config: str, program: str, users: Vec<str>, operators: Vec<str>, assets: Vec<Asset>, build: str): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {

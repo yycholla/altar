@@ -131,7 +131,7 @@ pub fn title(task: str) -> str {
     "${line[0..end]}..."
 }
 
-priv fn now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+pub fn now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
 
 /// The branch that is checked out in `repo`.
 pub fn current_branch(repo: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
@@ -226,13 +226,14 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
     let bound = tools.clone()
     bound.spec = j.spec.clone()
     let judged: Option<Verdict> = .None
-    let why = try { judged = .Some(run_gate(j.repo, j.commit, j.base, bound)?); "" } catch {
+    let why = try { judged = .Some(run_gate(j.repo, j.commit, j.base, bound, report_path(state, j.id))?); "" } catch {
         GitError { why } | Broken { why } => why,
         std.sys.IoError { path, kind } => "$path: $kind",
     }
     j.status = "committed"
     j.ended = now()
     let .Some(v) = judged else {
+        stop_report(state, j.id, why)?
         j.why = "${j.why}\n\nThe gate could not run: $why"
         j.save(state)?
         fail Broken { why }
@@ -246,6 +247,48 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
     j.passed = v.passed.clone()
     save(state, v)?
     j.save(state)?
+    v
+}
+
+/// Says in the report of a job why the gate ended early.
+priv fn stop_report(state: str, id: str, why: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let path = report_path(state, id)
+    let r = std.json.decode<GateReport>(std.sys.Fs.read_text(path) ?? "") catch { std.json.Bad { .. } => GateReport {} }
+    r.trouble = why.clone()
+    r.ended = now()
+    for x in mut r.rules { if x.state == "run" { x.state = "skip" } }
+    r.save(path)?
+}
+
+/// Runs the gate again on the commit of a finished job. The job stays what it is, merged or not,
+/// and only its verdict is replaced.
+pub fn judge_again(state: str, id: str, tools: Tools) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let j = load_job(state, id)?
+    if j.working() { fail Broken { why: "job $id is still at work" } }
+    if j.commit.is_empty() { fail Broken { why: "job $id has no commit" } }
+    if j.status == "committed" { return judge_job(mut j, tools, state)? }
+    let bound = tools.clone()
+    bound.spec = j.spec.clone()
+    let last = std.json.decode<GateReport>(std.sys.Fs.read_text(report_path(state, id)) ?? "") catch { std.json.Bad { .. } => GateReport {} }
+    // Process numbers are reused, so the name counts too.
+    if last.ended == 0 && last.pid > 0 && (std.sys.Fs.read_text("/proc/${last.pid}/comm") ?? "").trim() == "foundry" {
+        fail Broken { why: "the gate already judges job $id" }
+    }
+    let v = run_gate(j.repo, j.commit, j.base, bound, report_path(state, id)) catch {
+        GitError { why } | Broken { why } => { stop_report(state, id, why)?; fail Broken { why } },
+        std.sys.IoError { path, kind } => { stop_report(state, id, "$path: $kind")?; fail std.sys.IoError { path, kind } },
+    }
+    // It may have been merged in the meantime.
+    let k = load_job(state, id)?
+    k.claims = v.claims.clone()
+    k.base_claims = v.base_claims.clone()
+    k.judged_subject = std.json.encode(v.subject)
+    k.outcome = v.outcome.clone()
+    k.fails = v.fails.clone()
+    k.asks = v.asks.clone()
+    k.passed = v.passed.clone()
+    k.save(state)?
+    save(state, v)?
     v
 }
 

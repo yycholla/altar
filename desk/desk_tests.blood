@@ -119,3 +119,61 @@ test "the settings send what is clicked, and leaving them leaves the message alo
         }
     }
 }
+
+test "the gate's page shows every rule and test, and opens what needs a look" {
+    let report = GateReport { began: 10, ended: 72, blood: "blood 0", rules: [
+        Rule { name: "Lint", state: "pass", said: "nothing to say", run: "blood lint" }
+        Rule { name: "Access", state: "ask", said: "app now needs files" }
+    ], tests: [
+        TestRun { name: "t.same", state: "pass", file: "t.blood", line: 3, text: "test \"same\" { assert true }" }
+        TestRun { name: "t.edited", state: "pass", change: "edited", file: "t.blood", line: 5, text: "a\nc", before: "a\nb" }
+        TestRun { name: "t.bad", state: "fail", said: "assert failed" }
+    ] }
+    for wide in [1360.0f32,390.0] {
+        let s = bench("committed","ask")
+        s.page = true
+        s.rows[0].job.commit = "0123456789ab"
+        s.tab = 2
+        s.report = report.clone()
+        assert summary(s) == "1 of 2 rules passed, 3 tests, 1 failed, 1 edited, took 1 min 2 s"
+        // Tall enough for all of it, because nothing outside the window can be clicked.
+        let book = ui.Scene.open<Action>(512,wide,3000.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let page = main_id().child("gatea").child("page")
+        let (lint,access) = (page.child("rules").child("rule0"),page.child("rules").child("rule1"))
+        assert book.rect_of(access.child("more")) is .Some(_) && book.rect_of(lint.child("more")) is .None
+        let tests = page.child("tests")
+        assert book.rect_of(tests.child("group0").child("test0").child("more")) is .Some(_)
+        assert book.rect_of(tests.child("group4").child("test0")) is .None
+        for id in [page.child("next").child("judge"),lint.child("fold"),tests.child("group4").child("fold"),tests.child("group2").child("test0").child("fold")] {
+            book.input_with(mut s,.Activate { id },draw,page_update)
+        }
+        assert s.order == Order { verb: "judge", job: "a" }
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(lint.child("more")) is .Some(_) && book.rect_of(tests.child("group4").child("test0")) is .Some(_)
+        assert book.rect_of(tests.child("group2").child("test0").child("more").child("code")) is .Some(_)
+    }
+}
+
+test "a report is asked for only while its page is open, and once" {
+    let s = bench("committed","pass")
+    let job = s.rows[0].job.clone()
+    assert want(s).gate.is_empty()
+    s.tab = 2
+    s.asked = true
+    let text = std.json.encode(GateReport { ended: 5, rules: [Rule { name: "Lint" }] })
+    let see = Look { jobs: [Seen { job, alive: false }], gate: "a", gated: mark_of(text), report: text.clone() }
+    take(mut s,see)
+    assert s.report.rules.len() == 1 && !s.asked && want(s).gated == mark_of(text)
+    // The next look has no text, because nothing is new.
+    see.report = ""
+    take(mut s,see)
+    assert s.report.rules.len() == 1
+    // An answer about another job is late.
+    s.open = ""
+    s.report = GateReport {}
+    take(mut s,see)
+    assert s.report.rules.is_empty()
+}
