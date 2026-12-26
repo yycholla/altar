@@ -56,6 +56,11 @@ priv struct TestRun {
     priv old_tones: Vec<str> = [], priv new_tones: Vec<str> = [],
 }
 @derive(std.Json)
+priv struct Retest {
+    priv gate: u64 = 0, priv began: u64 = 0, priv pid: u64 = 0, priv owner: str = "", priv name: str = "",
+    priv state: str = "", priv said: str = "", priv out: str = "",
+}
+@derive(std.Json)
 priv struct GateReport {
     priv blood: str = "", priv began: u64 = 0, priv ended: u64 = 0, priv trouble: str = "",
     priv rules: Vec<Rule> = [], priv tests: Vec<TestRun> = [],

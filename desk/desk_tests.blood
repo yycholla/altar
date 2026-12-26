@@ -147,6 +147,21 @@ test "the gate's page shows every rule and test, and opens what needs a look" {
         let tests = page.child("tests")
         assert book.rect_of(tests.child("group0").child("test0").child("more")) is .Some(_)
         assert book.rect_of(tests.child("group4").child("test0")) is .None
+        let retry = tests.child("group0").child("test0").child("more").child("actions").child("retest")
+        book.input_with(mut s,.Activate { id: retry },draw,page_update)
+        assert s.order == Order { verb: "retest", job: "a", text: "t.bad" }
+        let order = s.order.clone()
+        assert order_args(order) == Option.Some(["retest","a","t.bad"])
+        settle(mut s,order,"")
+        s.retry = Retest { name: "t.bad", state: "run" }
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(retry) is .None
+        s.retry.state = "pass"
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(tests.child("group0").child("test0").child("more").child("retry")) is .Some(_)
+        assert s.report.tests[2].state == "fail"
         for id in [page.child("next").child("judge"),lint.child("fold"),tests.child("group4").child("fold"),tests.child("group2").child("test0").child("fold")] {
             book.input_with(mut s,.Activate { id },draw,page_update)
         }

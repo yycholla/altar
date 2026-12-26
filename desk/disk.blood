@@ -27,7 +27,7 @@ priv fn working_here(j: Job) -> bool needs { std.sys.Fs } {
 
 /// The part of a gate's report that says whether it is complete.
 @derive(Copy, std.Json)
-priv struct Working { priv pid: u64 = 0, priv ended: u64 = 0 }
+priv struct Working { priv began: u64 = 0, priv pid: u64 = 0, priv ended: u64 = 0 }
 
 @derive(std.Json)
 priv struct Publication { priv pid: u64, priv owner: str, priv version: str, priv error: str, priv path: str }
@@ -76,6 +76,16 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
         out.gated = mark_of(report)
         if out.gated != want.gated { out.report = report.clone(); out.test_shades = shade_tests(report) }
         let r = std.json.decode<Working>(report) catch { std.json.Bad { .. } => Working {} }
+        let retry = std.sys.Fs.read_text("$state/jobs/${want.gate}/retest.json") ?? ""
+        if (try std.json.decode<Retest>(retry)) is .Ok(t) {
+            if t.gate == r.pid && t.began == r.began && r.ended > 0 {
+                out.retry = t.clone()
+                if t.state == "run" && (t.owner.is_empty() || owner(t.pid) != t.owner) {
+                    out.retry.state = "error"
+                    out.retry.said = "The rerun was interrupted."
+                }
+            }
+        }
         out.gating = r.ended == 0 && !owner(r.pid).is_empty()
     }
     for k in 0..want.parts.len() {
@@ -130,7 +140,7 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
         c.timeout_ns = 20_000_000_000
     }
     if o.verb == "deploy" { c.timeout_ns = 180_000_000_000 }
-    if o.verb == "agents" || o.verb == "judge" || o.verb == "release" {
+    if o.verb == "agents" || o.verb == "judge" || o.verb == "retest" || o.verb == "release" {
         // The answer shows up in the state folder.
         c = std.sys.command("/usr/bin/setsid")
         c.args = ["-f",program.clone()]
