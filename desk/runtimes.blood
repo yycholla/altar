@@ -7,7 +7,7 @@ priv struct GateTime { priv name: str, priv ms: u64 }
 @derive(std.Json)
 priv struct TimingReport {
     priv commit: str = "", priv began: u64 = 0, priv ended: u64 = 0,
-    priv wall_ms: Option<u64> = .None, priv timings: Vec<GateTime> = [],
+    priv wall_ms: Option<u64> = .None, priv timings: Vec<GateTime> = [], priv details: Vec<GateTime> = [],
 }
 
 @derive(std.Json)
@@ -103,6 +103,7 @@ priv fn profile_job(times: Runtimes, id: str) -> Profile {
             p.notes.push(note.clone())
             p.message.push("\n${t.name} — ${duration_text(t.ms)} · $note")
         }
+        for t in j.report.details { p.message.push("\n${t.name} — ${duration_text(t.ms)}") }
         return p
     }
     Profile {}
@@ -168,6 +169,12 @@ priv fn runtimes_view(s: Desk, times: Runtimes, width: f32, mut v: ui.View<Actio
                 let p = s.board.profile
                 for k in 0..p.rows.len() {
                     time_bar(mut v,"bar$k",p.rows[k],p.scale,width,p.notes[k],if k == 0 { accent() } else { wax() },p.peers[k])
+                }
+                if !r.details.is_empty() {
+                    label(mut v,"detailHeading","Tests and builds · already included above")
+                    for k in 0..r.details.len() {
+                        datum(mut v,"detail$k",r.details[k].name,duration_text(r.details[k].ms),wax())
+                    }
                 }
             } else if out {
                 for k in 0..r.timings.len() { datum(mut v,"gate$k",r.timings[k].name,duration_text(r.timings[k].ms),wax()) }

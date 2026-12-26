@@ -60,19 +60,35 @@ test "a wrong result fails" {
     }
 }
 
+/// Policy-only cases need the compiler's evidence, without a new repo and six processes.
+priv fn evidence() -> altar.Evidence {
+    let ok = altar.Run { code: .Some(0), out: "", err: "" }
+    let tests = ok.clone()
+    tests.out = r#"{"choices":[{"name":"tiny.lib_tests.zero","observation":{"stop":"Complete"}}],"picked":1,"passed":1,"omitted":0,"refusals":[]}"#
+    let map = ok.clone()
+    map.out = r#"{"sigs":[{"name":"tiny.double","file":"lib.blood","sig":"fn double(x: u64) -> u64"}]}"#
+    altar.Evidence {
+        changed: ["lib.blood"], files: ["lib.blood", "package.blood"], manifests: [("", MANIFEST.clone())],
+        check: ok.clone(), lint: ok, tests: tests.clone(), base_tests: tests, map: map.clone(), base_map: map,
+        project: altar.Project {}, next_project: .None,
+    }
+}
+
 /// Replacing a test with an easier case must still report the original test as missing.
 test "removing a test fails" {
-    provide { std.sys.Host } {
-        assert after("lib_tests.blood", "namespace tiny.lib_tests\n\ntest \"zero\" { assert tiny.double(0) == 0 }\n")?.fails == ["test is gone: tiny.lib_tests.doubles"]
-    }
+    let e = evidence()
+    e.base_tests.out = r#"{"choices":[{"name":"tiny.lib_tests.doubles"},{"name":"tiny.lib_tests.zero"}],"refusals":[]}"#
+    let f = altar.judge(e)
+    assert f.fails == ["test is gone: tiny.lib_tests.doubles"] && f.outcome() == .Fail
+    assert f.tests[1].state == "gone" && f.tests[1].name == "tiny.lib_tests.doubles"
 }
 
 /// Adding a public function that needs filesystem access requires approval for the new permission.
 test "a function that starts reading files asks" {
-    provide { std.sys.Host } {
-        let v = after("lib.blood", "$CODE\npub fn peek() -> str needs { std.sys.Fs } { std.sys.Fs.read_text(\"/x\") ?? \"\" }\n")?
-        assert v.outcome == "ask" && v.asks == ["the root package now needs std.sys.Fs"]
-    }
+    let e = evidence()
+    e.map.out = r#"{"sigs":[{"name":"tiny.peek","file":"lib.blood","sig":"fn peek() -> str needs { std.sys.Fs }"}]}"#
+    let f = altar.judge(e)
+    assert f.outcome() == .Ask && f.asks == ["the root package now needs std.sys.Fs"]
 }
 
 /// A private helper called from main must obey the program’s declared filesystem permissions.
@@ -85,9 +101,11 @@ test "a program that hides new access behind main fails" {
 
 /// Adding network access to the package manifest requires a reviewer to approve the change.
 test "wider caps ask" {
-    provide { std.sys.Host } {
-        assert after("package.blood", MANIFEST.replace("[.Stdio]", "[.Net, .Stdio]"))?.asks == ["package.blood changed"]
-    }
+    let e = evidence()
+    e.changed = ["package.blood"]
+    e.manifests = [("", MANIFEST.replace("[.Stdio]", "[.Net, .Stdio]"))]
+    let f = altar.judge(e)
+    assert f.outcome() == .Ask && f.asks == ["package.blood changed"]
 }
 
 /// Sandboxed tests must leave their inputs intact and stay isolated from unrelated host files.
