@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
+import uuid
 import subprocess
 
 
@@ -113,6 +115,23 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def durable(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+    sync_dir(path.parent)
+
+
+def sync_dir(folder):
+    fd = os.open(folder, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def deploy(bundle, config, name, repo, job, version, commit):
     settings = json.loads(Path(config).read_text())
     envs = settings["environments"]
@@ -149,14 +168,10 @@ def deploy(bundle, config, name, repo, job, version, commit):
         for folder in sorted(roots, key=lambda p: str(p.resolve())):
             handle = stack.enter_context((folder / ".install.lock").open("a"))
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if source:
-            receipt = source / ".healthy"
-            require(receipt.is_file() and receipt.read_text() == digest
-                    and (source / "current").resolve() == (source / "versions" / digest).resolve()
-                    and verify(source / "current", signers)[0] == digest,
-                    "Promote only the healthy release active upstream")
         link = root / "current"
         old = link.resolve() if link.is_symlink() else None
+        require(old or not link.exists(), "Refusing unmanaged current path")
+        require(not old or old.parent == (root / "versions").resolve(), "Invalid current target")
         if old:
             require(verify(old, signers)[0] == old.name, "Previous installation cannot be restored")
         receipt = root / ".healthy"
@@ -169,30 +184,67 @@ def deploy(bundle, config, name, repo, job, version, commit):
         def healthy(expected):
             hook("health", "health")
             require(verify(link, signers)[0] == expected, "Health check changed installed files")
-            with tempfile.TemporaryDirectory(dir=root) as temp:
-                marker = Path(temp) / "digest"
-                marker.write_text(expected)
-                marker.replace(receipt)
+            durable(receipt, expected)
+        pending = root / ".pending"
+        history = root / "deployments"
+        history.mkdir(exist_ok=True)
+        def save(phase):
+            record.update(phase=phase, updated_ns=time.time_ns())
+            durable(pending, json.dumps(record, sort_keys=True))
+        def finish(phase):
+            save(phase)
+            durable(history / (record["id"] + ".json"), pending.read_text())
+            pending.unlink()
+            sync_dir(root)
+        def restore():
+            save("rolling_back")
+            receipt.unlink(missing_ok=True)
+            previous = record["previous"]
+            if previous is None:
+                link.unlink(missing_ok=True)
+                hook("adapter", "rollback")
+                finish("deactivated")
+                raise SystemExit("First deployment deactivated")
+            require(re.fullmatch("[0-9a-f]{64}", previous), "Invalid rollback digest")
+            activate(root, root / "versions" / previous, signers, previous)
+            hook("adapter", "rollback")
+            healthy(previous)
+            finish("reverted")
+            print(f"Restored healthy version {previous}")
+            raise SystemExit(10)
+        if pending.exists():
+            record = json.loads(pending.read_text())
+            require(record["environment"] == name and record["digest"] == digest,
+                    f"Retry interrupted deployment {record['job']} {record['version']} first")
+            require(re.fullmatch("[0-9a-f]{32}", record["id"]), "Invalid deployment id")
+            require((old.name if old else None) in (digest, record["previous"]),
+                    "Current release diverged during recovery")
+            if record["phase"] == "delivered" and old and old.name == digest:
+                healthy(digest)
+                finish("delivered")
+                print(f"Recovered healthy release {digest}")
+                return
+            restore()
+        if source:
+            require(not (source / ".pending").exists(), "Upstream deployment interrupted")
+            upstream = source / ".healthy"
+            require(upstream.is_file() and upstream.read_text() == digest
+                    and (source / "current").resolve() == (source / "versions" / digest).resolve()
+                    and verify(source / "current", signers)[0] == digest,
+                    "Promote only the healthy release active upstream")
+        record = dict(id=uuid.uuid4().hex, environment=name, job=job, version=version,
+                      commit=commit, digest=digest, started_ns=time.time_ns(),
+                      previous=old.name if old else None)
+        save("activating")
         receipt.unlink(missing_ok=True)
-        activate(root, bundle, signers, digest)
         try:
-            require(link.resolve().name == digest, "Bundle changed during deployment")
+            activate(root, bundle, signers, digest)
             hook("adapter", "activate")
             healthy(digest)
         except (Exception, SystemExit) as error:
             print(f"Activation or health check failed: {error}")
-            if old is None:
-                link.unlink()
-                hook("adapter", "rollback")
-                raise SystemExit("First deployment deactivated")
-            if old == link.resolve():
-                raise SystemExit("Existing version failed health check")
-            require((root / "previous").resolve() == old, "Rollback target changed")
-            activate(root, None, signers, old.name)
-            hook("adapter", "rollback")
-            healthy(old.name)
-            print(f"Restored healthy version {old.name}")
-            raise SystemExit(10)
+            restore()
+        finish("delivered")
         print(f"Healthy release {digest}")
 
 
@@ -213,6 +265,7 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require(not (root / ".pending").exists(), "Resolve interrupted deployment first")
         activate(root, args.bundle, args.signers)
 
 

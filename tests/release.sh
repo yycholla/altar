@@ -106,10 +106,18 @@ assert p['outcome'] == 'ask' and p['validated_at'] >= p['merged_at']
 PY
 expect_code 2 release demo v1
 if [[ ${SIGNED:-0} == 1 ]]; then
+    cat > "$tmp/apply" <<'HOOK'
+#!/bin/sh
+echo "$ALTAR_EVENT" >> events
+if test -f "interrupt-$ALTAR_EVENT"; then
+    rm "interrupt-$ALTAR_EVENT"
+    kill -KILL "$PPID"
+fi
+HOOK
     cat > "$policy.deploy.json" <<JSON
 {"installer":"$installer","environments":{
  "stage":{"repo":"$PWD","prefix":"$tmp/stage","signers":"$tmp/trusted","health":["/usr/bin/true"]},
- "prod":{"from":"stage","repo":"$PWD","prefix":"$tmp/prod","signers":"$tmp/trusted","adapter":["/bin/sh","-c","echo \$ALTAR_EVENT >> events"],"health":["/usr/bin/grep","-q","v1","current/provenance.json"]}
+ "prod":{"from":"stage","repo":"$PWD","prefix":"$tmp/prod","signers":"$tmp/trusted","adapter":["/bin/sh","$tmp/apply"],"health":["/usr/bin/grep","-q","v1","current/provenance.json"]}
 }}
 JSON
     expect_code 2 deploy demo v1 --environment prod
@@ -132,6 +140,15 @@ JSON
     test "$(tail -1 "$tmp/prod/events")" = rollback
     grep -q '"outcome":"reverted"' "$job"
     test "$(cat "$tmp/prod/.healthy")" = "$(basename "$old")"
+    touch "$tmp/prod/interrupt-activate" "$tmp/prod/interrupt-rollback"
+    expect_code 2 deploy demo v2 --environment prod
+    grep -q activating "$tmp/prod/.pending"
+    expect_code 2 deploy demo v2 --environment prod
+    grep -q rolling_back "$tmp/prod/.pending"
+    expect_code 2 deploy demo v2 --environment prod
+    test ! -f "$tmp/prod/.pending"
+    test "$(readlink "$tmp/prod/current")" = "$old"
+    test "$(grep -l reverted "$tmp/prod/deployments/"*.json | wc -l)" = 2
     mv "$(dirname "$bundle")/v2" "$tmp/simulated"
 fi
 git commit -qm moved --allow-empty
