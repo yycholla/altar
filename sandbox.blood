@@ -51,15 +51,20 @@ trap 'pg_ctl -D /tmp/db -m fast -w stop >/dev/null' EXIT
 sh -ec "$1"
 "#
 
+/// Home-relative dependencies appear under the sandbox's HOME. Absolute paths stay in place.
+priv fn bind_reads(mut args: Vec<str>, tools: Tools, reads: Vec<str>, home: str, flag: str) {
+    for r in reads {
+        let (from, to) = if r.starts_with("~/") { ("${tools.home}/${r[2..r.len()]}", "$home/${r[2..r.len()]}") } else { (r.clone(), r.clone()) }
+        for a in [flag.clone(), from, to] { args.push(a.clone()) }
+    }
+}
+
 /// A project's own check in a sandbox like that. It may write to its files, but nothing that it
 /// writes lasts, and no other check sees it.
 pub fn check_box(tools: Tools, source: str, check: Check, output: str = "", artifacts: Vec<str> = []) -> std.sys.Command {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = walls(tools)
-    for r in check.reads {
-        let (from, to) = if r.starts_with("~/") { ("${tools.home}/${r[2..r.len()]}", "/tmp/home/${r[2..r.len()]}") } else { (r.clone(), r.clone()) }
-        for a in ["--ro-bind", from, to] { c.args.push(a.clone()) }
-    }
+    bind_reads(mut c.args, tools, check.reads, "/tmp/home", "--ro-bind")
     for a in ["--overlay-src", source.clone(), "--tmp-overlay", "/work", "--chdir", "/work"] { c.args.push(a.clone()) }
     if output.is_empty() && !tools.seed.is_empty() {
         // Keep Blood's default per-project lookup for checks that change directory.

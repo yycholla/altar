@@ -35,6 +35,7 @@ pub fn naming_agent(a: Agent, spent: f64, elapsed: u64) -> Option<Agent> {
     let helper = if a.harness.counts_money() { remaining(a,spent,elapsed) ?? return .None } else { a.clone() }
     helper.limit_ns = std.num.min(a.limit_ns - elapsed,30_000_000_000)
     helper.model = a.small_model.clone()
+    helper.reads.clear()
     helper.fast = false
     helper.effort = ""
     .Some(helper)

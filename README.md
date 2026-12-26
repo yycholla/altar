@@ -81,7 +81,7 @@ An agent reads a message at its next step. With `--after`, the new agent gets th
 
 `merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
 
-The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. altar never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
+The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache, the Blood skill and the [dependencies declared by active checks](#a-projects-own-checks). Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. altar never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
 Each job keeps `job.json` and the agent's log in `~/.local/state/altar/jobs/JOB`. A job that still says `running` when altar is gone was interrupted.
 
@@ -413,7 +413,8 @@ A project can add checks to the gate with a `altar.json` at its top. It can't ta
 - `run` is a shell command that starts in the project's top folder and stops at the first error. The check passes when it ends with 0. What it printed last becomes the reason when it fails.
 - `minutes` is its time limit, 10 unless you say otherwise and at most 60.
 - `block` is true unless you say otherwise. With `false`, a failure needs your approval instead of stopping the merge.
-- `reads` names files and folders of this machine that it may read. Those that start with `~/` appear in the check's home folder.
+- `reads` names files and folders of this machine that it may read. Paths starting with `~/` appear under the sandbox's home directory. Absolute paths keep their location.
+- Coding and review agents also get read-only access to the combined `reads` of active checks from the job's base and root policy. For example, declaring `~/.local/wgpu-native` lets agents run the window build. Missing paths do not prevent agent startup. Skipped checks, `/` and `~/` grant no agent access. Only declare dependencies you trust the agent and its model provider to see.
 - `services` currently accepts `["postgres"]`. The check gets a fresh PostgreSQL cluster on its private loopback interface. Startup failures count as check failures.
 - `skip` takes the place of `run` for a check that the gate can't do. Every verdict then needs your approval and says why.
 - `guard` names files and folders that decide how the project is checked. A change to one needs your approval.

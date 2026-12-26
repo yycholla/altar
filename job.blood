@@ -223,7 +223,6 @@ pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str, rep
     let start = if old.status == "unchanged" && !old.start.is_empty() { old.start.clone() }
         else if old.status == "merged" || old.commit.is_empty() { base.clone() } else { old.commit.clone() }
     need_blood(old.repo, base)?
-    let _ = combine(policy(tools)?, read_project(gate_file(old.repo, base)? ?? "{}")?)?
     let j = Job {
         repair, spec: if old.status == "merged" { "" } else { old.spec.clone() }, id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
@@ -242,7 +241,16 @@ priv fn background(old: Job, repair: bool) -> str {
     out
 }
 
-priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+/// A follow-up may start from an agent's commit. Only the base and root policy can grant host reads.
+priv fn job_reads(j: Job, root: Policy) -> Vec<str> needs { std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let project = read_project(gate_file(j.repo, j.base)? ?? "{}")?
+    agent_reads(effective_policy(root, project)?)
+}
+
+priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+    let root = policy(tools)?
+    let worker = a.clone()
+    worker.reads = job_reads(j, root)?
     let criteria = acceptance(j.spec)?
     if criteria.independent_review && !a.harness.counts_money() { fail Broken { why: "independent review requires a harness that reports spending" } }
     let brief = criteria.brief()
@@ -261,11 +269,10 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     j.dir = dir.clone()
     j.worktree = true
     std.sys.write_text("$dir/.altar-job", j.id)?
-    let root = policy(tools)?
     if root.max_spend_usd > 0.0 && !a.harness.counts_money() { fail Broken { why: "spending ceiling requires a priced harness" } }
     j.reserved_usd = a.budget_usd
     reserve(j, state, root.max_agents, root.max_spend_usd)?
-    let done = try work_on(mut j, if brief.is_empty() { prompt.clone() } else { "$prompt\n\n$brief" }, tools, a, dir, home)
+    let done = try work_on(mut j, if brief.is_empty() { prompt.clone() } else { "$prompt\n\n$brief" }, tools, worker, dir, home)
     if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
     if j.status != "committed" { j.ended = now() }
     j.dir = ""

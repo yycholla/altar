@@ -2,6 +2,7 @@ namespace altar
 
 /// How to start the coding agent.
 pub struct Agent {
+    pub reads: Vec<str> = [],
     pub image: str = "",
     pub max_log_bytes: u64 = 67_108_864, pub max_file_bytes: u64 = 0, pub max_address_bytes: u64 = 0,
     pub memory_bytes: u64 = 0, pub disk_bytes: u64 = 0, pub runtime: str = "",
@@ -49,6 +50,19 @@ mv "$dir/result" "$dir/work"
 touch "$dir/exported"
 "#
 
+/// Collect shared dependencies once, excluding skipped checks and whole filesystem or home grants.
+priv fn agent_reads(p: Project) -> Vec<str> {
+    let reads: Vec<str> = []
+    for check in p.checks {
+        if !check.skip.is_empty() { continue }
+        for path in check.reads {
+            let r = std.path.normalize(path)
+            if r != "/" && r != "~" && !reads.contains(r) { reads.push(r.clone()) }
+        }
+    }
+    reads
+}
+
 /// The agent in its sandbox. It can write `dir/work` and its own temporary folders, and reach
 /// only the tunnel. It is told what to do on its input. `dir` also holds `hosts`, the tunnel's socket `up`
 /// and, for some programs, the file `login`.
@@ -77,6 +91,8 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
     } else {
         for arg in ["--tmpfs","/tmp","--tmpfs","/home/agent"] { c.args.push(arg.clone()) }
     }
+    // A missing optional SDK should not prevent the agent from starting.
+    bind_reads(mut c.args, tools, a.reads, "/home/agent", "--ro-bind-try")
     for arg in [
         "--symlink", "/blood", "/home/agent/.blood",
         "--ro-bind-try", tools.skill.clone(), a.harness.skill_place(),

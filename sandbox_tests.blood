@@ -1,0 +1,42 @@
+namespace altar
+
+test "agent dependencies follow active checks in both sandbox layouts" {
+    let p = read_project(r#"{"checks":[
+        {"name":"window","run":"build","reads":["~/.local/wgpu-native","/opt/sdk"]},
+        {"name":"test","run":"test","reads":["~/.local/wgpu-native/"]},
+        {"name":"disabled","skip":"offline","reads":["~/private"]},
+        {"name":"broad","run":"true","reads":["/","~/"]}
+    ]}"#)?
+    let tools = Tools { home: "/host", blood: "/toolchain", packages: "/cache", skill: "/skill" }
+    let a = Agent { reads: agent_reads(p), program: "/tool", token: "", host: "", model: "", small_model: "tiny", budget_usd: 1.0, limit_ns: 100 }
+    assert a.reads == ["~/.local/wgpu-native", "/opt/sdk"]
+    let quotas: Vec<u64> = [0, 1000]
+    for quota in quotas {
+        a.disk_bytes = quota
+        let args = std.text.join(agent_box(tools, a, "/job").args, " ")
+        assert args.contains("--ro-bind-try /host/.local/wgpu-native /home/agent/.local/wgpu-native")
+        assert args.contains("--ro-bind-try /opt/sdk /opt/sdk")
+        assert !args.contains("/host/private")
+    }
+    let .Some(helper) = naming_agent(a, 0.25, 0) else { assert false; return }
+    assert helper.reads.is_empty()
+    let check = std.text.join(check_box(tools, "/source", p.checks[0]).args, " ")
+    assert check.contains("--ro-bind /host/.local/wgpu-native /tmp/home/.local/wgpu-native")
+}
+
+test "agent dependencies come from the base even when continuing a candidate" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-reads")?
+        defer t.close_quiet()
+        let repo = t.path()
+        let _ = git(repo, ["init", "-q", "-b", "main"])?
+        for path in ["~/sdk", "~/private"] {
+            std.sys.write_text("$repo/altar.json", std.json.encode(Project { checks: [Check { name: "build", run: "build", reads: [path.clone()] }] }))?
+            let _ = git(repo, ["add", "altar.json"])?
+            let _ = git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "change"])?
+        }
+        let j = Job { repo, base: "HEAD^", start: "HEAD", id: "", task: "", status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0 }
+        let policy = Policy { checks: [Check { name: "shared", run: "verify", reads: ["/opt/shared"] }] }
+        assert job_reads(j, policy)? == ["/opt/shared", "~/sdk"]
+    }
+}

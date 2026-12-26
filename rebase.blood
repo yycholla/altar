@@ -110,7 +110,6 @@ priv fn requests(state: str, source: Job) -> Vec<str> needs { std.sys.Fs } {
 pub fn resolve_job(state: str, id: str, c: Conflicts, tools: Tools, a: Agent) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let source = load_job(state, c.source)?
     let last = newest_turn(state, id)?
-    let _ = combine(policy(tools)?, read_project(gate_file(source.repo, c.base)? ?? "{}")?)?
     let ours = conflict_diff(source.repo, source.base, c.commit, c.paths)?
     let theirs = conflict_diff(source.repo, source.base, c.base, c.paths)?
     let prompt = "A finished change no longer fits on ${source.into}, which has moved since. /work has the current ${source.into} with that change merged in. Git could not combine every part of it, so some files have conflict markers.\n\nResolve every conflict so that both the change and what is new on ${source.into} keep their meaning and their tests. Remove all conflict markers. Change nothing that the conflicts do not call for. In the markers, ${c.base} is ${source.into} and ${c.commit} is the change.\n\nThe conflicts:\n\n- ${std.text.join(if c.notes.is_empty() { c.paths } else { c.notes }, "\n- ")}\n\nThe change was asked for like this, oldest first:\n\n${std.text.join(requests(state, source), "\n\n---\n\n")}\n\nIts report:\n\n${if source.why.is_empty() { "none" } else { source.why.trim() }}\n\nWhat the change did to these files:\n\n$ours\n\nWhat ${source.into} did to them:\n\n$theirs"

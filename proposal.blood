@@ -134,10 +134,12 @@ test "proposal approval pins the reviewed base and passes the first prompt to a 
         std.sys.Fs.make_dir_all(repo)?
         let _ = git(repo,["init","-q","-b","main"])?
         std.sys.write_text("$repo/package.blood","Package { name: \"tiny\" }")?
-        let _ = git(repo,["add","package.blood"])?
+        std.sys.write_text("$repo/altar.json",r#"{"checks":[{"name":"window","run":"build","reads":["~/sdk"]}]}"#)?
+        let _ = git(repo,["add","package.blood","altar.json"])?
         let commit: Vec<str> = ["-c","user.name=test","-c","user.email=test@example.invalid","-c","commit.gpgsign=false","commit","--allow-empty","-qm","base"]
         let _ = git(repo,commit)?
         let .Some(tools) = Tools.find() else { assert false; return }
+        tools.policy_path = "$state/policy.json"
         let p = new_task(repo,"main","Fix navigation",tools)?
         p.planning = true
         p.id = "plan"
@@ -148,7 +150,12 @@ test "proposal approval pins the reviewed base and passes the first prompt to a 
         let moved: Option<Job> = try approved_task("plan",tools,state)
         assert moved is .None && load_job(state,"plan")?.status == "proposed"
         let _ = git(repo,["update-ref","refs/heads/main",p.base.clone()])?
+        std.sys.write_text(tools.policy_path,r#"{"checks":[{"name":"window","run":"verify"}]}"#)?
+        let conflict: Option<Job> = try approved_task("plan",tools,state)
+        assert conflict is .None && load_job(state,"plan")?.status == "proposed"
+        std.sys.write_text(tools.policy_path,"{}")?
         let j = approved_task("plan",tools,state)?
+        assert job_reads(j,policy(tools)?)? == ["~/sdk"]
         assert !j.planning && j.proposal == p.id && j.base == p.base && j.start == p.base
         assert j.task == p.task && j.spec == p.spec && acceptance(j.spec)?.brief().contains("Back restores")
         assert j.commit.is_empty() && j.branch.is_empty() && j.cost_usd == 0.0
