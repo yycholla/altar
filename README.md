@@ -42,6 +42,10 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 ./altar add ~/Projects/thing    # offers the project in the window, and forget takes it off the list
 ```
 
+To generate chat titles and branch names, choose **Model for chat titles and branch names** in Settings or run `./altar set claude.small_model haiku`. Use `codex.small_model` or `pi.small_model` for those agents. Choose an ID from `./altar agents`. Pi needs the same provider as the coding model. Add `--repo PATH` for just one project. Set the value to `default` to turn naming off.
+
+After a successful task and any independent review, Altar gives the first 4096 bytes of the task to the selected model in an empty sandbox. The extra call uses up to 30 seconds of the remaining job time and shares its budget. The first job names the chat. Each generated branch uses the form `altar/short-title-JOB`. If naming is off or fails, the chat uses the first task line and the branch uses `altar/JOB`. The original task stays in the conversation.
+
 A flag takes precedence over project settings, then global settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/altar/settings.json`. Fast mode costs more, and only some models have it.
 
 On the Gate tab, expand a failed Blood test and choose **Rerun failed test**. Altar runs only that test in a fresh sandbox at the job’s saved commit. The latest rerun appears beside the original failure. Choose **Run the gate again** to update the verdict before merging.
@@ -60,7 +64,7 @@ Then, with a job:
 
 1. The agent gets a copy of the base commit in a sandbox. The base comes from `--base`, then the configured branch, then the checked out branch. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
-3. What it leaves becomes one commit on a new branch `altar/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
+3. What it leaves becomes one commit on a new branch, by default `altar/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.
 
 An agent reads a message at its next step. With `--after`, the new agent gets the files, the task, the report and the gate's complaints of the finished job. The gate judges the whole change since the first base, not only the last step. After a merge, the merged branch is the new base.

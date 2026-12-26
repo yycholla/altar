@@ -23,7 +23,7 @@ priv fn job(script: str, limit_ns: u64) -> After needs { std.sys.Clock, std.sys.
 }
 
 /// The same, while the shell runs `meanwhile` in the job's folder as soon as there is one.
-priv fn job_with(h: altar.Harness, script: str, limit_ns: u64, meanwhile: str, log_limit: u64 = 67_108_864, file_limit: u64 = 0) -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, altar.GitError, altar.Broken } {
+priv fn job_with(h: altar.Harness, script: str, limit_ns: u64, meanwhile: str, log_limit: u64 = 67_108_864, file_limit: u64 = 0, small_model: str = "") -> After needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, altar.GitError, altar.Broken } {
     let t = std.r#test.TempDir.with_prefix("altar-job")?
     defer t.close_quiet()
     let (repo, state, program) = ("${t.path()}/repo", "${t.path()}/state", "${t.path()}/agent")
@@ -37,7 +37,7 @@ priv fn job_with(h: altar.Harness, script: str, limit_ns: u64, meanwhile: str, l
     let _ = altar.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
     std.sys.write_text("$repo/a.txt", "not committed\n")?
     let .Some(tools) = altar.Tools.find() else { fail altar.Broken { why: "no tools" } }
-    let agent = altar.Agent { max_log_bytes: log_limit, max_file_bytes: file_limit, harness: h, program, token: TOKEN, login: if h == .Claude { "" } else { "{\"key\":\"$TOKEN\"}" }, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
+    let agent = altar.Agent { small_model: small_model.clone(), max_log_bytes: log_limit, max_file_bytes: file_limit, harness: h, program, token: TOKEN, login: if h == .Claude { "" } else { "{\"key\":\"$TOKEN\"}" }, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns }
     let person = std.sys.command("/usr/bin/sh")
     person.args = ["-c", "until cd $state/jobs/*/ 2>/dev/null && test -e agent.jsonl; do sleep 0.05; done; $meanwhile"]
     let quiet = std.sys.SpawnOptions.piped()
@@ -550,5 +550,19 @@ test "conflicts are resolved on the target in the same chat" {
         let next = altar.follow_job(left.id, "Add more", tools, agent, state)?
         assert next.after == left.id && next.start == one.commit && next.base == one.base
         assert altar.git(repo, ["show", "${next.commit}:new.txt"])? == "new\n"
+    }
+}
+
+/// The helper has an empty workspace and cannot alter the coding result.
+test "small model names the job without changing the task or checkout" {
+    provide { std.sys.Host } {
+        let script = r#"case " $* " in
+        *" --model tiny "*) test ! -e a.txt || exit 1; echo ignored > extra; echo '{"type":"result","subtype":"success","is_error":false,"result":"Update A","total_cost_usd":0.1,"num_turns":1}' ;;
+        *) echo two > a.txt; echo '{"type":"result","subtype":"success","is_error":false,"result":"Done","total_cost_usd":0.25,"num_turns":3}' ;;
+        esac"#
+        let r = job_with(.Claude,script,MINUTE,":",67_108_864,0,"tiny")?
+        assert r.job.title == "Update A" && r.job.branch == "altar/update-a-${r.job.id}"
+        assert r.job.task == "Change a.txt" && r.job.why == "Done" && r.job.model.is_empty()
+        assert r.job.turns == 4 && r.job.cost_usd == 0.35 && !r.files.contains("extra")
     }
 }

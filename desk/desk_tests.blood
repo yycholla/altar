@@ -126,6 +126,7 @@ test "the settings send what is clicked, and leaving them leaves the message alo
             let shell = ui.FakeShell {}
             let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
             let page = main_id().child("setup").child("page")
+            assert book.rect_of(page.child("naming").child("line0")) is .Some(_)
             for (id,order) in [
                 (page.child("agents").child("agentcodex"),Order { verb: "set", key: "agent", text: "codex" })
                 (page.child("list").child("project/p/one").child("drop"),Order { verb: "forget", text: "/p/one" })
@@ -612,4 +613,13 @@ test "gate output copies blank lines and ignores copy after a plain click" {
         assert !book.clipboard_dirty && book.clipboard == "first\n\nlast"
         assert book.slab.v.decl.paints.is_empty()
     }
+}
+
+/// A follow-up retains the generated title of the conversation.
+test "generated chat names keep the original task" {
+    let s = bench("committed","fail")
+    s.rows[0].job.title = "New feature"
+    let next = Job { id: "b", after: "a", title: "Repair", ..s.rows[0].job.clone() }
+    s.rows = [Row { job: next, stage: .Working },s.rows[0].clone()]
+    assert chat_name(s,"b") == "New feature" && s.rows[1].job.task.starts_with("Add a thing")
 }

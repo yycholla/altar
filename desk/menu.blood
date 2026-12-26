@@ -15,7 +15,8 @@ priv const MODEL: u64 = 4
 priv const AGENT: u64 = 5
 priv const EFFORT: u64 = 6
 priv const SPEED: u64 = 7
-priv const FILTER: u64 = 8
+priv const NAMING: u64 = 8
+priv const FILTER: u64 = 9
 
 /// The settings of a new task, with nothing chosen yet.
 priv fn blank_settings(project: str) -> Vec<ui.TextField> { [filled(t) for t in [project.clone(),"","2","30","","claude","",""]] }
@@ -28,7 +29,7 @@ priv fn chosen(s: Desk, i: u64) -> str {
     if !s.setup { return setting(s,i) }
     let p = defaults_for(s.prefs,s.scope)
     let k = pick_of(p,p.agent)
-    match i { 0 => s.scope.clone(), 1 => p.branch.clone(), 2 => p.budget.clone(), 3 => p.minutes.clone(), 4 => k.model, 5 => p.agent.clone(), 6 => k.effort, 7 => if k.fast { "fast" } else { "" }, _ => "" }
+    match i { 0 => s.scope.clone(), 1 => p.branch.clone(), 2 => p.budget.clone(), 3 => p.minutes.clone(), 4 => k.model, 5 => p.agent.clone(), 6 => k.effort, 7 => if k.fast { "fast" } else { "" }, 8 => k.small_model, _ => "" }
 }
 
 priv fn defaults_for(p: Prefs, repo: str) -> Prefs {
@@ -48,7 +49,7 @@ priv fn defaults_for(p: Prefs, repo: str) -> Prefs {
                 if parts.len() != 2 { continue }
                 let k = pick_of(out,parts[0])
                 let v = if o.value == "default" { "" } else { o.value.clone() }
-                match parts[1] { "model" => k.model = v, "effort" => k.effort = v, "speed" => k.fast = v == "fast", _ => continue }
+                match parts[1] { "small_model" => k.small_model = v, "model" => k.model = v, "effort" => k.effort = v, "speed" => k.fast = v == "fast", _ => continue }
                 out.picks.retain { item => item.name != parts[0] }
                 out.picks.push(k)
             }
@@ -97,6 +98,13 @@ priv fn all_choices(s: Desk) -> Vec<Choice> {
         0 | 1 => return s.offers.clone()
         2 => [("1","$$1"),("2","$$2"),("5","$$5"),("10","$$10"),("20","$$20")]
         3 => [("10","10 minutes"),("30","30 minutes"),("60","1 hour"),("120","2 hours"),("240","4 hours")]
+        8 => {
+            let list: Vec<Choice> = [Choice { value: "", title: "Off" }]
+            for m in agent_of(s,chosen(s,AGENT)).models {
+                if !m.id.is_empty() { list.push(Choice { value: m.id.clone(), title: m.title.clone() }) }
+            }
+            return list
+        }
         4 => {
             let a = agent_of(s,chosen(s,AGENT))
             if a.models.is_empty() && a.name != "pi" { return [Choice { value: "", title: "Default" }] }
@@ -144,6 +152,7 @@ priv fn setting_text(s: Desk, i: u64) -> str {
         4 => if model_of(s) is .Some(m) { m.title.clone() } else if !value.is_empty() { value } else if chosen(s,AGENT) == "pi" { "choose one" } else { "Default" }
         5 => agent_of(s,value).title
         6 => if value.is_empty() { "Default" } else { value }
+        8 => if value.is_empty() { "Off" } else { value }
         7 => if value == "fast" { "Fast" } else { "Normal" }
         _ => value
     }
@@ -207,7 +216,7 @@ priv fn choose(mut s: Desk, i: u64, value: str) -> Option<Order> {
     if s.setup {
         if i == PROJECT { select_scope(mut s,value); return .None }
         let own = "${chosen(s,AGENT)}."
-        let key = match i { 1 => "branch", 2 => "budget", 3 => "minutes", 4 => "${own}model", 5 => "agent", 6 => "${own}effort", 7 => "${own}speed", _ => return .None }
+        let key = match i { 1 => "branch", 2 => "budget", 3 => "minutes", 4 => "${own}model", 5 => "agent", 6 => "${own}effort", 7 => "${own}speed", 8 => "${own}small_model", _ => return .None }
         return .Some(Order { verb: "set", repo: s.scope.clone(), key, text: value.clone() })
     }
     // Another project has other branches.
@@ -255,7 +264,7 @@ priv fn menu_rows(s: Desk, list: Vec<Choice>, tall: f32, high: f32, mut v: ui.Vi
     let now = chosen(s,i)
     v.scroll("list",ui.Box { w: .Fill, h: .Fixed(high) }) { mut v =>
         if list.is_empty() {
-            let what = match i { 0 | 8 => "project", 1 => "branch", _ => "model" }
+            let what = match i { 0 | 9 => "project", 1 => "branch", _ => "model" }
             let known = !all_choices(s).is_empty()
             v.row("none",ui.Box { h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(9.0,0.0) }) { mut v => v.text("text",if known { "No $what here has that name" } else { "No $what to choose from yet" },ink(mut v,13.0,grey(130))) }
         }
@@ -271,9 +280,9 @@ priv fn menu_rows(s: Desk, list: Vec<Choice>, tall: f32, high: f32, mut v: ui.Vi
             v.on_click(.Choose(i,c.value.clone()))
         }
     }
-    if i >= AGENT && i != FILTER { return }
+    if i >= AGENT && i != NAMING && i != FILTER { return }
     rule(mut v,"line",false)
-    let hint = match i { 8 => "Search projects", 0 => "Search, or type a folder", 1 => "Search, or type a commit", 4 => "Search, or type a model", _ => "Another number" }
+    let hint = match i { 9 => "Search projects", 0 => "Search, or type a folder", 1 => "Search, or type a commit", 4 | 8 => "Search, or type a model", _ => "Another number" }
     v.text_field("other",hint,s.other,ui.FieldSpec { h: .Fixed(tall-2.0), style: field_style(mut v,13.0,s.other.value.is_empty()) }) { move change => .Setting(move change) }
     v.on_key(.Enter,ui.Mods {},.Typed)
 }
@@ -417,4 +426,13 @@ test "project choices inherit globals and follow the selected repository" {
     assert chosen(s,AGENT) == "codex"
     let .Some(o) = choose(mut s,MODEL,"g-luna") else { assert false; return }
     assert order_args(o) == Option.Some(["set","codex.model","g-luna","--repo","/p/a"])
+}
+
+/// The naming model is optional and independent of the coding model.
+test "choose a naming model in settings" {
+    let s = stocked()
+    s.setup = true
+    toggle(mut s,NAMING)
+    assert setting_text(s,NAMING) == "Off" && choices(s)[1].value == "haiku"
+    assert choose(mut s,NAMING,"haiku") == Option.Some(Order { verb: "set", key: "claude.small_model", text: "haiku" })
 }

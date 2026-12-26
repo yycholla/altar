@@ -66,7 +66,7 @@ priv fn print_kit(put: |move Vec<u8>, u64, u64| -> ui.ImageId) -> PrintKit {
 }
 
 /// The fields below a new task.
-priv const SETTINGS: [str; 8] = ["Project", "Branch", "Dollars", "Minutes", "Model", "Agent", "Effort", "Speed"]
+priv const SETTINGS: [str; 9] = ["Project", "Branch", "Dollars", "Minutes", "Model", "Agent", "Effort", "Speed", "Model for chat titles and branch names"]
 
 priv struct Row { priv job: Job, priv stage: Stage }
 
@@ -436,7 +436,7 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         .Menu(i) => {
             toggle(mut s,i)
             // On a phone the field would bring up the keyboard and hide the list.
-            if s.menu == NONE { to_message(s,mut cmds) } else if (s.menu < AGENT || s.menu == FILTER) && !s.page { cmds.focus(other_id()) }
+            if s.menu == NONE { to_message(s,mut cmds) } else if (s.menu < AGENT || s.menu == NAMING || s.menu == FILTER) && !s.page { cmds.focus(other_id()) }
         }
         .Choose(i,value) => {
             to_message(s,mut cmds)

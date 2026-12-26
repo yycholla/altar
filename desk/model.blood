@@ -12,6 +12,7 @@ priv struct Changes { priv files: u64, priv added: u64, priv removed: u64, priv 
 /// What `altar` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
+    priv title: str = "",
     priv review_round: u64 = 0, priv reviews: Vec<Review> = [],
     priv changes: Option<Changes> = .None, priv archived: bool = false, priv worktree: bool = false,
     priv deliveries: Vec<Delivery> = [],
@@ -43,7 +44,7 @@ priv struct AgentInfo {
     priv money: bool = true, priv models: Vec<Model> = [],
 }
 @derive(std.Json)
-priv struct Pick { priv name: str, priv model: str = "", priv effort: str = "", priv fast: bool = false }
+priv struct Pick { priv small_model: str = "", priv name: str, priv model: str = "", priv effort: str = "", priv fast: bool = false }
 /// What a new agent gets unless someone chooses something else.
 @derive(std.Json)
 priv struct Override { priv repo: str, priv key: str, priv value: str }

@@ -187,10 +187,10 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
     }
 }
 
-/// What a chat is called: its first task.
+/// What a chat is called: the generated title or first line of its first task.
 priv fn chat_name(s: Desk, id: str) -> str {
     let first = chain(s.rows,id)[0].clone()
-    for r in s.rows { if r.job.id == first { return first_line(r.job.task) } }
+    for r in s.rows { if r.job.id == first { return if r.job.title.is_empty() { first_line(r.job.task) } else { r.job.title.clone() } } }
     ""
 }
 
@@ -752,6 +752,9 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
                 v.on_key(.Enter,ui.Mods {},.Add(s.adding.value.clone()))
                 action(mut v,s.print,"button","Add",false,.Add(s.adding.value.clone()))
             }
+            section(mut v,s.print,"names","Chat and branch names",width)
+            setting_field(s,NAMING,width,mut v)
+            prose(s,mut v,"naming","Choose a small model for ${agent_of(s,chosen(s,AGENT)).title}. Naming uses the remaining task time and budget.",grey(130))
             section(mut v,s.print,"history","Finished chats",width)
             let p = defaults_for(s.prefs,s.scope)
             for (key,label,on) in [("auto_archive","Archive after merge",p.auto_archive),("clear_worktrees","Clear abandoned worktrees on recovery or archive",p.clear_worktrees)] {

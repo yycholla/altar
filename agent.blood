@@ -16,6 +16,7 @@ pub struct Agent {
     /// The only host and port the agent can reach.
     pub host: str,
     /// Nothing means that the program decides.
+    pub small_model: str = "",
     pub model: str, pub effort: str = "", pub fast: bool = false,
     pub budget_usd: f64,
     pub limit_ns: u64,
