@@ -3,7 +3,8 @@ set -euo pipefail
 bin=$(realpath "${1:-./altar}")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
+unset ALTAR_NO_CACHE
+export XDG_CACHE_HOME="$tmp/cache" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
 mkdir -p "$XDG_CONFIG_HOME/altar"
 policy="$XDG_CONFIG_HOME/altar/policy.json"
 jobs="$XDG_STATE_HOME/altar/jobs"
@@ -29,12 +30,17 @@ git config user.name Altar
 git config user.email test@example.invalid
 git config commit.gpgsign false
 echo 'Package { name: "tiny" }' > package.blood
+echo 'namespace tiny
+test "warm" { assert true }' > lib.blood
 git add .
 git commit -qm base
 echo fake-token-for-local-test > "$XDG_CONFIG_HOME/altar/claude-token"
 cat > "$tmp/stub" <<'STUB'
 #!/bin/sh
 read -r request
+test -d /tmp/store/k2 || exit 42
+test ! -e /tmp/store/poison || exit 43
+touch /tmp/store/poison || exit 44
 test -z "$XDG_RUNTIME_DIR" || exit 1
 if unshare -Ur true 2>/dev/null; then exit 1; fi
 if dd if=/dev/zero of=/tmp/limit bs=1M count=6 2>/dev/null; then exit 1; fi
