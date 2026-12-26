@@ -67,6 +67,27 @@ The sandbox can write only the copy and temporary folders. It can read `/usr`, t
 
 Each job keeps `job.json` and the agent's full log in `~/.local/state/foundry/jobs/JOB`. A job that still says `running` when foundry is gone was interrupted.
 
+## Task acceptance
+
+Supply an operator-written JSON file with `foundry run "Add quiet mode" --spec /path/to/quiet.json`. Keep it outside the repository so the agent cannot see the test code. In the desk or CLI, a new task can instead end with a line containing only `---foundry---` followed by the same JSON.
+
+```json
+{
+  "allow": ["cli", "tests"],
+  "deny": ["tests/golden"],
+  "checks": [
+    {"name": "quiet mode suppresses stdout", "run": "blood build -o /tmp/app && /tmp/app --quiet > /tmp/out && test ! -s /tmp/out"}
+  ],
+  "review": ["Help text explains when errors are still printed"]
+}
+```
+
+Give at least one automated check or manual review item. Each path names a repository-relative file or directory. Omit `allow` to permit all paths except exclusions. Exclusions take precedence, including for deleted files. Foundry compares the entire change since the base.
+
+The agent gets the descriptions and scope. Foundry saves the specification before starting the job. Each automated check must run, must block on failure and cannot request extra host reads. Checks run independently in offline sandboxes. Write assertions directly in the check to keep them independent of scripts the agent can edit. Manual items require approval. Keep secrets out of specifications.
+
+Use `foundry gate COMMIT --spec FILE` and `foundry status COMMIT --spec FILE` for standalone judgments. The last verdict for a commit and base supersedes older ones. A different specification cannot authorize a merge. Rejudging and follow-ups before merge reuse the saved criteria. A new task after merge starts without them.
+
 ## Project defaults
 
 In Settings, choose a project to edit its defaults. Switch back with *Edit global defaults*. The CLI also accepts a directory inside a project. Foundry stores only the keys you set for that checkout, using the absolute Git root as its name. Other keys follow global changes.

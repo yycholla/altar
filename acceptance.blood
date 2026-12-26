@@ -1,0 +1,60 @@
+namespace foundry
+
+/// An operator supplies this separately from the candidate checkout.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Acceptance {
+    pub allow: Vec<str> = [], pub deny: Vec<str> = [],
+    pub checks: Vec<Check> = [], pub review: Vec<str> = [],
+}
+
+pub fn acceptance(text: str) -> Acceptance fails { Broken } {
+    if text.is_empty() { return Acceptance {} }
+    let a = std.json.decode<Acceptance>(text) catch {
+        std.json.Bad { at, .. } => fail Broken { why: "invalid acceptance specification at byte $at" }
+    }
+    if a.checks.is_empty() && a.review.is_empty() { fail Broken { why: "spec needs at least one check or review criterion" } }
+    let names: Set<str> = Set.new()
+    for c in a.checks {
+        if !c.reads.is_empty() || !c.block || !c.skip.is_empty() { fail Broken { why: "acceptance checks must block, run and have no host reads" } }
+        names.insert(c.name.clone())
+    }
+    for item in a.review {
+        if item.trim().is_empty() || !names.insert(item.clone()) { fail Broken { why: "empty or duplicate review criterion" } }
+    }
+    for paths in [a.allow.clone(), a.deny.clone()] {
+        for path in paths {
+            for part in path.split("/") {
+                if part == ".." || part == "." || part.is_empty() { fail Broken { why: "use repository-relative files or directories without a trailing slash" } }
+            }
+        }
+        let _ = read_project(std.json.encode(Project { checks: a.checks.clone(), guard: paths.clone() }))?
+    }
+    a
+}
+
+pub fn Acceptance.brief(a: Acceptance) -> str {
+    let lines: Vec<str> = []
+    if !a.allow.is_empty() { lines.push("Only change: ${std.text.join(a.allow, ", ")}") }
+    if !a.deny.is_empty() { lines.push("Do not change: ${std.text.join(a.deny, ", ")}") }
+    for c in a.checks { lines.push("Required behavior: ${c.name}") }
+    for item in a.review { lines.push("A person will review: $item") }
+    std.text.join(lines, "\n")
+}
+
+pub fn judge_scope(a: Acceptance, changed: Vec<str>, mut f: Findings) {
+    let allowed = Project { guard: a.allow.clone() }
+    let denied = Project { guard: a.deny.clone() }
+    for path in changed {
+        if denied.guards(path) || !a.allow.is_empty() && !allowed.guards(path) {
+            f.fails.push("outside task scope: $path")
+        }
+    }
+    for item in a.review { f.asks.push("acceptance: $item") }
+}
+
+pub fn acceptance_checks(a: Acceptance) -> Project {
+    let p = Project { checks: a.checks.clone() }
+    for c in mut p.checks { c.name = "acceptance: ${c.name}" }
+    p
+}

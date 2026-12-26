@@ -247,10 +247,12 @@ test "a follow-up goes on from the last files, and is judged from the first base
         let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"])?
         let .Some(tools) = foundry.Tools.find() else { assert false; return }
         let agent = foundry.Agent { program, token: TOKEN, host: "127.0.0.1:1", model: "", budget_usd: 1.0, limit_ns: MINUTE }
+        tools.spec = r#"{"review":["preserve spelling"]}"#
         let one = foundry.run_job(repo, foundry.current_branch(repo)?, "First task", tools, agent, state)?
         assert one.status == "committed" && one.into == "main"
         let two = foundry.follow_job(one.id, "Second message", tools, agent, state)?
         assert two.status == "committed" && two.base == one.base && two.start == one.commit && two.into == "main"
+        assert one.spec == tools.spec && two.spec == one.spec
         assert two.after == one.id && two.task == "Second message"
         assert foundry.git(repo, ["rev-parse", "${two.commit}^"])?.trim() == one.commit
         let text = foundry.git(repo, ["show", "${two.commit}:a.txt"])?
@@ -263,6 +265,7 @@ test "a follow-up goes on from the last files, and is judged from the first base
         foundry.save(state, foundry.Verdict { subject, outcome: "pass", fails: [], asks: [] })?
         let _ = foundry.merge(state, one.id, false)?
         let three = foundry.follow_job(one.id, "Third", tools, agent, state)?
+        assert three.spec.is_empty()
         assert three.base == one.commit && three.start == one.commit
     }
 }

@@ -9,6 +9,8 @@ Work down this list in order. Keep the human merge decision and independent eval
 - Foundry checks its own CLI build alongside desktop and web builds. Six profiles add entry builds, native and public signature review, guarded paths and shared checks. Full contract comparisons, architecture and performance checks remain open.
 - Assay compares listed functions and their assumed callees, records both reports and binds verdicts to the binary. Changed-function discovery, reverse caller selection, independent referee support and automatic regression test generation remain open.
 
+- Task specifications snapshot independent acceptance checks, manual review items and path scope for CLI and desk jobs. Follow-ups retain the specification until merge.
+
 ## Delivery order
 
 1. **Trustworthy merge.** Require the latest valid verdict for the exact commit, base, toolchain and rules. Refuse stale, malformed or failed evidence. Bind approvals to the reviewed findings. Record the operator, time and reason. Test repeated judgments and concurrent decisions.

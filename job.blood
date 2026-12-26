@@ -4,6 +4,7 @@ namespace foundry
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub spec: str = "",
     pub id: str, pub repo: str, pub base: str, pub task: str,
     /// `running`, `failed`, `stopped`, `unchanged`, `judging`, `committed` or `merged`.
     pub status: str,
@@ -147,7 +148,7 @@ pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: s
     need_blood(root, commit)?
     let _ = combine(policy(tools)?, read_project(gate_file(root, commit)? ?? "{}")?)?
     let j = Job {
-        id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
+        spec: tools.spec.clone(), id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
     begin(move j, task, tools, a, state)?
@@ -171,7 +172,7 @@ pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str) -> 
     need_blood(old.repo, base)?
     let _ = combine(policy(tools)?, read_project(gate_file(old.repo, base)? ?? "{}")?)?
     let j = Job {
-        id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
+        spec: if old.status == "merged" { "" } else { old.spec.clone() }, id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
     begin(move j, "${background(old)}The message:\n\n$message", tools, a, state)?
@@ -188,6 +189,7 @@ priv fn background(old: Job) -> str {
 }
 
 priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let brief = acceptance(j.spec)?.brief()
     std.sys.Fs.make_dir_all("$state/jobs")?
     let home = make_dir_in("$state/jobs")?
     j.id = base_name(home)
@@ -201,7 +203,7 @@ priv fn begin(move j: Job, prompt: str, tools: Tools, a: Agent, state: str) -> J
     defer drop_dir(dir)
     j.dir = dir.clone()
     j.save(state)?
-    let done = try work_on(mut j, prompt, tools, a, dir, home)
+    let done = try work_on(mut j, if brief.is_empty() { prompt.clone() } else { "$prompt\n\n$brief" }, tools, a, dir, home)
     if done is .Err(e) { j.status = "failed"; j.why = e.why.clone() }
     if j.status != "committed" { j.ended = now() }
     j.save(state)?
@@ -225,8 +227,10 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         j.passed = []
         j.save(state)?
     }?
+    let bound = tools.clone()
+    bound.spec = j.spec.clone()
     let judged: Option<Verdict> = .None
-    let why = try { judged = .Some(run_gate(j.repo, j.commit, j.base, tools)?); "" } catch {
+    let why = try { judged = .Some(run_gate(j.repo, j.commit, j.base, bound)?); "" } catch {
         GitError { why } | Broken { why } => why,
         std.sys.IoError { path, kind } => "$path: $kind",
     }
@@ -285,6 +289,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
         if j.status != "committed" { fail Broken { why: "job $id has nothing to merge" } }
         let target = "refs/heads/${j.into}"
         if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
+        tools.spec = j.spec.clone()
         let .Some(v) = recall(j.repo, j.commit, j.base, tools, state)? else {
             fail Broken { why: "no current verdict for job $id; run foundry rejudge $id" }
         }

@@ -1,7 +1,7 @@
 namespace foundry
 
-priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--base REF] [--repo DIR] [--json]
-       foundry run TASK [--base REF] [--repo DIR] [--json] [AGENT...]
+priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
+       foundry run TASK [--spec FILE] [--base REF] [--repo DIR] [--json] [AGENT...]
        foundry run MESSAGE --after JOB [--json] [AGENT...]
        foundry tell JOB MESSAGE
        foundry stop JOB
@@ -40,7 +40,7 @@ exit: 0 pass, 1 fail, 2 could not run, 3 needs your approval, 4 no verdict that 
 "#
 
 priv struct Args {
-    priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
+    priv spec: str = "", priv scoped: bool = false, priv verb: str = "", priv subject: str = "", priv base: str = "", priv repo: str = ".", priv text: str = "",
     priv json: bool = false, priv approve: bool = false, priv whole: bool = false,
     priv reason: str = "", priv after: str = "",
     priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
@@ -62,6 +62,7 @@ priv fn parse(argv: Vec<str>) -> Option<Args> {
             i += 1
             let .Some(value) = argv.get_cloned(i) else { return .None }
             match w {
+                "--spec" => { a.spec = value },
                 "--reason" => { a.reason = value },
                 "--base" => { a.base = value },
                 "--repo" => { a.scoped = true; a.repo = value },
@@ -178,8 +179,23 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
     let state = "$root/foundry"
+    let request = a.clone()
+    if !a.spec.is_empty() {
+        if !a.after.is_empty() || !(a.verb == "run" || a.verb == "gate" || a.verb == "status") { fail Broken { why: "--spec requires a new run, gate or status" } }
+        tools.spec = std.sys.Fs.read_text(a.spec)?
+        if tools.spec.is_empty() { fail Broken { why: "empty task specification" } }
+    }
+    if a.verb == "run" && a.subject.contains("\n---foundry---\n") {
+        let parts = a.subject.split("\n---foundry---\n")
+        if !a.after.is_empty() || !a.spec.is_empty() || parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
+            fail Broken { why: "give one specification with a new task" }
+        }
+        request.subject = parts[0].trim().clone()
+        tools.spec = parts[1].clone()
+    }
+    if !tools.spec.is_empty() { tools.spec = std.json.encode(acceptance(tools.spec)?) }
     match a.verb {
-        "run" => return work(a, tools, state)?,
+        "run" => return work(request, tools, state)?,
         "tell" => { tell(state, a.subject, a.text)?; return 0 },
         "stop" => { stop(state, a.subject)?; return 0 },
         "diff" => { std.sys.Stdio.write_out(diff(state, a.subject, a.whole)?)?; return 0 },
