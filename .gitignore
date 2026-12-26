@@ -1,8 +1,11 @@
 .blood/
-foundry
-foundry-desk
-foundry-web
-foundry-web.new
-foundry-page/
-foundry-page.new/
-foundry-desk.new
+altar
+altar-desk
+altar-web
+altar-web.new
+altar-page/
+altar-page.new/
+altar-desk.new
+# What it built when it was called foundry.
+/foundry
+/foundry-*

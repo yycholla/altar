@@ -1,12 +1,12 @@
-# foundry
+# altar
 
-foundry gives a task on a Blood project to Claude Code, Codex or pi and decides whether the result may merge. The two parts are separate: the gate judges any commit, whoever wrote it. Nothing merges until you say so.
+altar gives a task on a Blood project to Claude Code, Codex or pi and decides whether the result may merge. The two parts are separate: the gate judges any commit, whoever wrote it. Nothing merges until you say so.
 
 ```sh
-blood build foundry.main -o foundry
-./foundry gate my-branch --base main --repo ~/Projects/thing
-./foundry status my-branch --base main --repo ~/Projects/thing
-./foundry run "Add a --quiet flag" --repo ~/Projects/thing --budget 2
+blood build altar.main -o altar
+./altar gate my-branch --base main --repo ~/Projects/thing
+./altar status my-branch --base main --repo ~/Projects/thing
+./altar run "Add a --quiet flag" --repo ~/Projects/thing --budget 2
 ```
 
 There is a window for all of this too, see [below](#the-window), and the same thing [in a browser](#in-a-browser).
@@ -24,71 +24,71 @@ It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and 
 
 ## Running an agent
 
-`run` needs `socat` and one of these programs, which `foundry agents` lists with their models and what is wrong with them:
+`run` needs `socat` and one of these programs, which `altar agents` lists with their models and what is wrong with them:
 
 | Agent | Login | Budget |
 |---|---|---|
-| `claude`, Claude Code | Run `claude setup-token` once and save the token in `~/.config/foundry/claude-token`, readable only by you. | Claude Code keeps to it. |
+| `claude`, Claude Code | Run `claude setup-token` once and save the token in `~/.config/altar/claude-token`, readable only by you. | Claude Code keeps to it. |
 | `codex` | Your own, from `codex login`. | None. Codex reports only tokens, so just the time limits it. |
-| `pi` | Your own, from `pi auth login PROVIDER`, or an API key. You have to choose a model. | foundry stops it when the cost that pi reports has reached it. |
+| `pi` | Your own, from `pi auth login PROVIDER`, or an API key. You have to choose a model. | altar stops it when the cost that pi reports has reached it. |
 
 ```sh
-./foundry run "Add a --quiet flag" --agent codex --model MODEL --effort high --speed fast
-./foundry agents                  # asks each program what it can do
-./foundry settings                # what a new job gets
-./foundry set agent codex         # also budget, minutes, and codex.model, codex.effort, codex.speed
-./foundry add ~/Projects/thing    # offers the project in the window, and forget takes it off the list
+./altar run "Add a --quiet flag" --agent codex --model MODEL --effort high --speed fast
+./altar agents                  # asks each program what it can do
+./altar settings                # what a new job gets
+./altar set agent codex         # also budget, minutes, and codex.model, codex.effort, codex.speed
+./altar add ~/Projects/thing    # offers the project in the window, and forget takes it off the list
 ```
 
-A flag counts first, then the settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/foundry/settings.json`. Fast mode costs more, and only some models have it.
+A flag counts first, then the settings, then the program's own default. The word `default` asks for the last. A follow-up keeps the agent, model, effort and speed of the job before it. The settings are in `~/.config/altar/settings.json`. Fast mode costs more, and only some models have it.
 
 Then, with a job:
 
 ```sh
-./foundry tell JOB "Call it --silent instead"   # while the agent works
-./foundry diff JOB                              # what it has changed so far, --whole for full files
-./foundry stop JOB                              # ends it, and nothing is committed
-./foundry run "Also document it" --after JOB    # a new agent goes on from the result
-./foundry merge JOB                             # moves the base branch to the commit
+./altar tell JOB "Call it --silent instead"   # while the agent works
+./altar diff JOB                              # what it has changed so far, --whole for full files
+./altar stop JOB                              # ends it, and nothing is committed
+./altar run "Also document it" --after JOB    # a new agent goes on from the result
+./altar merge JOB                             # moves the base branch to the commit
 ```
 
 1. The agent gets a copy of the base commit in a sandbox. The base is the branch that is checked out, unless `--base` names one. Your checkout, index and branches stay as they are. A base without a `package.blood` or `workspace.blood` at its top is refused before an agent starts, because the gate could never pass it.
 2. It works until it is done, its budget (`--budget`, 2 dollars) is spent or its time (`--minutes`, 30) is up.
-3. What it leaves becomes one commit on a new branch `foundry/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
+3. What it leaves becomes one commit on a new branch `altar/JOB`. New empty files at the top level are left out, because Claude Code's own sandbox leaves some there.
 4. The gate judges that commit. Exit codes are the gate's.
 
 An agent reads a message at its next step. With `--after`, the new agent gets the files, the task, the report and the gate's complaints of the finished job. The gate judges the whole change since the first base, not only the last step. After a merge, the merged branch is the new base.
 
 `merge` only fast-forwards. It refuses a commit that the gate failed, one that needs approval unless you add `--approve`, and one whose base branch has moved since the job started.
 
-The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. foundry never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
+The sandbox can write only the copy and temporary folders. It can read `/usr`, the toolchain, the package cache and the Blood skill. Its only connection is a tunnel to the one server of its model, such as `api.anthropic.com`. Codex runs without your connected apps, its plugins and its web search, and pi without extensions. Of a login that can be renewed, only the part that ends soon goes into the sandbox. altar never reads the agent's `.git`, refuses nested Git folders, and refuses to commit files that contain the agent's login.
 
-Each job keeps `job.json` and the agent's full log in `~/.local/state/foundry/jobs/JOB`. A job that still says `running` when foundry is gone was interrupted.
+Each job keeps `job.json` and the agent's full log in `~/.local/state/altar/jobs/JOB`. A job that still says `running` when altar is gone was interrupted.
 
 ## The window
 
 ```sh
-desk/build window   # makes ./foundry-desk, which has to stay beside ./foundry
-./foundry-desk
+desk/build window   # makes ./altar-desk, which has to stay beside ./altar
+./altar-desk
 ```
 
 Agents are listed on the left. Each has a chat, its changes and the gate's verdict. The changes show the old and the new version side by side, aligned by the engine of `bdiff` and with the changed words lit, and are live while the agent works. The gate's page fills in while the gate runs. It lists every rule with its result, what it is for, its command and what that printed, and every test with its code and output. Failed, removed, edited and new tests stand first, and an edited one shows its old and new version. “Run the gate again” judges the same commit once more. A message goes to the agent while it works, and starts a new one from the same files when it has finished. The merge button appears only when the gate allows it, and asks once more. Jobs run on their own, so closing the window doesn't end them.
 
 Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 
-The window reads the job folder and runs `foundry` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look, and part of its art, come from Bloodpath.
+The window reads the job folder and runs `altar` for everything that changes something. Building it needs [wgpu-native](https://github.com/gfx-rs/wgpu-native) in `~/.local/wgpu-native`. `desk/build` makes a workspace in `desk/.blood` with Blood's `ui` package and adds one file to that copy, `ui_hook.blood`, because `ui` has no way to scroll a view from code. Its look comes from Bloodpath and Graft. Every picture is computed when the window opens: `mesh.blood` turns low-poly solids into dots, and `art.blood` holds the altar, the gate and the rest. `web/icon.svg` repeats the shapes of `mark_cuts`.
 
 ## In a browser
 
 ```sh
-desk/build page     # makes ./foundry-web and ./foundry-page, which stay beside ./foundry
-./foundry-web --port 8790 --user you@example.com
+desk/build page     # makes ./altar-web and ./altar-page, which stay beside ./altar
+./altar-web --port 8790 --user you@example.com
 tailscale serve --bg --https=10443 http://127.0.0.1:8790
 ```
 
-This is the same desk, compiled to WebAssembly. Below 900 points of width it shows one thing at a time, with buttons for a finger and the old lines above the new ones. `foundry-web` reads the job folder for the page and runs `foundry` for its orders.
+This is the same desk, compiled to WebAssembly. Below 900 points of width it shows one thing at a time, with buttons for a finger and the old lines above the new ones. `altar-web` reads the job folder for the page and runs `altar` for its orders.
 
-Whoever can use the page can start agents and merge. So `foundry-web` listens on 127.0.0.1 only and answers nobody but the `--user`s (repeat it for more than one), which it knows by the `Tailscale-User-Login` header that `tailscale serve` sets. That makes two rules:
+Whoever can use the page can start agents and merge. So `altar-web` listens on 127.0.0.1 only and answers nobody but the `--user`s (repeat it for more than one), which it knows by the `Tailscale-User-Login` header that `tailscale serve` sets. That makes two rules:
 
 - Put nothing in front of it but `tailscale serve` or `desk/door.py`, because any other proxy would pass on a header that a visitor made up. Programs on the same machine can make it up too.
 - A device with a tag has no user, so it can't open the page.
@@ -99,21 +99,21 @@ If `tailscale serve` asks for root and you can't give it, `desk/door.py 10443 87
 
 A page that is open reloads itself when the server has another build, and comes back with the same chat, tab, settings and unsent text. It waits until nobody types and no order is on its way. While you change the desk, `desk/build watch` makes the page again after every save; a build that fails leaves the last good one in place.
 
-`foundry-web` reads the page only when it starts, so something has to restart it. An order that is on its way still finishes. With systemd, beside a `foundry-web.service`:
+`altar-web` reads the page only when it starts, so something has to restart it. An order that is on its way still finishes. With systemd, beside an `altar-web.service`:
 
 ```ini
-# ~/.config/systemd/user/foundry-web-new.path
+# ~/.config/systemd/user/altar-web-new.path
 [Path]
-PathChanged=%h/Projects/foundry/foundry-web
+PathChanged=%h/Projects/altar/altar-web
 [Install]
 WantedBy=default.target
 
-# ~/.config/systemd/user/foundry-web-new.service
+# ~/.config/systemd/user/altar-web-new.service
 [Unit]
 StartLimitIntervalSec=0
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/systemctl --user restart foundry-web.service
+ExecStart=/usr/bin/systemctl --user restart altar-web.service
 ```
 
 ## What fails the gate
@@ -128,11 +128,11 @@ ExecStart=/usr/bin/systemctl --user restart foundry-web.service
 - A change to `package.blood`, `workspace.blood`, `package.lock`, `blood-lint.json` or `.gitattributes`.
 - A package whose public functions need a service that none of them needed before.
 - A program whose package has no `caps`. With `caps`, Blood itself refuses anything new that the program could reach, including through private functions and dependencies. Without it, nothing does.
-- A change to `foundry.json` or to what it guards.
+- A change to `altar.json` or to what it guards.
 
 ## A project's own checks
 
-A project can add checks to the gate with a `foundry.json` at its top. It can't take any of the rules above away.
+A project can add checks to the gate with an `altar.json` at its top. It can't take any of the rules above away.
 
 ```json
 {
@@ -155,15 +155,21 @@ A project can add checks to the gate with a `foundry.json` at its top. It can't 
 
 The gate reads this file from the base, so a commit can't choose how it is judged, and a new check counts after its merge. An unknown key or another mistake in the file is an error. The checks run at the same time, three at once, and only when nothing above has failed. Each has the gate's sandbox to itself, without network. It may write to the project's files, but nothing of that is kept.
 
-To try the file, commit it and judge that commit against itself: `foundry gate HEAD --base HEAD`.
+The file may also be called `foundry.json`, which was its name when altar was called foundry. That one counts only where there is no `altar.json`.
+
+To try the file, commit it and judge that commit against itself: `altar gate HEAD --base HEAD`.
 
 ## How it works
 
 The gate unpacks the commit and the base from Git, so uncommitted files don't matter and your checkout is not touched. Each Blood command runs in a sandbox of its own, without network. It can read only `/usr`, the toolchain, the package cache and the unpacked files, and it starts with an empty store.
 
-For a job it also writes a report for people, `jobs/JOB/gate.json`. The verdict never depends on it. `foundry judge JOB` runs the gate again on a finished job's commit and replaces the verdict and the report. It gives the details to jobs that are older than the report.
+For a job it also writes a report for people, `jobs/JOB/gate.json`. The verdict never depends on it. `altar judge JOB` runs the gate again on a finished job's commit and replaces the verdict and the report. It gives the details to jobs that are older than the report.
 
-A verdict names the commit, the base commit, the Blood version and the version of the gate's rules. `status` works these out again and ignores a verdict if any of them differs. Verdicts are kept in `~/.local/state/foundry`.
+A verdict names the commit, the base commit, the Blood version and the version of the gate's rules. `status` works these out again and ignores a verdict if any of them differs. Verdicts are kept in `~/.local/state/altar`.
+
+## Coming from foundry
+
+altar was called foundry before. It goes on using `~/.config/foundry` and `~/.local/state/foundry` as long as there is no folder with the new name, so nothing has to move. To move them, stop every agent, the window and the web service first, and then rename both folders. Old jobs keep their `foundry/JOB` branches, and services that start `foundry-web` need the new name.
 
 ## Limits
 
@@ -179,4 +185,4 @@ A verdict names the commit, the base commit, the Blood version and the version o
 
 ## Working on it
 
-`report.blood` is what the gate tells a person. `judge.blood` holds the rules and `checks.blood` reads `foundry.json`. Neither does I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `foundry.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.
+`report.blood` is what the gate tells a person. `judge.blood` holds the rules and `checks.blood` reads `altar.json`. Neither does I/O. `gate.blood` collects the evidence. `agent.blood` holds the agent's sandbox, `harness.blood` what Claude Code, Codex and pi say and want to hear, `agents.blood` their logins and models, `prefs.blood` the settings, and `job.blood` turns its files into a commit. `desk/` is a package of its own: `desk/build check`, `desk/build test` and `desk/build lint`. `blood test` runs only the tests of the package at the top, and `altar.json` adds those of the window to the gate. `blood test` runs the gate on small real repositories, and runs jobs with a script in place of the agent, so it costs nothing.

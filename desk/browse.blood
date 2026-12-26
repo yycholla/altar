@@ -85,7 +85,7 @@ priv fn browse_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     }
     if here.note == GIT {
         v.row("why",ui.Box { pad: ui.Insets.xy((main-width)*0.5,6.0) }) { mut v =>
-            v.col("text",ui.Box { w: .Fixed(width) }) { mut v => prose(mut v,"text","${here.title} can't be added. It has no package.blood or workspace.blood at its top, and foundry works on Blood projects only.",accent()) }
+            v.col("text",ui.Box { w: .Fixed(width) }) { mut v => prose(mut v,"text","${here.title} can't be added. It has no package.blood or workspace.blood at its top, and altar works on Blood projects only.",accent()) }
         }
     }
     v.scroll("in${here.value}",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,6.0) }) { mut v =>
@@ -123,7 +123,7 @@ test "folders are listed with what they are, and hidden ones and files are not" 
         assert [c.title.clone() for c in all] == ["p","A","b","c"] && [c.note.clone() for c in all] == ["",GIT,BLOOD,""]
         assert find_folders("/nope")[0].note == SHUT && find_folders("p").is_empty()
     }
-    assert first_folder(["/home/me/x/one"],"/home/me/.config/foundry") == "/home/me/x" && first_folder([],"/home/me/.config/foundry") == "/home/me"
+    assert first_folder(["/home/me/x/one"],"/home/me/.config/altar") == "/home/me/x" && first_folder([],"/home/me/.config/altar") == "/home/me"
 }
 
 test "walking to a project adds it, and the settings never show folders as projects" {

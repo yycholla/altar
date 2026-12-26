@@ -1,6 +1,6 @@
-namespace foundry.judge_tests
+namespace altar.judge_tests
 
-priv fn answer(code: u8, out: str) -> foundry.Run { foundry.Run { code: .Some(code), out: out.clone(), err: "" } }
+priv fn answer(code: u8, out: str) -> altar.Run { altar.Run { code: .Some(code), out: out.clone(), err: "" } }
 
 /// A report as `blood --json test` writes it, with every test passed.
 priv fn report(names: Vec<str>) -> str {
@@ -9,39 +9,39 @@ priv fn report(names: Vec<str>) -> str {
     "{\"choices\":[$list],\"refusals\":[],\"picked\":$n,\"passed\":$n,\"omitted\":0}"
 }
 
-priv fn sigs(sig: str, name: str) -> foundry.Run {
+priv fn sigs(sig: str, name: str) -> altar.Run {
     answer(0, "{\"sigs\":[{\"name\":\"$name\",\"file\":\"app/a.blood\",\"sig\":\"$sig\"}]}")
 }
 
 /// Evidence for a change that breaks no rule.
-priv fn clean() -> foundry.Evidence {
-    foundry.Evidence {
+priv fn clean() -> altar.Evidence {
+    altar.Evidence {
         changed: ["app/a.blood"], files: ["app/a.blood"], manifests: [("app", "Package { name: \"app\" }")],
         check: answer(0, ""), lint: answer(0, ""), tests: answer(0, report(["t.one", "t.two"])),
         map: sigs("fn f()", "app.f"), base_tests: answer(0, report(["t.one"])), base_map: sigs("fn f()", "app.f"),
-        project: foundry.Project {}, next_project: .None,
+        project: altar.Project {}, next_project: .None,
     }
 }
 
-test "a clean change passes" { assert foundry.judge(clean()).outcome() == .Pass }
+test "a clean change passes" { assert altar.judge(clean()).outcome() == .Pass }
 
 test "each failed command fails the change" {
     let a = clean()
     a.check = answer(1, "bad type")
-    assert foundry.judge(a).fails == ["blood check: bad type"]
+    assert altar.judge(a).fails == ["blood check: bad type"]
     let b = clean()
     b.lint = answer(1, "warning")
-    assert foundry.judge(b).fails == ["blood lint: warning"]
+    assert altar.judge(b).fails == ["blood lint: warning"]
     let c = clean()
-    c.check = foundry.Run { code: .None, out: "", err: "" }
-    assert foundry.judge(c).fails == ["blood check: it was stopped"]
+    c.check = altar.Run { code: .None, out: "", err: "" }
+    assert altar.judge(c).fails == ["blood check: it was stopped"]
 }
 
 test "a success status without a full report is not a pass" {
     let e = clean()
     for out in ["", "{}", "{\"choices\":[]}", "{\"choices\":[{\"name\":\"t.one\"}],\"refusals\":[\"x\"],\"picked\":1,\"passed\":1,\"omitted\":0}"] {
         e.tests = answer(0, out)
-        assert foundry.judge(e).outcome() == .Fail
+        assert altar.judge(e).outcome() == .Fail
     }
 }
 
@@ -49,70 +49,70 @@ test "no tests, a failed test and an omitted test fail" {
     let e = clean()
     e.base_tests = answer(2, report([]))
     e.tests = answer(2, report([]))
-    assert foundry.judge(e).fails == ["there are no tests"]
+    assert altar.judge(e).fails == ["there are no tests"]
     e.tests = answer(1, "{\"choices\":[{\"name\":\"t\",\"observation\":{\"stop\":\"Failed\",\"detail\":\"assert failed\\n4 != 5\\nbacktrace:\\n #0\"}}],\"refusals\":[],\"picked\":1,\"passed\":0,\"omitted\":0}")
-    assert foundry.judge(e).fails == ["0 of 1 tests passed", "test failed: t: assert failed: 4 != 5"]
+    assert altar.judge(e).fails == ["0 of 1 tests passed", "test failed: t: assert failed: 4 != 5"]
     e.tests = answer(0, report(["t"]).replace("\"omitted\":0", "\"omitted\":1"))
-    assert foundry.judge(e).fails == ["1 of 1 tests passed"]
+    assert altar.judge(e).fails == ["1 of 1 tests passed"]
 }
 
 test "a test that never ran fails even when the totals look right" {
     let e = clean()
     e.tests = answer(0, "{\"choices\":[{\"name\":\"t.one\",\"observation\":null}],\"refusals\":[],\"picked\":1,\"passed\":1,\"omitted\":0}")
-    assert foundry.judge(e).fails == ["test failed: t.one"]
+    assert altar.judge(e).fails == ["test failed: t.one"]
 }
 
 test "a test that disappears fails even when the count grows" {
     let e = clean()
     e.tests = answer(0, report(["t.two", "t.three", "t.four"]))
-    assert foundry.judge(e).fails == ["test is gone: t.one"]
+    assert altar.judge(e).fails == ["test is gone: t.one"]
 }
 
 test "new access asks, known access does not" {
     let e = clean()
     e.map = sigs("fn f() needs { std.sys.Net, std.sys.Fs } fails { E }", "app.f")
     e.base_map = sigs("fn f() needs { std.sys.Fs }", "app.f")
-    assert foundry.judge(e).asks == ["app now needs std.sys.Net"]
+    assert altar.judge(e).asks == ["app now needs std.sys.Net"]
 }
 
 test "a program without caps asks" {
     let e = clean()
     e.map = sigs("fn main()", "app.main")
     e.base_map = sigs("fn main()", "app.main")
-    assert foundry.judge(e).outcome() == .Ask
+    assert altar.judge(e).outcome() == .Ask
     e.manifests = [("app", "Package { name: \"app\"\n caps: [] }")]
-    assert foundry.judge(e).outcome() == .Pass
+    assert altar.judge(e).outcome() == .Pass
 }
 
 test "an unreadable base asks" {
     let e = clean()
     e.base_tests = answer(1, "")
     e.base_map = answer(1, "")
-    assert foundry.judge(e).asks.len() == 2
+    assert altar.judge(e).asks.len() == 2
 }
 
 test "guarded files ask and failure wins over asking" {
     let e = clean()
     e.changed = ["package.blood", "x/package.lock", "workspace.blood", "blood-lint.json", "my_package.blood"]
-    let f = foundry.judge(e)
+    let f = altar.judge(e)
     assert f.asks.len() == 4 && f.outcome() == .Ask
     e.check = answer(1, "no")
-    assert foundry.judge(e).outcome() == .Fail
+    assert altar.judge(e).outcome() == .Fail
 }
 
 test "a committed store fails" {
     let e = clean()
     e.files = ["app/.blood/pkgs/x"]
-    assert foundry.judge(e).outcome() == .Fail
+    assert altar.judge(e).outcome() == .Fail
 }
 
 test "only a package's own caps count" {
-    assert foundry.declares_caps("Package {\n    name: \"a\"\n    caps: []\n}")
-    assert !foundry.declares_caps("Package { deps: [Dep { name: \"h\", caps: [.Net] }] }")
-    assert !foundry.declares_caps("Package {\n    // caps: []\n    name: \"caps: []\"\n    test_caps: [.Fs]\n}")
+    assert altar.declares_caps("Package {\n    name: \"a\"\n    caps: []\n}")
+    assert !altar.declares_caps("Package { deps: [Dep { name: \"h\", caps: [.Net] }] }")
+    assert !altar.declares_caps("Package {\n    // caps: []\n    name: \"caps: []\"\n    test_caps: [.Fs]\n}")
 }
 
-priv fn broken(text: str) -> str { foundry.read_project(text) catch { foundry.Broken { why } => return why }; "" }
+priv fn broken(text: str) -> str { altar.read_project(text) catch { altar.Broken { why } => return why }; "" }
 
 test "a gate file with a mistake is refused" {
     assert broken("{}") == "" && broken("{\"checks\":[{\"name\":\"a\",\"run\":\"true\"}],\"guard\":[\"tools\"]}") == ""
@@ -128,28 +128,28 @@ test "a gate file with a mistake is refused" {
 test "guarded paths and the gate file ask, and a broken gate file fails" {
     let e = clean()
     e.project.guard = ["tools/", "bench.txt"]
-    e.changed = ["tools/fuzz.py", "bench.txt", "toolsmith.txt", "app/bench.txt", "foundry.json"]
-    assert foundry.judge(e).asks == ["tools/fuzz.py changed", "bench.txt changed", "foundry.json changed"]
+    e.changed = ["tools/fuzz.py", "bench.txt", "toolsmith.txt", "app/bench.txt", "altar.json", "foundry.json"]
+    assert altar.judge(e).asks == ["tools/fuzz.py changed", "bench.txt changed", "altar.json changed", "foundry.json changed"]
     e.next_project = .Some("{\"check\":[]}")
-    assert foundry.judge(e).outcome() == .Fail
+    assert altar.judge(e).outcome() == .Fail
 }
 
 test "a check that fails stops the merge, asks, or was not run" {
-    let p = foundry.read_project("{\"checks\":[{\"name\":\"good\",\"run\":\"a\"},{\"name\":\"live\",\"skip\":\"needs Docker\"},{\"name\":\"slow\",\"run\":\"b\",\"block\":false},{\"name\":\"bad\",\"run\":\"c\"}]}")?
-    let f = foundry.Findings { fails: [], asks: [] }
-    let stopped = foundry.Run { code: .None, out: "", err: "" }
-    foundry.judge_checks(p, [answer(0, ""), stopped, answer(3, "seed 7")], mut f)
+    let p = altar.read_project("{\"checks\":[{\"name\":\"good\",\"run\":\"a\"},{\"name\":\"live\",\"skip\":\"needs Docker\"},{\"name\":\"slow\",\"run\":\"b\",\"block\":false},{\"name\":\"bad\",\"run\":\"c\"}]}")?
+    let f = altar.Findings { fails: [], asks: [] }
+    let stopped = altar.Run { code: .None, out: "", err: "" }
+    altar.judge_checks(p, [answer(0, ""), stopped, answer(3, "seed 7")], mut f)
     assert f.passed == ["good"] && f.fails == ["bad failed with 3: seed 7"]
     assert f.asks == ["live was not run: needs Docker", "slow was stopped. It may run for 10 minutes"]
-    let g = foundry.Findings { fails: [], asks: [] }
-    foundry.judge_checks(p, [], mut g)
+    let g = altar.Findings { fails: [], asks: [] }
+    altar.judge_checks(p, [], mut g)
     assert g.passed.is_empty() && g.fails.len() == 2
 }
 
 test "a report has every rule once, and none disagrees with the verdict" {
     let e = clean()
-    let good = foundry.judge(e)
-    let names = [r.name.clone() for r in foundry.own_rules()]
+    let good = altar.judge(e)
+    let names = [r.name.clone() for r in altar.own_rules()]
     names.sort()
     for f in [good.clone(), uncompiled()] {
         let seen = [r.name.clone() for r in f.rules]
@@ -157,16 +157,16 @@ test "a report has every rule once, and none disagrees with the verdict" {
         assert seen == names
     }
     // Only the branch is left, which `run_gate` looks at.
-    for r in good.rules { assert (r.state == "pass") == (r.name != foundry.BUILT_ON) }
-    for r in uncompiled().rules { assert (r.state == "fail") == (r.name == foundry.COMPILES); assert r.name != foundry.LINT || r.state == "skip" }
+    for r in good.rules { assert (r.state == "pass") == (r.name != altar.BUILT_ON) }
+    for r in uncompiled().rules { assert (r.state == "fail") == (r.name == altar.COMPILES); assert r.name != altar.LINT || r.state == "skip" }
     e.changed = ["package.blood"]
-    for r in foundry.judge(e).rules { assert (r.state == "ask") == (r.name == foundry.GUARDED) }
+    for r in altar.judge(e).rules { assert (r.state == "ask") == (r.name == altar.GUARDED) }
 }
 
-priv fn uncompiled() -> foundry.Findings {
+priv fn uncompiled() -> altar.Findings {
     let e = clean()
     e.check = answer(1, "bad type")
-    foundry.judge(e)
+    altar.judge(e)
 }
 
 test "a report shows each test with its text and what the commit did to it" {
@@ -176,13 +176,13 @@ test "a report shows each test with its text and what the commit did to it" {
     let same = "test \"same\" { assert true }\n"
     e.sources = [("a_tests.blood", "// Tests\nnamespace t\n\ntest \"one\" {\n    if true {\n    }\n    assert 2 == 2\n}\n\n${same}test \"two\" { assert true }\n")]
     e.base_sources = [("a_tests.blood", "namespace t\n\ntest \"one\" {\n    assert 1 == 1\n}\n${same}test \"old\" { assert true }\n")]
-    let f = foundry.judge(e)
+    let f = altar.judge(e)
     assert f.fails == ["test is gone: t.old"]
     assert ["${t.name} ${t.state} ${t.change} ${t.line}" for t in f.tests] == ["t.one pass edited 4", "t.two pass new 11", "t.same pass  10", "t.old gone  7"]
     assert f.tests[0].text.ends_with("assert 2 == 2\n}") && f.tests[0].before.contains("1 == 1") && f.tests[2].before.is_empty()
 }
 
 test "a title may have quotes in it" {
-    let found = foundry.tests_in([("a.blood", "namespace t\ntest \"says \\\"hi\\\"\" { assert true }\n")])
+    let found = altar.tests_in([("a.blood", "namespace t\ntest \"says \\\"hi\\\"\" { assert true }\n")])
     assert found.contains("t.says \"hi\"")
 }

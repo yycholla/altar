@@ -1,7 +1,7 @@
-namespace foundry
+namespace altar
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 2
+pub const RULES: u64 = 3
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)
@@ -31,10 +31,12 @@ priv fn blood_version(tools: Tools, source: str) -> str needs { std.sys.Process 
     r[0].out.trim().clone()
 }
 
-/// What `commit` says in its `foundry.json`, if it has one.
-priv fn gate_file(repo: str, commit: str) -> Option<str> needs { std.sys.Process } fails { GitError, std.sys.IoError } {
-    if git(repo, ["ls-tree", "--name-only", commit.clone(), "--", GATE_FILE])?.is_empty() { return .None }
-    .Some(git(repo, ["show", "$commit:$GATE_FILE"])?)
+/// What `commit` says in its `altar.json`, if it has one.
+pub fn gate_file(repo: str, commit: str) -> Option<str> needs { std.sys.Process } fails { GitError, std.sys.IoError } {
+    for name in [GATE_FILE, OLD_GATE_FILE] {
+        if !git(repo, ["ls-tree", "--name-only", commit.clone(), "--", name.clone()])?.is_empty() { return .Some(git(repo, ["show", "$commit:$name"])?) }
+    }
+    .None
 }
 
 priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
@@ -57,7 +59,7 @@ priv fn gather(repo: str, tools: Tools, s: Subject, dir: str) -> Evidence needs 
     ])?
     r.reverse()
     let changed = paths(git(repo, ["diff", "--name-only", "--no-renames", "-z", s.base.clone(), s.commit.clone()])?)
-    let next_project = if changed.contains(GATE_FILE) { gate_file(repo, s.commit)? } else { Option<str>.None }
+    let next_project = if changed.any({ p => is_gate_file(p) }) { gate_file(repo, s.commit)? } else { Option<str>.None }
     Evidence {
         project, next_project, changed,
         sources: blood_files(head, files)

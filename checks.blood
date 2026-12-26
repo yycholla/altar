@@ -1,7 +1,12 @@
-namespace foundry
+namespace altar
 
 /// Where a project says what else its gate checks.
-pub const GATE_FILE: str = "foundry.json"
+pub const GATE_FILE: str = "altar.json"
+/// Its name when altar was called foundry. It counts where there is no `altar.json`.
+pub const OLD_GATE_FILE: str = "foundry.json"
+
+/// Whether a file is one of those that say what the gate checks.
+pub fn is_gate_file(path: str) -> bool { path == GATE_FILE || path == OLD_GATE_FILE }
 
 /// A project's own check. It passes when `run`, a shell command, ends with 0.
 @derive(std.Json)
@@ -18,7 +23,7 @@ pub struct Check {
     pub skip: str = "",
 }
 
-/// What `foundry.json` adds to the gate's own rules. It can't take anything away from them.
+/// What `altar.json` adds to the gate's own rules. It can't take anything away from them.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Project {

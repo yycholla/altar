@@ -15,7 +15,7 @@ const finger = matchMedia('(pointer:coarse)').matches
 const { start } = await import('./host.js')
 await Promise.all([document.fonts.load('14px Kinky'), document.fonts.load('14px Cond')])
 
-frameEl.innerHTML = `<div id="surface" role="group" aria-label="Foundry" data-capture-scroll="true">
+frameEl.innerHTML = `<div id="surface" role="group" aria-label="Altar" data-capture-scroll="true">
   <canvas id="back"></canvas><canvas id="labels"></canvas><div id="access"></div></div>`
 const surface = document.getElementById('surface')
 const field = document.createElement('textarea')
@@ -125,7 +125,7 @@ new MutationObserver(() => {
 
 let timer = 0, looking = false, again = false, tag = '', failures = 0
 
-const ask = (path, body, headers = {}) => fetch(path, { method: 'POST', body, cache: 'no-store', headers: { 'X-Foundry': '1', ...headers }, signal: AbortSignal.timeout(30000) })
+const ask = (path, body, headers = {}) => fetch(path, { method: 'POST', body, cache: 'no-store', headers: { 'X-Altar': '1', ...headers }, signal: AbortSignal.timeout(30000) })
 
 function tell(message) {
   notice.hidden = !message

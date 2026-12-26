@@ -25,7 +25,7 @@ priv struct Look {
     /// Whose changes were read, if they were: a commit's, or those of the working agent `live`.
     /// `patch` is there only when `mark` is new, and `trouble` says why they can't be read.
     priv commit: str = "", priv live: str = "", priv mark: str = "", priv patch: str = "", priv trouble: str = "",
-    /// What the last `foundry run` complained about, and what went wrong while looking.
+    /// What the last `altar run` complained about, and what went wrong while looking.
     priv said: str = "", priv note: str = "",
     /// What the list `menu` offers for `repo`.
     priv menu: str = "", priv repo: str = "", priv offers: Vec<Choice> = [],
@@ -39,7 +39,7 @@ priv struct Seen { priv job: Job, priv alive: bool }
 @derive(std.Json)
 priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
 
-/// Something that `foundry` has to do. `job` is the open chat, or nothing for a new one.
+/// Something that `altar` has to do. `job` is the open chat, or nothing for a new one.
 @derive(std.Json, Eq)
 priv struct Order {
     priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
@@ -58,7 +58,7 @@ priv fn is_job(id: str) -> bool {
     true
 }
 
-/// The arguments for `foundry`, or nothing if the order makes no sense.
+/// The arguments for `altar`, or nothing if the order makes no sense.
 priv fn order_args(o: Order) -> Option<Vec<str>> {
     match o.verb {
         "agents" => return .Some(["agents"])
@@ -163,7 +163,7 @@ priv fn line_up(mut s: Desk) {
     if !same { s.parts = [Part { id: id.clone() } for id in ids]; s.grown += 1 }
 }
 
-test "an order becomes the arguments of foundry, and nonsense becomes nothing" {
+test "an order becomes the arguments of altar, and nonsense becomes nothing" {
     let o = Order { verb: "run", text: "--help me", repo: "/p", budget: "2", minutes: "30" }
     assert order_args(o) == Option.Some(["run"," --help me","--budget","2","--minutes","30","--repo","/p"])
     o.job = "aB3"

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Lets the tailnet in to foundry-web where `tailscale serve` can't be used, since that may need root.
+"""Lets the tailnet in to altar-web where `tailscale serve` can't be used, since that may need root.
 
-usage: door.py PORT FOUNDRY_WEB_PORT
+usage: door.py PORT ALTAR_WEB_PORT
 
 It listens on this machine's tailnet address only, asks Tailscale who each connection comes from, and
-passes that on the way `tailscale serve` does. foundry-web decides who may come in.
+passes that on the way `tailscale serve` does. altar-web decides who may come in.
 """
 import http.client
 import json
@@ -67,7 +67,7 @@ class Door(BaseHTTPRequestHandler):
             answer = inside.getresponse()
             data = answer.read()
         except (OSError, http.client.HTTPException):
-            return self.refuse(502, "foundry-web does not answer.")
+            return self.refuse(502, "altar-web does not answer.")
         finally:
             inside.close()
         self.send_response_only(answer.status, answer.reason)

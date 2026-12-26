@@ -40,7 +40,7 @@ priv fn align(old: str, new: str) -> Vec<Pair> {
     rows
 }
 
-/// Reads what `foundry diff --whole` prints: a patch whose context is the whole file.
+/// Reads what `altar diff --whole` prints: a patch whose context is the whole file.
 priv fn read_files(text: str) -> Vec<FileDiff> {
     let out: Vec<FileDiff> = []
     let inside = false

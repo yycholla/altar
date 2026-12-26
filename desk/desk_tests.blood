@@ -1,12 +1,12 @@
 namespace desk
 
-/// A desk with one open job, and no foundry behind it.
+/// A desk with one open job, and no altar behind it.
 priv fn bench(status: str, outcome: str) -> Desk {
     let job = Job { id: "a", repo: "/p/thing", base: "0123456789ab", task: "Add a thing\nand test it", status: status.clone(),
-        why: "", branch: "foundry/a", commit: "", cost_usd: 0.1, turns: 2, into: "main", outcome: outcome.clone() }
+        why: "", branch: "altar/a", commit: "", cost_usd: 0.1, turns: 2, into: "main", outcome: outcome.clone() }
     job.asks.push("package.blood changed")
     let stage = stage_of(job,true)
-    let s = Desk { state: "/nonexistent", program: "/nonexistent/foundry", rows: [Row { job, stage }], open: "a" }
+    let s = Desk { state: "/nonexistent", program: "/nonexistent/altar", rows: [Row { job, stage }], open: "a" }
     s.settings = blank_settings("/p")
     s.settings[BRANCH].set("main")
     s
@@ -36,7 +36,7 @@ test "only a job that may merge offers it, and it asks once more" {
     }
 }
 
-test "a message that foundry did not take stays in its field" {
+test "a message that altar did not take stays in its field" {
     provide { std.sys.Host } {
         let s = bench("running","")
         s.draft = lay("Use tabs",s.cols)

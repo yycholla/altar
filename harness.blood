@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 // What differs between the programs that can do the work. Nothing here does I/O.
 
@@ -117,11 +117,11 @@ pub struct Talk {
 pub fn greeting(a: Agent) -> str {
     if a.harness != .Codex { return "" }
     let hello = object([
-        ("clientInfo", "{\"name\":\"foundry\",\"version\":\"0.1.0\"}"),
+        ("clientInfo", "{\"name\":\"altar\",\"version\":\"0.1.0\"}"),
         // The whole text follows each of these anyway.
         ("capabilities", "{\"optOutNotificationMethods\":[\"item/agentMessage/delta\",\"item/commandExecution/outputDelta\",\"item/fileChange/outputDelta\",\"item/reasoning/textDelta\",\"item/reasoning/summaryTextDelta\"]}"),
     ])
-    // foundry's own sandbox stands around all of it.
+    // altar's own sandbox stands around all of it.
     let start: Vec<(str, str)> = [("cwd", "\"/work\""), ("approvalPolicy", "\"never\""), ("sandbox", "\"danger-full-access\""), ("ephemeral", "true")]
     if !a.model.is_empty() { start.push(("model", quoted(a.model))) }
     if a.fast { start.push(("serviceTier", "\"priority\"")) }
@@ -271,7 +271,7 @@ priv fn strings(v: std.json.Value, key: str) -> Vec<str> {
 pub fn Harness.model_question(h: Harness) -> str {
     match h {
         .Claude => "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n"
-        .Codex => "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"foundry\",\"version\":\"0.1.0\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"model/list\",\"params\":{}}\n"
+        .Codex => "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"altar\",\"version\":\"0.1.0\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"model/list\",\"params\":{}}\n"
         .Pi => "{\"id\":\"models\",\"type\":\"get_available_models\"}\n"
     }
 }

@@ -247,7 +247,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
     let detail = match r.stage {
         .Ready => "It passed every rule of the gate.", .Ask => "Nothing failed, but you have to approve this:\n${listed(j.asks)}"
         .Refused => "The gate refused the commit:\n${listed(j.fails)}", .Merged => "${j.into} has this change now."
-        .Unchanged => "The agent left the files as they were.", .Lost => "foundry ended before the agent did. Its changes are gone."
+        .Unchanged => "The agent left the files as they were.", .Lost => "altar ended before the agent did. Its changes are gone."
         .Unjudged => "There is no verdict, so it can't merge.", .Stopped => "You stopped the agent. Its changes are gone."
         _ => head(plain(j.why),6)
     }
@@ -457,7 +457,7 @@ priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             if room == 0 { break }
             v.col("file$i",ui.Box {}) { mut v => room -= file_view(s,s.files[i],room,main-side*2.0,mut v) }
         }
-        if room == 0 { prose(mut v,"rest","This is not all of it. Read the rest with: foundry diff ${r.job.id}",grey(140)) }
+        if room == 0 { prose(mut v,"rest","This is not all of it. Read the rest with: altar diff ${r.job.id}",grey(140)) }
     }
 }
 

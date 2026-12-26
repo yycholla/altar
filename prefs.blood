@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 // What a person wants unless they say otherwise. `run` and the desk start from it.
 
@@ -71,9 +71,16 @@ pub fn fast_of(text: str) -> bool fails { Broken } {
     match text { "fast" => true, "normal" | "default" => false, _ => fail Broken { why: "the speed is normal or fast, not \"$text\"" } }
 }
 
-priv fn prefs_path() -> str needs { std.sys.Env } fails { Broken } {
+/// The folder of altar in `root`. It is the one from when altar was called foundry, as long as
+/// only that is there.
+pub fn own_folder(root: str) -> str needs { std.sys.Fs } {
+    let old = "$root/foundry"
+    if !(std.sys.Fs.exists("$root/altar") ?? false) && (std.sys.Fs.exists(old) ?? false) { old } else { "$root/altar" }
+}
+
+priv fn prefs_path() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken } {
     let .Some(root) = std.sys.config_dir() else { fail Broken { why: "there is no config folder" } }
-    "$root/foundry/settings.json"
+    "${own_folder(root)}/settings.json"
 }
 
 /// A file with a mistake is an error, because it would otherwise be written over.
