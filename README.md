@@ -331,3 +331,11 @@ Altar accepts the old `---foundry---` task marker and reads `foundry.json` when 
 ## Delivery outcomes
 
 Use `altar delivery JOB delivered --reason "Staging smoke passed"` after a merge. The other outcomes are `failed` and `reverted`. This records an operator report with its time and evidence. It never deploys or changes a Git ref. The desk gate retains the full history. Project metrics count the latest report per merged job, with missing reports listed as `unreported`.
+
+## Local releases
+
+For a merged single-executable Blood project, `altar release JOB VERSION` reruns the gate on the exact integrated commit and its original base. Altar compares the result to the evidence recorded at merge. It refuses changed evidence, a moved target branch, a reported revert, a duplicate version or a legacy job without the merge snapshot. Rejudging cannot replace the merge snapshot.
+
+The command builds offline in a fresh sandbox and prints the versioned directory under the Altar state folder. It contains the program, package manifest, lockfile if present, ELF dynamic dependency information, SHA-256 checksums and provenance linking the artifact to its job, commit, base and toolchain. The bundle omits the prompt, acceptance scripts and operator credentials. This supports Linux ELF executables with a root package and a default entry point. Multi-program installations such as Altar's own desk and web assets need separate packaging.
+
+Use `tools/install-release PREFIX --bundle DIRECTORY` for a trusted local bundle. The installer requires Python 3.11 or newer. It verifies checksums before switching `PREFIX/current/program`. Reinstalling the same bundle preserves the prior version. `tools/install-release PREFIX --rollback` restores the previous installation. Checksums detect corruption. They do not authenticate a publisher. Neither command starts the installed program or deploys to a service.

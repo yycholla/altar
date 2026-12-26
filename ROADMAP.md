@@ -17,6 +17,8 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 - Project metrics cover attempts, first verdicts, repairs, follow-ups, reported spend per merge, approvals, review time, verdict changes and proof counts. Project settings show a summary. The gate and metrics flag inconsistent reruns of individual checks and tests. Operator-reported deliveries, failures and reverts appear in gate history and project totals.
 
+- Local releases validate the integrated branch against merge evidence, build a versioned Linux executable and inventory its dependencies. Installation and rollback have disposable smoke tests. Multi-artifact bundles, desk release controls and deployment adapters remain open.
+
 ## Delivery order
 
 1. **Trustworthy merge.** Require the latest valid verdict for the exact commit, base, toolchain and rules. Refuse stale, malformed or failed evidence. Bind approvals to the reviewed findings. Record the operator, time and reason. Test repeated judgments and concurrent decisions.

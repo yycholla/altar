@@ -4,6 +4,7 @@ namespace altar
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub merge_verdict: Option<Verdict> = .None,
     pub deliveries: Vec<Delivery> = [],
     pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
     pub first_outcome: str = "", pub first_judged_at: u64 = 0,
@@ -362,6 +363,7 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
             j.approval_reason = if reason.trim().is_empty() { std.text.join(v.asks, "; ") } else { reason.clone() }
         }
         j.merged_by = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+        j.merge_verdict = .Some(v.clone())
         advance(j, target)?
         j.merged_at = now()
         j.status = "merged"

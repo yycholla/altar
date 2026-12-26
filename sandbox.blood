@@ -57,3 +57,12 @@ pub fn boxed(tools: Tools, source: str, args: Vec<str>) -> std.sys.Command {
     c.timeout_ns = LIMIT_NS
     c
 }
+
+/// A release build can export files only into its own disposable output directory.
+pub fn release_box(tools: Tools, source: str, output: str) -> std.sys.Command {
+    let c = std.sys.command("/usr/bin/bwrap")
+    c.args = walls(tools)
+    for a in ["--setenv", "BLOOD_DB", "/tmp/store", "--ro-bind", source.clone(), "/work", "--tmpfs", "/work/.blood", "--bind", output.clone(), "/out", "--chdir", "/work", "blood", "build", "-o", "/out/program"] { c.args.push(a.clone()) }
+    c.timeout_ns = LIMIT_NS
+    c
+}
