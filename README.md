@@ -38,6 +38,31 @@ tools/prepare-desk-cache --offline
 | 4 | `status` only: no verdict counts for this commit and base |
 | 5 | `run` only: the agent failed or changed nothing, so there is no commit |
 
+## Install and update the CLI
+
+After building, choose one destination. The default matches the user services in `tools/systemd`.
+
+```sh
+./altar install                       # ~/.local/bin/altar
+./altar install --system              # /usr/local/bin/altar, needs write access
+./altar install --bin-dir /opt/bin    # a directory you choose
+```
+
+Altar prints an `export PATH` command if your shell would miss the new executable or find a different one first. Run it in your shell and add it to your shell profile if you want it to persist. Altar leaves shell files alone.
+
+To update, build a trusted checkout and use either command below. Repeat `--system` or `--bin-dir DIR` if you used it at installation.
+
+```sh
+blood build altar.main -o altar
+altar update --from ./altar          # run the installed CLI
+# Or run the new build directly
+./altar update
+```
+
+Without `--from`, the source is always the running executable. Running the installed copy again reports that it is already installed. There is no network lookup. Use only trusted builds because the installer runs the staged CLI to check it before switching files. A failed check leaves the old executable in place. Existing symlinks and executables without the Altar installer marker are refused. Move a manually installed older copy aside before the first install.
+
+This installs only the Linux CLI and requires Python 3. For the desk, web app and verified bundles, see [Local releases](#local-releases). Run `tests/cli-install.sh` after building to exercise installation and updates in a temporary home.
+
 ## Running an agent
 
 `run` needs `socat` and one of these programs, which `altar agents` lists with their models and what is wrong with them:

@@ -3,6 +3,11 @@ namespace altar
 priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
     if companion(a.verb) { return launch_companion(a)? }
     if a.verb == "setup" { setup_web(a.setup)?; return 0 }
+    if a.verb == "help" { std.sys.Stdio.write_out(USAGE)?; return 0 }
+    if a.verb == "install" || a.verb == "update" {
+        std.sys.Stdio.write_out(install_cli(a)?)?
+        return 0
+    }
     if a.verb == "recipe" { std.sys.Stdio.write_out(POSTGRES_RECIPE)?; return 0 }
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }

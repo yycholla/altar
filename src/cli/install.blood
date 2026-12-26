@@ -1,0 +1,103 @@
+namespace altar
+
+priv fn parse_install(argv: Vec<str>) -> Option<CliArguments> {
+    if argv.len() == 2 && argv[1] == "--help" { return .Some(CliArguments { verb: "help" }) }
+    let a = CliArguments { verb: argv[0].clone() }
+    let i: u64 = 1
+    while i < argv.len() {
+        let flag = argv[i].clone()
+        i += 1
+        if flag == "--system" && !a.system && a.bin_dir.is_empty() {
+            a.system = true
+            continue
+        }
+        let .Some(value) = argv.get_cloned(i) else { return .None }
+        if value.trim().is_empty() || value.starts_with("-") { return .None }
+        if flag == "--bin-dir" && !a.system && a.bin_dir.is_empty() {
+            a.bin_dir = value
+        } else if flag == "--from" && a.verb == "update" && a.update_from.is_empty() {
+            a.update_from = value
+        } else { return .None }
+        i += 1
+    }
+    .Some(a)
+}
+
+/// Keep the marker stable across builds. It prevents accidental replacement of
+/// unrelated executables, but only the operator can establish trust in a build.
+priv const INSTALL_CLI: str = r#"
+import fcntl, hashlib, os, shlex, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+def fingerprint(path):
+    if not path.is_file() or not os.access(path, os.X_OK):
+        sys.exit(f'Expected executable file {path}')
+    with path.open('rb') as f:
+        data = f.read()
+    if not data.startswith(b'\x7fELF') or b'altar-cli-install-v1' not in data:
+        sys.exit(f'Expected an Altar CLI build at {path}')
+    return hashlib.sha256(data).digest()
+
+def install(action, directory, source):
+    folder = Path(directory).absolute()
+    if os.pathsep in str(folder):
+        sys.exit(f'Cannot put {folder} on PATH because it contains {os.pathsep!r}')
+    target = folder / 'altar'
+    if action == 'install':
+        folder.mkdir(parents=True, exist_ok=True)
+    elif not folder.is_dir():
+        sys.exit(f'No installation at {target}. Run altar install first.')
+    lock = os.open(folder, os.O_DIRECTORY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if target.is_symlink():
+        sys.exit(f'Refusing to replace symlink {target}')
+    current = fingerprint(target) if target.exists() else None
+    if action == 'update' and not current:
+        sys.exit(f'No installation at {target}. Run altar install first.')
+    desired = fingerprint(Path(source))
+    if current == desired:
+        print(f'Already installed at {target}')
+    else:
+        if current and action == 'install':
+            sys.exit(f'Already installed at {target}. Use altar update.')
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            stage = Path(tmp) / 'altar'
+            shutil.copyfile(source, stage)
+            stage.chmod(0o755)
+            if fingerprint(stage) != desired:
+                sys.exit('Build changed during copy')
+            check = subprocess.run([stage, '--help'], capture_output=True, timeout=10)
+            if check.returncode or b'altar update' not in check.stdout:
+                sys.exit('Altar CLI smoke test failed')
+            if current:
+                os.replace(stage, target)
+            else:
+                os.link(stage, target)
+        print(('Updated' if current else 'Installed') + f' {target}')
+    found = shutil.which('altar')
+    if not found or not target.samefile(found):
+        print(f'To use this build first on PATH, run: export PATH={shlex.quote(str(folder))}:"$PATH"')
+
+try:
+    install(*sys.argv[1:])
+except (OSError, subprocess.SubprocessError) as error:
+    sys.exit(str(error))
+"#
+
+priv fn install_dir(a: CliArguments) -> str needs { std.sys.Env } fails { Broken } {
+    if a.system { "/usr/local/bin" } else if !a.bin_dir.is_empty() { a.bin_dir.clone() } else {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if !home.starts_with("/") { fail Broken { why: "set an absolute HOME or use --bin-dir" } }
+        "$home/.local/bin"
+    }
+}
+
+priv fn install_cli(a: CliArguments) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let dir = install_dir(a)?
+    let source = if a.update_from.is_empty() { "/proc/${std.sys.Process.pid()}/exe" } else { a.update_from.clone() }
+    let cmd = std.sys.command("/usr/bin/python3")
+    cmd.args = ["-I", "-c", INSTALL_CLI, a.verb.clone(), dir, source]
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) { fail Broken { why: out.stderr.trim().clone() } }
+    out.stdout
+}
