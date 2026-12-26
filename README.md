@@ -96,6 +96,8 @@ Give at least one automated check or manual review item. Each path names a repos
 
 The agent gets the descriptions and scope. Foundry saves the specification before starting the job. Each automated check must run, must block on failure and cannot request extra host reads. Checks run independently in offline sandboxes. Write assertions directly in the check to keep them independent of scripts the agent can edit. Manual items require approval. Keep secrets out of specifications.
 
+Set `"independent_review": true` in the specification for a fresh session of the same agent and model. It sees the candidate, diff, task and criteria in a separate sandbox. Foundry discards its edits and shows its report in the CLI and desk gate. An incomplete review stops publication of the branch. Review always requires human approval and cannot override failures. Both sessions share the time and dollar limits. Use a harness that reports spending (Claude or pi).
+
 Use `foundry gate COMMIT --spec FILE` and `foundry status COMMIT --spec FILE` for standalone judgments. The last verdict for a commit and base supersedes older ones. A different specification cannot authorize a merge. Rejudging and follow-ups before merge reuse the saved criteria. A new task after merge starts without them.
 
 ## Project defaults

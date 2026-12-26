@@ -4,6 +4,7 @@ namespace foundry
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Acceptance {
+    pub independent_review: bool = false,
     pub allow: Vec<str> = [], pub deny: Vec<str> = [],
     pub checks: Vec<Check> = [], pub review: Vec<str> = [],
 }
@@ -13,7 +14,7 @@ pub fn acceptance(text: str) -> Acceptance fails { Broken } {
     let a = std.json.decode<Acceptance>(text) catch {
         std.json.Bad { at, .. } => fail Broken { why: "invalid acceptance specification at byte $at" }
     }
-    if a.checks.is_empty() && a.review.is_empty() { fail Broken { why: "spec needs at least one check or review criterion" } }
+    if !a.independent_review && a.checks.is_empty() && a.review.is_empty() { fail Broken { why: "spec needs at least one check or review criterion" } }
     let names: Set<str> = Set.new()
     for c in a.checks {
         if !c.reads.is_empty() || !c.block || !c.skip.is_empty() { fail Broken { why: "acceptance checks must block, run and have no host reads" } }
@@ -50,6 +51,7 @@ pub fn judge_scope(a: Acceptance, changed: Vec<str>, mut f: Findings) {
             f.fails.push("outside task scope: $path")
         }
     }
+    if a.independent_review { f.asks.push("read the independent review before approving") }
     for item in a.review { f.asks.push("acceptance: $item") }
 }
 

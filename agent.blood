@@ -3,6 +3,7 @@ namespace foundry
 /// How to start the coding agent.
 pub struct Agent {
     pub max_log_bytes: u64 = 67_108_864, pub max_file_bytes: u64 = 0, pub max_address_bytes: u64 = 0,
+    pub stop_home: str = "",
     pub instructions: str = "",
     pub harness: Harness = .Claude,
     pub program: str,
@@ -114,7 +115,7 @@ priv fn listen(mut t: Talk, log: str, from: u64) -> u64 needs { std.sys.Fs } fai
 
 /// Passes `task` and then each message from the inbox to the agent. When it has answered them all
 /// its input closes, which ends it. Returns why it was cut short, if it was.
-priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str, stop_home: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let log = "$home/agent.jsonl"
     let opts = std.sys.SpawnOptions.piped()
     opts.stdin = .Pipe
@@ -135,7 +136,7 @@ priv fn converse(cmd: std.sys.Command, a: Agent, task: str, home: str) -> Option
             if excessive(log, a.max_log_bytes)? { cut = .Some("the agent exceeded its log limit"); break }
             read = listen(mut t, log, read)?
             if gone is .Some(_) { break }
-            if std.sys.Fs.exists("$home/stop")? { cut = .Some("you stopped the agent"); break }
+            if std.sys.Fs.exists("$stop_home/stop")? { cut = .Some("you stopped the agent"); break }
             if std.sys.Clock.now() - start > a.limit_ns { cut = .Some("the agent ran out of time"); break }
             // Claude Code keeps to its budget itself.
             if a.harness == .Pi && t.cost_usd > a.budget_usd { cut = .Some("the agent used up its budget"); break }
@@ -168,7 +169,7 @@ pub fn run_agent(tools: Tools, a: Agent, task: str, dir: str, home: str) -> Repl
     std.sys.write_text("$dir/hosts", "127.0.0.1 localhost $name\n")?
     if !a.login.is_empty() { std.sys.write_text("$dir/login", a.login)? }
     let tunnel = open_tunnel(a.host, dir)?
-    let ended = try converse(agent_box(tools, a, dir), a, task, home)
+    let ended = try converse(agent_box(tools, a, dir), a, task, home, if a.stop_home.is_empty() { home } else { a.stop_home })
     tunnel.abort()
     let cut = ended?
     let log = "$home/agent.jsonl"

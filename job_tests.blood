@@ -250,6 +250,13 @@ test "a follow-up goes on from the last files, and is judged from the first base
         tools.spec = r#"{"review":["preserve spelling"]}"#
         let one = foundry.run_job(repo, foundry.current_branch(repo)?, "First task", tools, agent, state)?
         assert one.status == "committed" && one.into == "main"
+        tools.spec = r#"{"independent_review":true}"#
+        let reviewed = foundry.run_job(repo, "main", "Check separately", tools, agent, state)?
+        assert reviewed.status == "committed" && reviewed.cost_usd == 0.5
+        assert reviewed.why.contains("Independent review:") && reviewed.turns == 6
+        assert foundry.git(repo, ["show", "${reviewed.commit}:a.txt"])?.lines().len() == 1
+        assert std.sys.Fs.read_text("$state/jobs/${reviewed.id}/review/agent.jsonl")?.contains("All done.")
+        tools.spec = one.spec.clone()
         let two = foundry.follow_job(one.id, "Second message", tools, agent, state)?
         assert two.status == "committed" && two.base == one.base && two.start == one.commit && two.into == "main"
         assert one.spec == tools.spec && two.spec == one.spec
