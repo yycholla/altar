@@ -501,7 +501,7 @@ A verdict names the commit, the base commit, the Blood version, root policy and 
 
 | Folder | Responsibilities |
 | --- | --- |
-| `src/cli/` | Command arguments, dispatch, image input and output formatting |
+| `src/cli/` | Command arguments, host API, dispatch, image input and output formatting |
 | `src/agents/` | Provider discovery, login, preferences, harness protocols and execution |
 | `src/jobs/` | Proposals, naming, job lifecycle and archiving |
 | `src/policy/` | Project checks, acceptance criteria, conventions and governance |
@@ -715,3 +715,61 @@ The initial thresholds are conservative defaults for diagnostics. Require five o
 A local lock serializes sweeps. The pilot reserves at most one attempt per hour across all projects and never repeats a job, commit, review round and test combination. An interrupted reservation stays consumed. The latest decisions and attempt receipts live in `$XDG_STATE_HOME/altar-pilot`. A passing diagnostic still leaves the failed gate in place. Diagnostic failures are reported in JSON. Execution errors exit nonzero.
 
 The optional `altar-pilot` user units use the same installation layout as verification. Enabling this timer opts into hourly execution with `--apply`. Remove the allowlist or disable the timer to stop new attempts.
+
+## Working across hosts with Rex
+
+Each endpoint serves one existing Blood repository. The machine running it owns the
+checkout, jobs, agent credentials, limits and package cache. Use a trusted Linux
+account with Python 3 and the usual Altar prerequisites. Rex must support Unix socket
+forwarding. No TCP listener, web desk or Tailscale login header is involved.
+
+On the machine doing the work, start the foreground service from the Altar checkout.
+It prints the project and current commit when ready. Use a different name per project.
+
+```sh
+tools/altar-host serve ~/Projects/thing --altar "$PWD/altar" --name thing --checks main
+tools/altar-host local --name thing info
+```
+
+From another machine, use the Rex host label and an existing session on that host.
+For example, with host `studio` and session `work`:
+
+```sh
+tools/altar-host rex studio work --name thing info
+tools/altar-host rex studio work --name thing jobs
+tools/altar-host rex studio work --name thing job JOB
+tools/altar-host rex studio work --name thing gate HEAD
+```
+
+- By default only `info`, `jobs` and `job` are available. Job details can contain private prompts and results.
+- `--checks BASE` enables standalone gates. Choose a trusted base on the server.
+  Both refs resolve there. Use a full commit ID for reproducibility. The verdict
+  includes both resolved IDs and does not replace saved merge evidence.
+- `--agents` enables `start MESSAGE`, `follow JOB MESSAGE`, `tell JOB MESSAGE` and
+  `stop JOB`. Start and follow can spend money and run the normal job gate, even
+  without standalone checks. They use the host's settings and wait for completion.
+  No method approves, merges, publishes, deploys or changes settings.
+
+The service checks the connecting Unix user and creates a mode 0600 socket in
+`~/.altar-host` (mode 0700). Use `--socket-dir` on both ends for another private
+directory. Every Rex client able to forward as this account shares its permissions.
+Rex session names select where to open a temporary tunnel and do not grant roles.
+Use separate accounts for different trust levels. Stop the service with Ctrl+C.
+
+Each call opens its own Rex forward and closes it afterwards. It reuses Rex's host
+configuration and authentication. A lost connection or client timeout (default two
+hours, configurable with `--timeout` in seconds) does not retry or cancel work.
+Check `jobs` and `job` before resubmitting. There is no automatic repository sync.
+
+### Host protocol v1
+
+`altar host DIR [--checks BASE] [--agents]` handles one JSON request on stdin.
+For example, `{"version":1,"method":"gate","commit":"HEAD"}` returns a JSON
+verdict on stdout with the normal Altar exit code. Methods use the fields
+`job`, `message` and `commit` as indicated by the command operands above.
+The socket carries one newline-terminated request per connection (64 KiB maximum)
+and one JSON line with `version`, `code`, `output` and `error` (16 MiB maximum).
+The client restores stdout, stderr and the exit code. Transport failures return 2.
+
+`tests/host.sh` exercises the built CLI with disposable repositories, a stub
+agent and, when installed, an isolated Rex server.
