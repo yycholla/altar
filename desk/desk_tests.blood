@@ -256,3 +256,45 @@ test "deployment orders use separate environment and version arguments" {
     o.key = "../prod"
     assert order_args(o) is .None
 }
+
+test "owners can submit inline comments and approve a manual item in the displayed round" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("committed","ask")
+        s.tab = 2
+        s.page = true
+        s.rows[0].job.commit = "0123456789ab"
+        s.rows[0].job.review_round = 3
+        s.rows[0].job.asks = ["acceptance: check docs"]
+        let book = ui.Scene.open<Action>(512,wide,3000.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let approve = main_id().child("gatea").child("page").child("accept0").child("accept")
+        s.can_publish = false
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(approve) is .None
+        s.can_publish = true
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(approve) is .Some(_)
+        book.input_with(mut s,.Activate { id: approve },draw,page_update)
+        assert s.order == Order { verb: "approve", job: "a", text: "acceptance: check docs", round: 3 }
+        settle(mut s,s.order.clone(),"")
+        s.tab = 1
+        let f = FileDiff { path: "lib.blood", old: ["a"], new: ["b"] }
+        f.rows = align(whole(f.old),whole(f.new))
+        s.files = [f]
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let file = main_id().child("changesa").child("file0")
+        let line = file.child(if wide > 500.0 { "row0" } else { "new0" })
+        assert book.rect_of(line) is .Some(_)
+        book.input_with(mut s,.Activate { id: line },draw,page_update)
+        assert s.anchor == "lib.blood" && s.at_line == 1
+        s.comment.set("Explain")
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let save = file.child("compose1").child("send").child("save")
+        book.input_with(mut s,.Activate { id: save },draw,page_update)
+        assert s.order == Order { verb: "comment", job: "a", key: "lib.blood", text: "Explain", line: 1, round: 3 }
+    }
+}
