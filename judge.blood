@@ -224,6 +224,7 @@ pub fn judge(e: Evidence) -> Findings {
         // Every other command stops at the same error, so repeating it would only add noise.
         f.fails.push("blood check: ${e.check.said()}")
     }
+    review_conventions(e, mut f)
     for p in e.changed { if p == GATE_FILE || guarded(p) || e.project.guards(p) { f.asks.push("$p changed") } }
     // The base's file counts for this commit, and the commit's for every later one.
     if e.next_project is .Some(text) && (try read_project(text)) is .Err(bad) { f.fails.push(bad.why.clone()) }

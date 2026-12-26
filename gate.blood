@@ -1,7 +1,7 @@
 namespace foundry
 
 /// Changes whenever the gate's rules do, so older verdicts stop counting.
-pub const RULES: u64 = 3
+pub const RULES: u64 = 4
 
 /// What a verdict is about. A verdict counts only while all of it still holds.
 @derive(Eq, std.Json)

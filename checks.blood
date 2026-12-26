@@ -22,6 +22,7 @@ pub struct Check {
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Project {
+    pub profiles: Vec<str> = [],
     pub checks: Vec<Check> = [],
     /// Files and folders that a person has to approve changes to.
     pub guard: Vec<str> = [],
@@ -36,6 +37,7 @@ pub fn read_project(text: str) -> Project fails { Broken } {
             fail Broken { why: "$GATE_FILE, line $line$place: expected $expected" }
         },
     }
+    valid_profiles(p.profiles)?
     let names: Set<str> = Set.new()
     for c in p.checks {
         if c.name.trim().is_empty() { fail Broken { why: "$GATE_FILE: a check has no name" } }

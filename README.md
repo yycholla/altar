@@ -102,6 +102,36 @@ Run `./foundry policy --repo .` to see the selected base commit, root rules, pro
 
 Time and budget ceilings reject larger requests before work starts. The budget ceiling limits the requested amount. Actual spending still depends on the agent's budget support, and Codex has no dollar limit. Keep secrets out of settings and policy. Foundry sends instructions to the agent and saves the root policy with the verdict.
 
+## Engineering profiles
+
+Select one or more profiles in the base commit's `foundry.json`, for example `{"profiles":["cli","server"]}`. An empty list preserves the existing project checks. A root policy can require profiles everywhere and supply additional checks for projects that opt in.
+
+```json
+{
+  "profiles": ["library"],
+  "bundles": [
+    {
+      "name": "server",
+      "guard": ["schema"],
+      "checks": [{"name": "service smoke test", "run": "scripts/smoke"}]
+    }
+  ]
+}
+```
+
+Every profile requests review for changed or removed public signatures in Blood's map and changes to common native source, header and library files. The map does not include full contract bodies. Every executable profile also requires a successful `blood build` of the default entry point and an executable output. Selecting several profiles triggers that build once. Use project checks for additional build targets and platform-specific packaging.
+
+| Profile | Additional guarded paths |
+|---|---|
+| library | None. No executable required. |
+| cli | `completions`, `man` |
+| server | `migrations`, `deploy` |
+| desktop | `assets`, `packaging` |
+| compiler | `fixtures`, `golden`, `diagnostics` |
+| verifier | `certify.blood`, `replay.blood`, `tools` |
+
+A bundle adds mandatory checks and guards when its profile is selected. A project cannot remove root profiles or replace checks of the same name. Use `foundry policy` to inspect the result before starting a job. As with other checks, guard scripts that affect how the result is judged.
+
 ## Refreshing a verdict
 
 Merge checks the current verdict against the job and refuses changed findings or an expired verdict. Earlier versions' jobs need a fresh judgment. Choose *Rejudge* or run the following commands.

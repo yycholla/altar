@@ -145,3 +145,26 @@ test "a check that fails stops the merge, asks, or was not run" {
     foundry.judge_checks(p, [], mut g)
     assert g.passed.is_empty() && g.fails.len() == 2
 }
+
+test "profiles combine mandatory rules once and reject shadowing" {
+    let cli = foundry.Project { profiles: ["cli", "server"] }
+    let root = foundry.Policy { profiles: ["cli"], bundles: [foundry.Bundle { name: "server", checks: [foundry.Check { name: "load", run: "test -f load" }] }] }
+    let p = foundry.combine(root, cli)?
+    assert p.checks.len() == 2 && p.checks[0].name == "entry build" && p.checks[1].name == "load"
+    assert p.guards("migrations/a") && p.guards("man/tool")
+    assert foundry.combine(root, foundry.Project {})?.checks.len() == 1
+    assert (try foundry.read_project(r#"{"profiles":["typo"]}"#)) is .Err(_)
+    assert (try foundry.read_project(r#"{"profiles":["cli","cli"]}"#)) is .Err(_)
+    cli.checks = [foundry.Check { name: "entry build", run: "true" }]
+    assert (try foundry.combine(root, cli)) is .Err(_)
+}
+
+test "a library asks about changed public signatures and native code" {
+    let e = clean()
+    e.project = foundry.combine(foundry.Policy {}, foundry.Project { profiles: ["library"] })?
+    assert e.project.checks.is_empty()
+    e.changed = ["native.c"]
+    e.base_map = answer(0, r#"{"sigs":[{"name":"app.f","visibility":"pub","file":"app/a.blood","sig":"pub fn f()"}]}"#)
+    e.map = answer(0, r#"{"sigs":[{"name":"app.f","visibility":"pub","file":"app/a.blood","sig":"pub fn f(a: u64)"}]}"#)
+    assert foundry.judge(e).asks == ["native code changed: native.c", "public signature removed or changed: app.f"]
+}

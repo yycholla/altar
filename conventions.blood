@@ -1,0 +1,74 @@
+namespace foundry
+
+/// Local additions to the built-in conventions for one kind of project.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Bundle { pub name: str, pub checks: Vec<Check> = [], pub guard: Vec<str> = [] }
+
+priv const PROFILES: Vec<str> = ["library", "cli", "server", "desktop", "compiler", "verifier"]
+
+pub fn valid_profiles(names: Vec<str>) fails { Broken } {
+    let seen: Set<str> = Set.new()
+    for name in names {
+        if !PROFILES.contains(name) { fail Broken { why: "unknown profile: $name" } }
+        if !seen.insert(name.clone()) { fail Broken { why: "duplicate profile: $name" } }
+    }
+}
+
+pub fn conventions(mut p: Project, root: Policy, local: Project) fails { Broken } {
+    valid_profiles(root.profiles)?
+    valid_profiles([b.name.clone() for b in root.bundles])?
+    p.profiles = root.profiles.clone()
+    for name in local.profiles { if !p.profiles.contains(name) { p.profiles.push(name.clone()) } }
+    let executable = false
+    for name in p.profiles {
+        if name != "library" { executable = true }
+        let paths: Vec<str> = match name {
+            "cli" => ["completions", "man"],
+            "server" => ["migrations", "deploy"],
+            "desktop" => ["assets", "packaging"],
+            "compiler" => ["fixtures", "golden", "diagnostics"],
+            "verifier" => ["certify.blood", "replay.blood", "tools"],
+            _ => [],
+        }
+        for path in paths { p.guard.push(path.clone()) }
+    }
+    if executable { p.checks.push(Check { name: "entry build", run: "blood build -o /tmp/program && test -x /tmp/program" }) }
+    for b in root.bundles {
+        mandatory(b.checks)?
+        let _ = read_project(std.json.encode(Project { checks: b.checks.clone(), guard: b.guard.clone() }))?
+        if !p.profiles.contains(b.name) { continue }
+        for c in b.checks { p.checks.push(c.clone()) }
+        for g in b.guard { p.guard.push(g.clone()) }
+    }
+}
+
+@derive(std.Json)
+priv struct Signature { priv name: str, priv sig: str, priv visibility: str }
+@derive(std.Json)
+priv struct Surface { priv sigs: Vec<Signature> }
+
+priv fn public_signatures(r: Run) -> Option<Vec<Signature>> {
+    if !r.ok() { return .None }
+    let .Ok(v) = try std.json.decode<Surface>(r.out) else { return .None }
+    .Some(v.sigs.filter { s => s.visibility == "pub" })
+}
+
+/// Compare the public surface that Blood actually reports, including declared requirements.
+pub fn review_conventions(e: Evidence, mut f: Findings) {
+    if e.project.profiles.is_empty() { return }
+    for path in e.changed {
+        if e.project.guards(path) { continue }
+        for suffix in [".c", ".h", ".cc", ".cpp", ".hpp", ".so", ".a", ".S"] {
+            if path.ends_with(suffix) { f.asks.push("native code changed: $path"); break }
+        }
+    }
+    if !e.check.ok() { return }
+    let .Some(now) = public_signatures(e.map) else { f.fails.push("cannot compare public signatures"); return }
+    let .Some(before) = public_signatures(e.base_map) else { f.asks.push("cannot compare the base's public signatures"); return }
+    let current: Set<str> = Set.new()
+    for s in now { current.insert("${s.name} ${s.sig}") }
+    for s in before {
+        if !current.contains("${s.name} ${s.sig}") { f.asks.push("public signature removed or changed: ${s.name}") }
+    }
+}
