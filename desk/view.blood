@@ -657,6 +657,10 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
                 setting_field(s,BRANCH,width,mut v)
                 project_policy(s,width,mut v)
             }
+            if s.scope.is_empty() {
+                v.row("compare",ui.Box {}) { mut v => action(mut v,s.print,"show","Compare projects",false,.Dashboard) }
+                if !s.quality.is_empty() { prose(mut v,"dashboard",s.quality,grey(200)) }
+            }
             section(mut v,s.print,"who","Who writes the code",width)
             let names = ["claude","codex","pi"]
             if tight { v.col("agents",ui.Box { gap: 8.0 }) { mut v => for name in names { agent_card(s,name,width,mut v) } } }

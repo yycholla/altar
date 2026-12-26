@@ -8,6 +8,7 @@ if ! getent passwd "$(id -u)" >/dev/null; then
     bwrap --dev-bind / / --ro-bind "$passwd" /etc/passwd -- "$0"
     exit
 fi
+tests/dashboard.sh
 tests/conventions.sh
 tests/referee.sh
 tests/governance.sh

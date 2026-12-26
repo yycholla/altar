@@ -3,6 +3,7 @@ namespace altar
 /// A local snapshot for one repository. Missing historical observations stay out of denominators.
 @derive(std.Json)
 pub struct Metrics {
+    pub clusters: Vec<FailureCount> = [], pub delivery_weeks: Vec<DeliveryWeek> = [],
     pub weeks: Vec<Cohort> = [], pub costs: Vec<Cohort> = [], pub failures: Vec<FailureCount> = [], pub actions: Vec<str> = [],
     pub unstable: Vec<str> = [],
     pub repo: str, pub attempts: u64 = 0, pub repairs: u64 = 0, pub follow_ups: u64 = 0,
@@ -149,4 +150,23 @@ test "only comparable reruns identify unstable checks and tests" {
     r.rules[0].state = "skip"
     r.tests[0].state = "gone"
     assert observations(r).is_empty()
+}
+
+pub fn dashboard(state: str) -> Vec<Metrics> needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+    let projects: Vec<Metrics> = []
+    if !std.sys.Fs.exists("$state/jobs")? { return projects }
+    for entry in std.sys.Fs.list("$state/jobs")? {
+        if !std.sys.Fs.exists("$state/jobs/${entry.name}/job.json")? { continue }
+        let j = load_job(state,entry.name)?
+        if j.working() { continue }
+        if !projects.any({ p => p.repo == j.repo }) { projects.push(Metrics { repo: j.repo.clone() }) }
+        for p in mut projects { if p.repo == j.repo { p.include(j); break } }
+    }
+    for p in mut projects {
+        p.unstable.sort()
+        recommendations(mut p)
+        if p.merged > 0 { p.reported_usd_per_merge = .Some(p.reported_usd / p.merged.to_f64()) }
+    }
+    projects.sort_by() { a,b => std.text.cmp(a.repo,b.repo) }
+    projects
 }

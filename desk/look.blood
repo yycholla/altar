@@ -66,6 +66,7 @@ priv fn is_job(id: str) -> bool {
 priv fn order_args(o: Order) -> Option<Vec<str>> {
     match o.verb {
         "policy" | "compliance" | "metrics" => return if o.repo.starts_with("/") { .Some([o.verb.clone(),"--repo",o.repo.clone()]) } else { .None }
+        "dashboard" => return .Some(["dashboard"])
         "agents" => return .Some(["agents"])
         "set" => {
             if o.key.is_empty() || o.key.starts_with("-") { return .None }

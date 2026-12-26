@@ -26,6 +26,7 @@ priv fn Cohort.add_job(mut c: Cohort, j: Job) {
 }
 
 pub fn analyze(mut m: Metrics, j: Job) {
+    history(mut m,j)
     if j.started > 0 {
         // Monday 00:00 UTC, with the first partial week clipped to the epoch.
         let week = (j.started + 259200) / 604800 * 604800
@@ -46,6 +47,7 @@ pub fn analyze(mut m: Metrics, j: Job) {
 }
 
 pub fn recommendations(mut m: Metrics) {
+    m.delivery_weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.weeks.sort_by() { a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
     m.failures.sort_by() { a,b => if a.attempts > b.attempts { .Less } else if a.attempts < b.attempts { .Greater } else { std.text.cmp(a.name,b.name) } }
     for f in m.failures {
@@ -69,4 +71,62 @@ test "quality reports order weeks, deduplicate failures and exclude unknown pric
     assert m.weeks.len() == 2 && m.weeks[0].start == 345600
     assert m.costs[0].mean_usd == .Some(0.5) && m.costs[0].priced == 1
     assert m.failures[0].attempts == 2 && m.actions.len() == 1
+}
+
+@derive(std.Json)
+pub struct DeliveryWeek {
+    pub start: u64, pub delivered: u64 = 0, pub failed: u64 = 0, pub reverted: u64 = 0,
+    pub lead_seconds: u64 = 0, pub timed: u64 = 0,
+}
+
+priv fn category(name: str) -> str {
+    if name.starts_with("test ") { return "tests" }
+    if name.starts_with("check acceptance: ") || name.starts_with("outside task scope") { return "acceptance" }
+    if name.contains("Assay") { return "proofs" }
+    if name.contains("benchmark") || name.contains("performance regression") { return "performance" }
+    if name.contains("dependency") || name.contains("forbidden call") { return "architecture" }
+    if name.contains("budget") || name.contains("limit") || name.contains("out of time") { return "resources" }
+    if name.starts_with("check ") { return "checks" }
+    "other"
+}
+
+priv fn history(mut m: Metrics, j: Job) {
+    let groups: Set<str> = Set.new()
+    let reasons = j.fails.clone()
+    for x in j.observed { if !x.passed { reasons.push(x.name.clone()) } }
+    if j.status == "failed" { reasons.push(j.why.clone()) }
+    for name in reasons {
+        let key = category(name)
+        if !groups.insert(key.clone()) { continue }
+        if !m.clusters.any({ f => f.name == key }) { m.clusters.push(FailureCount { name: key.clone() }) }
+        for f in mut m.clusters { if f.name == key { f.attempts += 1; break } }
+    }
+    if j.status != "merged" { return }
+    let first = true
+    for e in j.deliveries {
+        if e.at == 0 { continue }
+        let week = (e.at + 259200) / 604800 * 604800
+        let start = if week == 0 { 0u64 } else { week - 259200 }
+        if !m.delivery_weeks.any({ w => w.start == start }) { m.delivery_weeks.push(DeliveryWeek { start }) }
+        for w in mut m.delivery_weeks {
+            if w.start != start { continue }
+            if e.outcome == "delivered" {
+                w.delivered += 1
+                if first && j.merged_at > 0 && e.at >= j.merged_at { w.timed += 1; w.lead_seconds += e.at-j.merged_at }
+                first = false
+            } else if e.outcome == "failed" { w.failed += 1 }
+            else if e.outcome == "reverted" { w.reverted += 1 }
+            break
+        }
+    }
+}
+
+test "group failures once per attempt and count later reverts in their own week" {
+    let j = Job { id: "x", repo: "/p", base: "", branch: "", commit: "", task: "", status: "merged", why: "", cost_usd: 0.0, turns: 0, merged_at: 500000 }
+    j.fails = ["Assay one","Assay two"]
+    j.deliveries = [Delivery { outcome: "delivered", at: 500030, operator: "", reason: "" },Delivery { outcome: "reverted", at: 1500000, operator: "", reason: "" }]
+    let m = Metrics { repo: "/p" }
+    history(mut m,j)
+    assert m.clusters.len() == 1 && m.clusters[0].attempts == 1
+    assert m.delivery_weeks[0].lead_seconds == 30 && m.delivery_weeks[1].reverted == 1
 }
