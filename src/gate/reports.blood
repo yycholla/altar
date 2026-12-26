@@ -40,7 +40,7 @@ pub struct GateReport {
     pub wall_ms: Option<u64> = .None, pub timings: Vec<GateTime> = [], pub details: Vec<GateTime> = [],
     pub commit: str = "", pub base: str = "", pub blood: str = "",
     /// The process that works on it, and when that began and ended, in seconds since 1970.
-    pub pid: u64 = 0, pub began: u64 = 0, pub ended: u64 = 0,
+    pub pid: u64 = 0, pub owner: str = "", pub began: u64 = 0, pub ended: u64 = 0,
     /// Why the gate could not run to its end.
     pub trouble: str = "",
     pub rules: Vec<Rule> = [], pub tests: Vec<TestRun> = [],

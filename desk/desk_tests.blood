@@ -1148,3 +1148,41 @@ test "GitHub revisions bypass the local queue and respect remote state" {
         assert !mergeable(s,s.rows[0])
     }
 }
+
+/// The scope must be established before setsid forks. Task text is literal
+/// even when it contains environment references or options.
+test "service gate workers leave the web unit before detaching" {
+    let args: Vec<str> = ["implement","a","--criteria",r"keep ${HOME} --user"]
+    let c = background("/opt/my altar",args,true,"alice")
+    assert c.program == "/usr/bin/systemd-run"
+    assert c.args == ["--user","--scope","--quiet","--collect","--expand-environment=no","--","/usr/bin/setsid","-f",
+        "/usr/bin/env","ALTAR_OPERATOR=alice","/opt/my altar","implement","a","--criteria",r"keep ${HOME} --user"]
+    assert c.env.is_none() && c.stdout == .Null && c.stderr == .Null
+    let plain = background("/bin/altar",["judge","a"],false,"")
+    assert plain.program == "/usr/bin/setsid" && plain.args == ["-f","/bin/altar","judge","a"]
+}
+
+/// A restarted desk reads the worker identity from disk. A recycled PID
+/// must not keep an interrupted gate busy.
+test "a fresh desk recognizes a surviving gate worker" {
+    provide { std.sys.Host, Grammar } {
+        let t = std.r#test.TempDir.with_prefix("altar-desk-gate")?
+        defer t.close_quiet()
+        let state = t.path()
+        std.sys.Fs.make_dir_all("$state/jobs/a")?
+        let pid = std.sys.Process.pid().to_u64()
+        let r = Working { pid, owner: owner(pid), began: 1 }
+        assert !r.owner.is_empty()
+        let path = "$state/jobs/a/gate.json"
+        std.sys.write_text(path,std.json.encode(r))?
+        let w = Want { gate: "a" }
+        assert look(state,state,"",w).gating
+        r.ended = 2
+        std.sys.write_text(path,std.json.encode(r))?
+        assert !look(state,state,"",w).gating
+        r.ended = 0
+        r.owner = "old-boot"
+        std.sys.write_text(path,std.json.encode(r))?
+        assert !look(state,state,"",w).gating
+    }
+}
