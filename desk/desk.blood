@@ -1,6 +1,7 @@
 namespace desk
 
 priv enum Action {
+    SelectText(ui.Id,ui.InputEvent),
     Annotate(str,u64), Comment(ui.FieldChange), SaveComment, ApproveItem(str,u64), ToggleEvidence,
     AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
     ShowArchive, Archive, ClearWorktree, ToggleDefault(str,bool),
@@ -79,6 +80,7 @@ priv struct Kept { priv id: str, priv text: str }
 priv struct TargetPlan { priv summary: str = "", priv token: str = "" }
 
 priv struct Desk {
+    priv selection: Selection = Selection {}
     priv upstream: TargetPlan = TargetPlan {}
     priv archive: bool = false
     priv filter_repo: str = ""
@@ -364,8 +366,10 @@ priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
 /// The half of every message that only concerns the desk itself. What `altar` has to do comes
 /// back as an order, because a window runs it at once and a page sends it to its server.
 priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Option<Order> {
+    if !(msg is .SelectText(_,_)) && !(msg is .Beat(_)) { s.selection = Selection {} }
     let clear = msg is .ClearWorktree
     match move msg {
+        .SelectText(id,event) => s.selection.pending = .Some((id,move event))
         .Beat(_) => {}
         .AddCriterion => s.criteria.push(Criterion {})
         .DropCriterion => if !s.criteria.is_empty() { s.criteria.truncate(s.criteria.len()-1) }
@@ -586,6 +590,7 @@ priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs
 /// Runs after each message, with the layout still as it was before it. A chat that stood at its
 /// end stays there when it grows or the window changes, and one that was scrolled up stays put.
 priv fn follow(mut s: Desk, mut w: ui.Scene<Action>) {
+    select_text(mut s.selection,mut w)
     if !s.page && w.rect_of(main_id()) is .Some(r) { s.cols = letters(r.w) }
     if s.menu != NONE { for id in field_ids(s.menu) { if w.rect_of(id) is .Some(r) { s.spot = r } } }
     if s.tab != 0 || s.open.is_empty() { return }

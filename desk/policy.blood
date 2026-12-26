@@ -36,11 +36,11 @@ priv fn policy_checks(source: str, rules: Rules, mut lines: Vec<str>) {
 
 priv fn project_policy(s: Desk, width: f32, mut v: ui.View<Action>) {
     section(mut v,s.print,"policyTitle","Project overrides",width)
-    prose(mut v,"origin","Other fields inherit global defaults.",grey(160))
+    prose(s,mut v,"origin","Other fields inherit global defaults.",grey(160))
     for i in 0..s.prefs.overrides.len() {
         let o = s.prefs.overrides[i]
         if o.repo != s.scope { continue }
-        prose(mut v,"override$i","${o.key} · ${o.value}",grey(215))
+        prose(s,mut v,"override$i","${o.key} · ${o.value}",grey(215))
         v.row("restore$i",ui.Box {}) { mut v => action(mut v,s.print,"inherit","Use global default",false,.Inherit(o.key.clone())) }
     }
     v.text_field("instructions","Project instructions",s.instructions,ui.FieldSpec { h: .Fixed(38.0), style: field_style(mut v,14.0,s.instructions.value.is_empty()) }) { move change => .Instructions(move change) }
@@ -92,13 +92,13 @@ priv fn policy_view(s: Desk, p: PolicyView, width: f32, mut v: ui.View<Action>) 
         part(mut v,"exceptions","Skipped checks","")
         for i in 0..skipped.len() {
             v.col("skip$i",ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets.xy(10.0,10.0) }) { mut v =>
-                prose(mut v,"name",skipped[i].name,accent())
-                prose(mut v,"why",skipped[i].skip,grey(205))
+                prose(s,mut v,"name",skipped[i].name,accent())
+                prose(s,mut v,"why",skipped[i].skip,grey(205))
             }
         }
     }
     part(mut v,"checks","Gate checks","")
-    if e.checks.is_empty() { v.row("empty",ui.Box { pad: ui.Insets.xy(10.0,10.0) }) { mut v => prose(mut v,"text","Only the built-in gate checks apply.",grey(165)) } }
+    if e.checks.is_empty() { v.row("empty",ui.Box { pad: ui.Insets.xy(10.0,10.0) }) { mut v => prose(s,mut v,"text","Only the built-in gate checks apply.",grey(165)) } }
     let table = width >= 640.0
     if table && !e.checks.is_empty() { column_names(mut v,"",[("From",80.0),("Result",90.0),("Time limit",90.0),("",12.0)],16.0,10.0) }
     for i in 0..e.checks.len() {
@@ -122,8 +122,8 @@ priv fn policy_view(s: Desk, p: PolicyView, width: f32, mut v: ui.View<Action>) 
         v.on_click(.Fold(key))
         if out {
             v.col("run$i",ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 14.0 } }) { mut v =>
-                if !c.description.trim().is_empty() { prose(mut v,"description",c.description.trim(),grey(214)) }
-                block(mut v,"command",c.run,grey(222))
+                if !c.description.trim().is_empty() { prose(s,mut v,"description",c.description.trim(),grey(214)) }
+                block(s,mut v,"command",c.run,grey(222))
                 for j in 0..c.reads.len() { datum(mut v,"read$j",c.reads[j],"Read access",grey(170)) }
                 for j in 0..c.services.len() { datum(mut v,"service$j",c.services[j],"Service",grey(170)) }
             }
@@ -137,17 +137,17 @@ priv fn policy_view(s: Desk, p: PolicyView, width: f32, mut v: ui.View<Action>) 
     let wide = width >= 860.0 && (rules || !e.guard.is_empty())
     let half = if wide { (width-48.0)*0.5 } else { width }
     beside(mut v,"rest",wide) { mut v =>
-        if rules || !e.guard.is_empty() { rules_part(p,controls,rules,half,mut v) }
+        if rules || !e.guard.is_empty() { rules_part(s,p,controls,rules,half,mut v) }
         limits_part(r,half,mut v)
     }
     if !r.instructions.is_empty() {
         part(mut v,"instructions","Root instructions","")
         space_below(mut v)
-        v.row("body",ui.Box { w: .Fill, pad: ui.Insets.xy(10.0,6.0) }) { mut v => prose(mut v,"text",r.instructions,grey(205)) }
+        v.row("body",ui.Box { w: .Fill, pad: ui.Insets.xy(10.0,6.0) }) { mut v => prose(s,mut v,"text",r.instructions,grey(205)) }
     }
 }
 
-priv fn rules_part(p: PolicyView, controls: Vec<str>, rules: bool, width: f32, mut v: ui.View<Action>) {
+priv fn rules_part(s: Desk, p: PolicyView, controls: Vec<str>, rules: bool, width: f32, mut v: ui.View<Action>) {
     let r = p.root
     let e = p.effective
     v.col("left",ui.Box { w: .Fixed(width) }) { mut v =>
@@ -163,7 +163,7 @@ priv fn rules_part(p: PolicyView, controls: Vec<str>, rules: bool, width: f32, m
             if !r.referee_path.is_empty() { datum(mut v,"referee","Root referee","AnTT",grey(226)) }
             for i in 0..e.profiles.len() { datum(mut v,"profile$i","Profile ${e.profiles[i]}",origin(r.profiles,p.project.profiles,e.profiles[i]),grey(160)) }
             for i in 0..e.prove.len() { datum(mut v,"prove$i",e.prove[i],"Assay",grey(160)) }
-            for i in 0..controls.len() { v.row("control$i",ui.Box { w: .Fill, pad: ui.Insets.xy(10.0,6.0) }) { mut v => prose(mut v,"text",controls[i],grey(195)) } }
+            for i in 0..controls.len() { v.row("control$i",ui.Box { w: .Fill, pad: ui.Insets.xy(10.0,6.0) }) { mut v => prose(s,mut v,"text",controls[i],grey(195)) } }
         }
     }
 }
@@ -201,7 +201,7 @@ priv fn long_ago(now: u64, at: u64) -> str {
 }
 
 priv fn audit_view(s: Desk, a: AuditReport, width: f32, mut v: ui.View<Action>) {
-    if a.decisions.is_empty() { prose(mut v,"empty","No gate decisions recorded yet.",grey(185)); return }
+    if a.decisions.is_empty() { prose(s,mut v,"empty","No gate decisions recorded yet.",grey(185)); return }
     let total = a.passed+a.failed+a.review
     figures(mut v,[
         Fact { name: "Passed", value: "${a.passed}", note: "of ${plural(total,"decision")}" },

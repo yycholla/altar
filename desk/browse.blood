@@ -85,14 +85,14 @@ priv fn browse_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     }
     if here.note == GIT {
         v.row("why",ui.Box { pad: ui.Insets.xy((main-width)*0.5,6.0) }) { mut v =>
-            v.col("text",ui.Box { w: .Fixed(width) }) { mut v => prose(mut v,"text","${here.title} can't be added. It has no package.blood or workspace.blood at its top, and altar works on Blood projects only.",accent()) }
+            v.col("text",ui.Box { w: .Fixed(width) }) { mut v => prose(s,mut v,"text","${here.title} can't be added. It has no package.blood or workspace.blood at its top, and altar works on Blood projects only.",accent()) }
         }
     }
     v.scroll("in${here.value}",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,6.0) }) { mut v =>
         v.col("list",ui.Box { w: .Fixed(width) }) { mut v =>
-            if s.offers.len() == 1 { prose(mut v,"none",if here.note == SHUT { "This folder can't be read." } else { "There are no folders in here." },grey(130)) }
+            if s.offers.len() == 1 { prose(s,mut v,"none",if here.note == SHUT { "This folder can't be read." } else { "There are no folders in here." },grey(130)) }
             for i in 1..s.offers.len() { folder_line(s,s.offers[i],width,tall,mut v) }
-            if s.offers.len() > MOST_FOLDERS { prose(mut v,"more","Only the first $MOST_FOLDERS folders are shown.",grey(130)) }
+            if s.offers.len() > MOST_FOLDERS { prose(s,mut v,"more","Only the first $MOST_FOLDERS folders are shown.",grey(130)) }
         }
     }
     complaint(s,main,mut v)

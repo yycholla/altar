@@ -513,3 +513,85 @@ test "sync from the gate previews the upstream before rebasing" {
         assert s.starting && s.upstream.token.is_empty()
     }
 }
+
+/// Exercise the same input, layout hook and redraw cycle as the native window.
+test "dragging in a chat highlights and copies only the selected message text" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("running","")
+        s.parts = [Part { id: "a" }]
+        let book = ui.Scene.open<Action>(512,1360.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        let id = chat_id("a").child("thread").child("part0").child("task").child("bubble").child("text")
+        let .Some(a) = book.rect_of(id.child("line0")) else { assert false; return }
+        let .Some(b) = book.rect_of(id.child("line1")) else { assert false; return }
+        let events: Vec<ui.Input> = [
+            .Down { x: b.x+25.2, y: b.y+6.0 },
+            .Move { x: a.x+33.6, y: a.y+6.0 },
+            .Up { x: a.x+33.6, y: a.y+6.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } }
+        ]
+        for e in events {
+            book.input_with(mut s,e.clone(),draw,update)
+            follow(mut s,mut book)
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        }
+        assert book.clipboard == "a thing\nand" && book.clipboard_dirty
+        assert book.slab.v.decl.paints.len() == 2
+        assert draft_text(s.draft).is_empty()
+        book.input_with(mut s,.Key { key: .Escape },draw,update)
+        follow(mut s,mut book)
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        assert book.slab.v.decl.paints.is_empty()
+    }
+}
+
+/// Wrapping and UTF-8 must not introduce extra characters into a copied range.
+test "selecting across a soft wrap keeps spaces and whole UTF-8 characters" {
+    let sel = Selection {}
+    selection_line(mut sel,ui.ReadingLine { text: "café bleu", newline: true, font: ui.Font.sized(14.0,ui.FACE_USER), rect: ui.Rect { x: 0.0, y: 0.0, w: 43.0, h: 36.0 } })
+    assert sel.rows.len() == 2
+    let a = hit_text(sel,25.2,6.0)
+    let b = hit_text(sel,16.8,25.0)
+    assert sel.text[a..b] == "é bl"
+}
+
+priv fn sample_output(s: Desk, mut v: ui.View<Action>) {
+    block(s,mut v,"output","first\n\nlast",grey(220))
+}
+
+/// A plain click clears the highlight without overwriting the system clipboard.
+test "gate output copies blank lines and ignores copy after a plain click" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("running","")
+        let book = ui.Scene.open<Action>(128,400.0,300.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.MonoText {},sample_output)
+        let id = ui.key("output")
+        let .Some(a) = book.rect_of(id.child("line0")) else { assert false; return }
+        let .Some(b) = book.rect_of(id.child("line2")) else { assert false; return }
+        let events: Vec<ui.Input> = [
+            .Down { x: a.x, y: a.y+5.0 },
+            .Move { x: b.x+40.0, y: b.y+5.0 },
+            .Up { x: b.x+40.0, y: b.y+5.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } },
+            .Down { x: a.x, y: a.y+5.0 },
+            .Up { x: a.x, y: a.y+5.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }
+        ]
+        for i in 0..events.len() {
+            book.input_with(mut s,events[i].clone(),sample_output,update)
+            follow(mut s,mut book)
+            let _ = book.step_with(s,mut shell,ui.MonoText {},sample_output)
+            if i == 1 { assert book.slab.v.decl.paints.len() == 2 }
+            if i == 3 {
+                assert book.clipboard_dirty && book.clipboard == "first\n\nlast"
+                book.clipboard_dirty = false
+            }
+        }
+        assert !book.clipboard_dirty && book.clipboard == "first\n\nlast"
+        assert book.slab.v.decl.paints.is_empty()
+    }
+}

@@ -117,11 +117,14 @@ priv fn measure(main: f32) -> f32 { std.num.min(main-2.0*margin(main),860.0) }
 /// How many letters fit on a line of the message box.
 priv fn letters(main: f32) -> u64 { ((measure(main)-44.0)/LETTER).to_u64() }
 
-priv fn prose(mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
+priv fn prose(s: Desk, mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
     let lines = text.lines()
     let code = false
-    let block = v.style(ui.Style { bg: .Some(grey(17)), pad: ui.Insets.xy(10.0,1.0) })
+    // Keep the column's selection visible behind fenced code.
+    let selected = s.selection.id == v.scope_id().child(key) && s.selection.anchor != s.selection.caret
+    let block = v.style(ui.Style { bg: if selected { .None } else { .Some(grey(17)) }, pad: ui.Insets.xy(10.0,1.0) })
     v.col(key,ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        highlight(s,mut v)
         for i in 0..lines.len() {
             let l = lines[i]
             if l.trim().starts_with("```") { code = !code; continue }
@@ -132,6 +135,7 @@ priv fn prose(mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
             else { v.text_box("line$i",l,.Fill,.Hug,ink(mut v,14.0,color)) }
         }
     }
+    selectable(s,mut v,key)
 }
 
 /// The chats, newest first.
@@ -171,7 +175,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
         }
         v.scroll("chats",ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0,4.0) }) { mut v =>
             for i in visible { entry(s,s.rows[i],((wide-114.0)/8.4).to_u64(),mut v) }
-            if visible.is_empty() { v.row("none",ui.Box { pad: ui.Insets.xy(10.0,8.0) }) { mut v => prose(mut v,"text",if s.archive { "No archived chats." } else { "No chats in the inbox." },grey(130)) } }
+            if visible.is_empty() { v.row("none",ui.Box { pad: ui.Insets.xy(10.0,8.0) }) { mut v => prose(s,mut v,"text",if s.archive { "No archived chats." } else { "No chats in the inbox." },grey(130)) } }
         }
         let spent: f64 = 0.0
         for r in s.rows { if s.filter_repo.is_empty() || s.filter_repo == r.job.repo { spent += r.job.cost_usd } }
@@ -221,22 +225,22 @@ priv fn entry(s: Desk, r: Row, most: u64, mut v: ui.View<Action>) {
 }
 
 /// Text that the person wrote, on the right.
-priv fn bubble(mut v: ui.View<Action>, key: str, text: str, width: f32, waiting: bool) {
+priv fn bubble(s: Desk, mut v: ui.View<Action>, key: str, text: str, width: f32, waiting: bool) {
     let font = ui.Font.sized(14.0,ui.FACE_USER)
     let wide: f32 = 40.0
     for l in text.lines() { wide = std.num.max(wide,v.measure_text(l,font)+30.0) }
     let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(44,14,21,1.0)), pad: ui.Insets.xy(14.0,10.0) })
     v.col(key,ui.Box { align: .End, gap: 5.0 }) { mut v =>
-        v.col("bubble",ui.Box { w: .Fixed(std.num.min(wide,width*0.78)), style }) { mut v => prose(mut v,"text",text,grey(244)) }
+        v.col("bubble",ui.Box { w: .Fixed(std.num.min(wide,width*0.78)), style }) { mut v => prose(s,mut v,"text",text,grey(244)) }
         if waiting { v.text("wait","Not read yet",ink(mut v,12.0,grey(130))) }
     }
 }
 
 /// What the agent said, beside its picture.
-priv fn speech(mut v: ui.View<Action>, kit: PrintKit, key: str, text: str) {
+priv fn speech(s: Desk, mut v: ui.View<Action>, key: str, text: str) {
     v.row(key,ui.Box { gap: 14.0 }) { mut v =>
-        if kit.face.is_none() { v.rect("face",ui.Box { w: .Fixed(34.0), h: .Fixed(34.0) }) } else { v.image("face",ui.Size { w: 34.0, h: 34.0 },kit.face) }
-        v.col("words",ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: 7.0, bottom: 0.0 } }) { mut v => prose(mut v,"text",text,grey(226)) }
+        if s.print.face.is_none() { v.rect("face",ui.Box { w: .Fixed(34.0), h: .Fixed(34.0) }) } else { v.image("face",ui.Size { w: 34.0, h: 34.0 },s.print.face) }
+        v.col("words",ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: 7.0, bottom: 0.0 } }) { mut v => prose(s,mut v,"text",text,grey(226)) }
     }
 }
 
@@ -265,7 +269,11 @@ priv fn steps(s: Desk, key: str, events: Vec<Event>, from: u64, to: u64, width: 
                 let bad = e.kind == .Trouble
                 v.row("step$i",ui.Box { gap: 12.0, pad: ui.Insets.xy(8.0,1.0) }) { mut v =>
                     v.text_box("name",e.label,.Fixed(52.0),.Hug,ink(mut v,13.0,if bad { accent() } else { grey(130) }))
-                    v.text_box("text",if e.text.is_empty() { " " } else { e.text },.Fill,.Hug,ink(mut v,13.0,grey(if bad { 190 } else { 160 })))
+                    v.col("output",ui.Box { w: .Fill }) { mut v =>
+                        highlight(s,mut v)
+                        v.text_box("text",if e.text.is_empty() { " " } else { e.text },.Fill,.Hug,ink(mut v,13.0,grey(if bad { 190 } else { 160 })))
+                    }
+                    selectable(s,mut v,"output")
                 }
             }
         }
@@ -288,7 +296,7 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
         v.row("card",ui.Box { w: .Fill, style, pad: ui.Insets { left: 18.0, right: 1.0, top: 1.0, bottom: 1.0 } }) { mut v =>
             v.col("copy",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
                 v.text("stage",std.text.upper(r.stage.name()),ink(mut v,13.0,tone(r.stage)))
-                prose(mut v,"detail",detail,grey(201))
+                prose(s,mut v,"detail",detail,grey(201))
                 if j.changes is .Some(c) { v.text_box("size",change_summary(c),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
                 else if last && !s.files.is_empty() && !j.commit.is_empty() { v.text_box("size",diff_size(s.files),.Fill,.Hug,ink(mut v,13.0,grey(150))) }
                 if last && can_archive(s,r) && j.worktree {
@@ -353,12 +361,12 @@ priv fn chat(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 for row in s.rows {
                     if row.job.id != part.id { continue }
                     v.col("part$k",ui.Box { gap: 16.0 }) { mut v =>
-                        bubble(mut v,"task",row.job.task.trim(),width,false)
+                        bubble(s,mut v,"task",row.job.task.trim(),width,false)
                         let i: u64 = 0
                         while i < part.events.len() {
                             let e = part.events[i]
-                            if e.kind == .You { bubble(mut v,"event$i",e.text,width,false); i += 1 }
-                            else if e.kind == .Say || e.kind == .Answer { speech(mut v,s.print,"event$i",e.text); i += 1 }
+                            if e.kind == .You { bubble(s,mut v,"event$i",e.text,width,false); i += 1 }
+                            else if e.kind == .Say || e.kind == .Answer { speech(s,mut v,"event$i",e.text); i += 1 }
                             else {
                                 let to = i
                                 while to < part.events.len() && (part.events[to].kind == .Tool || part.events[to].kind == .Trouble) { to += 1 }
@@ -370,7 +378,7 @@ priv fn chat(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                     }
                 }
             }
-            for i in 0..s.sent.len() { bubble(mut v,"sent$i",s.sent[i],width,true) }
+            for i in 0..s.sent.len() { bubble(s,mut v,"sent$i",s.sent[i],width,true) }
             if r.stage == .Working { busy_line(s,"${if r.job.given.is_empty() { "Working" } else { "Resolving conflicts" }}, ${age(s,r.job)}",mut v) }
             else if r.stage == .Judging { busy_line(s,"The gate is testing the commit",mut v) }
             else if s.starting { busy_line(s,"Summoning an agent",mut v) }
@@ -513,13 +521,13 @@ priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
         else { v.text("counts",diff_size(s.files),ink(mut v,14.0,grey(201))) }
     }
     v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(side,14.0) }) { mut v =>
-        if !live && s.can_publish && r.job.status == "committed" { prose(mut v,"hint","Select a candidate line to comment.",grey(170)) }
+        if !live && s.can_publish && r.job.status == "committed" { prose(s,mut v,"hint","Select a candidate line to comment.",grey(170)) }
         let room = DIFF_ROWS
         for i in 0..s.files.len() {
             if room == 0 { break }
             v.col("file$i",ui.Box {}) { mut v => room -= file_view(s,s.files[i],room,main-side*2.0,mut v) }
         }
-        if room == 0 { prose(mut v,"rest","This is not all of it. Read the rest with: altar diff ${r.job.id}",grey(140)) }
+        if room == 0 { prose(s,mut v,"rest","This is not all of it. Read the rest with: altar diff ${r.job.id}",grey(140)) }
     }
 }
 
@@ -628,7 +636,7 @@ priv const MESSAGE: u32 = 1
 priv fn complaint(s: Desk, main: f32, mut v: ui.View<Action>) {
     if s.note.is_empty() { return }
     v.row("note",ui.Box { justify: .Center, pad: ui.Insets.xy(margin(main),6.0) }) { mut v =>
-        v.col("text",ui.Box { w: .Fixed(measure(main)) }) { mut v => prose(mut v,"text",s.note,accent()) }
+        v.col("text",ui.Box { w: .Fixed(measure(main)) }) { mut v => prose(s,mut v,"text",s.note,accent()) }
     }
 }
 
@@ -706,8 +714,8 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     v.scroll("setup",ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5,18.0) }) { mut v =>
         v.col("page",ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
             if !s.scope.is_empty() {
-                prose(mut v,"path","Editing ${s.scope}",grey(150))
-                prose(mut v,"metrics",project_summary(s.rows,s.scope),grey(190))
+                prose(s,mut v,"path","Editing ${s.scope}",grey(150))
+                prose(s,mut v,"metrics",project_summary(s.rows,s.scope),grey(190))
                 v.row("quality",ui.Box {}) { mut v => action(mut v,s.print,"report","Quality report",false,.Report("metrics",s.scope.clone())) }
                 v.row("global",ui.Box {}) { mut v => action(mut v,s.print,"all","Edit global defaults",false,.Scope("")) }
                 setting_field(s,BRANCH,width,mut v)
@@ -724,7 +732,7 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
             } else { setting_row(s,"work",width,[(MODEL,2.0),(EFFORT,1.0),(SPEED,1.0)],mut v) }
             section(mut v,s.print,"most","One task may take",width)
             setting_row(s,"limits",width,[(DOLLARS,1.0),(MINUTES,1.0)],mut v)
-            prose(mut v,"about","A new task starts with these, and you can change them for that task alone. A follow-up keeps the agent that its chat began with.",grey(130))
+            prose(s,mut v,"about","A new task starts with these, and you can change them for that task alone. A follow-up keeps the agent that its chat began with.",grey(130))
             section(mut v,s.print,"where","Projects",width)
             let more = s.offers.filter { c => !s.prefs.projects.contains(c.value) }
             v.col("list",ui.Box { gap: 2.0 }) { mut v =>
@@ -732,7 +740,7 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
                 if !more.is_empty() { v.row("found",ui.Box { pad: ui.Insets.xy(0.0,6.0) }) { mut v => v.text("text",if s.prefs.projects.is_empty() { "Found beside your last projects" } else { "Also found" },ink(mut v,12.0,grey(130))) } }
                 for c in more { project_line(s,c.value,false,width,mut v) }
             }
-            if more.is_empty() && s.prefs.projects.is_empty() { prose(mut v,"none","No Blood projects were found yet. Look for the folder of one.",grey(130)) }
+            if more.is_empty() && s.prefs.projects.is_empty() { prose(s,mut v,"none","No Blood projects were found yet. Look for the folder of one.",grey(130)) }
             v.row("look",ui.Box { gap: 8.0 }) { mut v => action(mut v,s.print,"button","Browse folders",true,.Browse("")) }
             v.row("add",ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.text_field("folder","Or type the folder of a Blood project",s.adding,ui.FieldSpec { h: .Fixed(if tight { 40.0 } else { 31.0 }), style: field_style(mut v,13.0,s.adding.value.is_empty()) }) { move change => .Adding(move change) }

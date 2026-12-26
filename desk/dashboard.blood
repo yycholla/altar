@@ -65,7 +65,7 @@ priv fn board_view(s: Desk, main: f32, mut v: ui.View<Action>) {
     }
     rule(mut v,"edge",false)
     v.scroll("board${b.verb}:${b.repo}",ui.Box { h: .Fill, pad: ui.Insets { left: pad, right: pad, top: 22.0, bottom: 48.0 } }) { mut v =>
-        if !b.error.is_empty() { prose(mut v,"error",b.error,accent()); return }
+        if !b.error.is_empty() { prose(s,mut v,"error",b.error,accent()); return }
         if home { if !s.waiting || !b.projects.is_empty() { overview(s,width,mut v) } }
         else if b.quality is .Some(q) { quality_view(s,q,width,mut v) }
         else if b.policy is .Some(p) { policy_view(s,p,width,mut v) }
@@ -202,7 +202,7 @@ priv fn overview(s: Desk, width: f32, mut v: ui.View<Action>) {
         delivered += r.delivered; failed += r.delivery_failed; reverted += r.reverted; unpriced += r.unpriced
         usd += r.reported_usd
     }
-    if rows.is_empty() { prose(mut v,"empty","No finished jobs yet. Run a task to see its results here.",grey(195)) }
+    if rows.is_empty() { prose(s,mut v,"empty","No finished jobs yet. Run a task to see its results here.",grey(195)) }
     else { figures(mut v,sum_up(passes,judged,attempts,merged,delivered,failed,reverted,usd,unpriced),width) }
     part(mut v,"projects","Projects","")
     let table = width >= 760.0
@@ -360,12 +360,12 @@ priv fn other_steps(q: Quality) -> Vec<str> {
 }
 
 priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
-    if q.attempts == 0 { prose(mut v,"empty","No finished jobs for this project yet.",grey(180)); return }
+    if q.attempts == 0 { prose(s,mut v,"empty","No finished jobs for this project yet.",grey(180)); return }
     figures(mut v,sum_up(q.first_passes,q.initial_judgments,q.attempts,q.merged,q.delivered,q.delivery_failed,q.reverted,q.reported_usd,q.unpriced),width)
     let steps = other_steps(q)
     if !steps.is_empty() {
         part(mut v,"actions","Next steps","")
-        for i in 0..steps.len() { v.row("action$i",ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, right: 0.0, top: 10.0, bottom: 0.0 } }) { mut v => prose(mut v,"text",steps[i],grey(222)) } }
+        for i in 0..steps.len() { v.row("action$i",ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, right: 0.0, top: 10.0, bottom: 0.0 } }) { mut v => prose(s,mut v,"text",steps[i],grey(222)) } }
     }
     let wide = width >= 860.0
     let judged = [Bar { ago: weeks_ago(s.now,w.start), good: w.first_passes, rest: w.initial_judgments-std.num.min(w.first_passes,w.initial_judgments), above: if w.initial_judgments == 0 { "" } else { "${w.first_passes}/${w.initial_judgments}" }, below: "${w.merged}" } for w in q.weeks if w.initial_judgments > 0 || w.merged > 0]
@@ -384,7 +384,7 @@ priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
         let less = if split { 300.0 } else { width }
         let more = if split { width-less-48.0 } else { width }
         beside(mut v,"trouble",split) { mut v =>
-            if !(q.failures.is_empty() && odd.is_empty()) { failing_part(q,odd,more,mut v) }
+            if !(q.failures.is_empty() && odd.is_empty()) { failing_part(s,q,odd,more,mut v) }
             if causes { cause_part(q.clusters,less,mut v) }
         }
     }
@@ -410,11 +410,11 @@ priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
 }
 
 /// The checks that failed, and those `odd` ones that only disagree with themselves.
-priv fn failing_part(q: Quality, odd: Vec<str>, width: f32, mut v: ui.View<Action>) {
+priv fn failing_part(s: Desk, q: Quality, odd: Vec<str>, width: f32, mut v: ui.View<Action>) {
     v.col("checks",ui.Box { w: .Fixed(width) }) { mut v =>
         part(mut v,"failing","Failing checks","failed attempts")
         if !q.unstable.is_empty() {
-            v.row("why",ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, right: 10.0, top: 10.0, bottom: 4.0 } }) { mut v => prose(mut v,"text","Inconsistent ones passed and failed on the same commit. Reproduce them before trusting a retry.",grey(160)) }
+            v.row("why",ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, right: 10.0, top: 10.0, bottom: 4.0 } }) { mut v => prose(s,mut v,"text","Inconsistent ones passed and failed on the same commit. Reproduce them before trusting a retry.",grey(160)) }
         }
         for i in 0..q.failures.len() { failing(mut v,"fail$i",q.failures[i].name,"${q.failures[i].attempts}",q.unstable.contains(q.failures[i].name)) }
         for i in 0..odd.len() { failing(mut v,"rerun$i",odd[i],"—",true) }
