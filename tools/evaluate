@@ -70,6 +70,7 @@ def run_task(root, name, args, env):
     job = result.get("job", {})
     verdict = result.get("verdict", result) or {}
     return dict(id=name, outcome=verdict.get("outcome", job.get("status")), model=job.get("model"),
+                job=job.get("id"), tokens=job.get("tokens"), effort=job.get("effort"),
                 reported_usd=job.get("cost_usd"), unpriced=bool(job and (job.get("incomplete_cost") or not job.get("cost_usd"))),
                 seconds=round(time.monotonic()-start, 3), failures=verdict.get("fails", []),
                 regressions=verdict.get("regressions", []))
@@ -107,7 +108,9 @@ def main():
                           ("faults" if args.faults else "reference"), tasks=rows,
                           pass_rate=len(passed)/len(rows), lost=sorted(prior-passed),
                           regression_rate=len(prior-passed)/len(prior) if prior else None,
-                          reported_usd=sum(r["reported_usd"] or 0 for r in rows) if args.agent else None,
+                          tokens=sum(r["tokens"] or 0 for r in rows) if args.agent else None,
+                          reported_usd=sum(r["reported_usd"] or 0 for r in rows)
+                          if any(r["reported_usd"] for r in rows) else None,
                           unpriced=sum(r["unpriced"] for r in rows)), indent=2))
 
 if __name__ == "__main__":

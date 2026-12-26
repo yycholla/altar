@@ -14,3 +14,8 @@ assert bad['lost']==['api','refactor'] and bad['regression_rate']==2/3, bad
 assert bad['tasks'][1]['outcome']==bad['tasks'][2]['outcome']=='fail', bad
 assert 'oracle' in str(bad['tasks'][1]['failures']), bad
 PY
+python3 - "$tmp/ref" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+assert r["tokens"] is None and all(t["job"] is None for t in r["tasks"])
+PY
