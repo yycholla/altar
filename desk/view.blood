@@ -168,7 +168,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
 
 /// What a chat is called: the generated title or first line of its first task.
 priv fn chat_name(s: Desk, id: str) -> str {
-    let first = chain(s.rows,id)[0].clone()
+    let first = chain(s.rows,id,false)[0].clone()
     for r in s.rows { if r.job.id == first { return if r.job.title.is_empty() { first_line(r.job.task) } else { r.job.title.clone() } } }
     ""
 }
@@ -281,9 +281,12 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
         v.row("card",ui.Box { w: .Fill, style, pad: ui.Insets { left: 18.0, right: 1.0, top: 1.0, bottom: 1.0 } }) { mut v =>
             v.col("copy",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
                 v.text("stage",std.text.upper(r.stage.name()),ink(mut v,13.0,tone(r.stage)))
-                prose(s,mut v,"detail",detail,grey(201))
+                if r.stage != .Proposed || !s.can_publish || s.methods.is_empty() || s.starting || s.waiting {
+                    prose(s,mut v,"detail",detail,grey(201))
+                }
                 if last && r.stage == .Proposed && !s.starting && !s.waiting {
                     if s.can_publish {
+                        method_rows(s,s.methods,s.draft_reviewer,true,mut v)
                         v.row("accept",ui.Box {}) { mut v => action(mut v,s.print,"yes","Approve and start",true,.DecideCriteria(true)) }
                         v.row("decline",ui.Box {}) { mut v => action(mut v,s.print,"no","Reject criteria",false,.DecideCriteria(false)) }
                     } else { label(mut v,"owner","Waiting for owner approval") }
@@ -357,7 +360,7 @@ priv fn chat(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 for row in s.rows {
                     if row.job.id != part.id { continue }
                     v.col("part$k",ui.Box { gap: 16.0 }) { mut v =>
-                        bubble(s,mut v,"task",row.job.task.trim(),width,false)
+                        if k == 0 || row.job.proposal.is_empty() { bubble(s,mut v,"task",row.job.task.trim(),width,false) }
                         let i: u64 = 0
                         while i < part.events.len() {
                             let e = part.events[i]

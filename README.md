@@ -129,13 +129,13 @@ Additional root limits default to zero, which disables them.
 
 ## Task acceptance
 
-For a new text task, type the first prompt and choose **Draft criteria** to have the selected agent propose acceptance criteria. **Send** still starts work directly. The planner sees the base checkout and task. Altar discards its edits and accepts only one to eight short manual review items. No implementation starts until an owner chooses **Approve and start**. **Reject criteria** ends the proposal without starting work.
+For a new text task, type the first prompt and choose **Draft criteria** to have the selected agent propose acceptance criteria. **Send** still starts work directly. The planner sees the base checkout and task. Altar discards its edits and accepts one to eight short descriptions. The owner can choose **Human**, **Agent** or **Test** for each item before approving. Only the owner can add commands or request a reviewer at this step. No implementation starts until an owner chooses **Approve and start**. **Reject criteria** ends the proposal without starting work.
 
-The CLI offers the same choice. Run `altar propose "Add quiet mode"` and read the criteria and job ID. A valid proposal exits with code 3 while awaiting a decision. Run `altar implement JOB --approve` or `altar reject JOB`. Each proposal takes one decision. If the base moved, reject the proposal and draft another. Planning and implementation are separate jobs with their own time and spending limits. Implementation starts from the original prompt and approved criteria. The gate still requires a human to review the result before merging.
+The CLI offers the same choice. Run `altar propose "Add quiet mode"` and read the criteria and job ID. A valid proposal exits with code 3 while awaiting a decision. Run `altar implement JOB --approve` or `altar reject JOB`. Each proposal takes one decision. If the base moved, reject the proposal and draft another. Planning and implementation share one sidebar conversation and keep separate time and spending limits. Implementation starts from the original prompt and approved criteria. The default is human review. To assign methods from the CLI, add `--criteria JSON` to `implement JOB --approve` using the format below. Include every proposed name exactly once and omit scope and repair settings.
 
 The dashboard shows pending, approved and rejected totals. Its approval rate uses decided proposals only. Open a project's **Quality** tab for the prompt, criteria and decision on each proposal. Both `altar dashboard` and `altar metrics` include the `proposals` log with job IDs, reviewer names and timestamps. Planning contributes to reported spending and token totals and is counted separately from implementation attempts.
 
-To supply your own criteria, choose **+ Criterion** for each requirement. Enter the behavior and an optional command. A blank command requests human review. Clear both fields to omit a row. The JSON specification below also supports path restrictions, repairs and independent review. Use one input method per task.
+To supply your own criteria, choose **+ Criterion** for each requirement. Enter the behavior and choose **Human** for manual sign-off, **Test** for a required command, or **Agent** for a score with evidence. Click the minimum to cycle from 1 through 10 (default 8). Click the reviewer to choose the same agent, Claude or pi for all scored items. The JSON specification below also supports path restrictions, repairs and independent review. Use one input method per task.
 
 Gate JSON includes a `criteria` array. Each entry gives the name, state, command, explanation and available output. Scope lists changed paths. Automated checks retain the last 500 bytes per output stream, and appear as skipped when compilation prevents execution. Manual review stays in the `ask` state until the merge decision, which is stored separately.
 
@@ -148,15 +148,19 @@ Supply an operator-written JSON file with `altar run "Add quiet mode" --spec /pa
   "checks": [
     {"name": "quiet mode suppresses stdout", "run": "blood build -o /tmp/app && /tmp/app --quiet > /tmp/out && test ! -s /tmp/out"}
   ],
-  "review": ["Help text explains when errors are still printed"]
+  "review": ["Help text explains when errors are still printed"],
+  "reviewer": "claude",
+  "agent_review": [{"name": "Diagnostics identify the failing input", "minimum": 8}]
 }
 ```
 
-Give at least one automated check or manual review item. Each path names a repository-relative file or directory. Omit `allow` to permit all paths except exclusions. Exclusions take precedence, including for deleted files. Altar compares the entire change since the base.
+Give at least one automated check, scored criterion or manual review item. Each path names a repository-relative file or directory. Omit `allow` to permit all paths except exclusions. Exclusions take precedence, including for deleted files. Altar compares the entire change since the base.
 
 The agent gets the descriptions and scope. Altar saves the specification before starting the job. Each automated check must run, must block on failure and cannot request extra host reads. Checks run independently in offline sandboxes. Write assertions directly in the check to keep them independent of scripts the agent can edit. Manual items require approval. Keep secrets out of specifications.
 
-Set `"independent_review": true` in the specification for a fresh session of the same agent and model. It sees the candidate, diff, task and criteria in a separate sandbox. Altar discards its edits and shows its report in the CLI and desk gate. An incomplete review stops publication of the branch. Review always requires human approval and cannot override failures. Both sessions share the time and dollar limits. Use a harness that reports spending (Claude or pi).
+Scored items share a fresh reviewer session. Each score must meet its minimum out of ten. Missing, malformed or insufficient scores fail the gate. Rejudging uses the stored report for that commit. Both the implementer and reviewer must report spending (Claude or pi). Omit `reviewer` to reuse the implementation agent and model.
+
+Set `"independent_review": true` to require a person to read the reviewer report before approval. The reviewer sees the candidate, diff, task and criteria in a separate sandbox. Altar discards its edits and shows its report in the CLI and desk gate. An incomplete review stops publication of the branch. This additional human approval cannot override failures. Both sessions share the time and dollar limits. Use a harness that reports spending (Claude or pi).
 
 Set `"repairs": 2` to allow up to two automatic follow-ups on a new task (default zero, maximum five). Each gets a new job and branch and inherits the original criteria. A second repair requires fewer failures, no new failures or approval items and no lost passes. Gate errors, missing spend, exhausted time or dollars and a moving base stop the loop. Manual follow-ups start a new allowance without automatic retries. JSON returns the last job. Follow `after` for prior attempts. Only a person can merge.
 

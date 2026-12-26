@@ -17,7 +17,7 @@ priv struct Job {
     priv review_round: u64 = 0, priv reviews: Vec<Review> = [],
     priv changes: Option<Changes> = .None, priv archived: bool = false, priv worktree: bool = false,
     priv deliveries: Vec<Delivery> = [],
-    priv planning: bool = false,
+    priv planning: bool = false, priv proposal: str = "", priv spec: str = "",
     priv review_report: str = "",
     priv unstable: Vec<str> = [],
     priv first_outcome: str = "", priv repair: bool = false, priv approval_reason: str = "",

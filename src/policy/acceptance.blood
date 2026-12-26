@@ -1,9 +1,14 @@
 namespace altar
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ScoredCriterion { pub name: str, pub minimum: u64 }
+
 /// An operator supplies this separately from the candidate checkout.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Acceptance {
+    pub reviewer: str = "", pub agent_review: Vec<ScoredCriterion> = [],
     pub repairs: u64 = 0,
     pub independent_review: bool = false,
     pub allow: Vec<str> = [], pub deny: Vec<str> = [],
@@ -16,7 +21,11 @@ pub fn acceptance(text: str) -> Acceptance fails { Broken } {
         std.json.Bad { at, .. } => fail Broken { why: "invalid acceptance specification at byte $at" }
     }
     if a.repairs > 5 { fail Broken { why: "repairs must be between 0 and 5" } }
-    if !a.independent_review && a.checks.is_empty() && a.review.is_empty() { fail Broken { why: "spec needs at least one check or review criterion" } }
+    if !a.reviewer.is_empty() {
+        let .Some(h) = harness_named(a.reviewer) else { fail Broken { why: "unknown reviewer" } }
+        if !h.counts_money() || !a.needs_reviewer() { fail Broken { why: "choose a priced agent for a requested review" } }
+    }
+    if !a.needs_reviewer() && a.checks.is_empty() && a.review.is_empty() { fail Broken { why: "spec needs at least one check or review criterion" } }
     let names: Set<str> = Set.new()
     for c in a.checks {
         if !c.reads.is_empty() || !c.block || !c.skip.is_empty() { fail Broken { why: "acceptance checks must block, run and have no host reads" } }
@@ -24,6 +33,11 @@ pub fn acceptance(text: str) -> Acceptance fails { Broken } {
     }
     for item in a.review {
         if item.trim().is_empty() || !names.insert(item.clone()) { fail Broken { why: "empty or duplicate review criterion" } }
+    }
+    for item in a.agent_review {
+        if item.name.trim().is_empty() || !names.insert(item.name.clone()) || item.minimum < 1 || item.minimum > 10 {
+            fail Broken { why: "give each scored criterion a unique name and a minimum from 1 to 10" }
+        }
     }
     for paths in [a.allow.clone(), a.deny.clone()] {
         for path in paths {
@@ -36,12 +50,15 @@ pub fn acceptance(text: str) -> Acceptance fails { Broken } {
     a
 }
 
+pub fn Acceptance.needs_reviewer(a: Acceptance) -> bool { a.independent_review || !a.agent_review.is_empty() }
+
 pub fn Acceptance.brief(a: Acceptance) -> str {
     let lines: Vec<str> = []
     if !a.allow.is_empty() { lines.push("Only change: ${std.text.join(a.allow, ", ")}") }
     if !a.deny.is_empty() { lines.push("Do not change: ${std.text.join(a.deny, ", ")}") }
     for c in a.checks { lines.push("Required behavior: ${c.name}") }
     for item in a.review { lines.push("A person will review: $item") }
+    for item in a.agent_review { lines.push("Agent review (minimum ${item.minimum}/10): ${item.name}") }
     std.text.join(lines, "\n")
 }
 
@@ -61,4 +78,53 @@ pub fn acceptance_checks(a: Acceptance) -> Project {
     let p = Project { checks: a.checks.clone() }
     for c in mut p.checks { c.name = "acceptance: ${c.name}" }
     p
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Score { priv name: str, priv score: u64, priv reason: str }
+
+/// Only a complete report matching the approved rubric can satisfy the gate.
+priv fn judge_scores(a: Acceptance, report: str, mut f: Findings, mut evidence: Vec<Rule>) {
+    if a.agent_review.is_empty() { return }
+    let scores = std.json.decode<Vec<Score>>(report.trim()) ?? []
+    for i in 0..a.agent_review.len() {
+        let item = a.agent_review[i]
+        let name = "acceptance: ${item.name}"
+        let passed = false
+        let said = "Missing or invalid agent score"
+        if scores.len() == a.agent_review.len() {
+            let result = scores[i]
+            if result.name == item.name && result.score <= 10 && !result.reason.trim().is_empty() {
+                passed = result.score >= item.minimum
+                said = "${result.score}/10 · ${result.reason}"
+            }
+        }
+        if passed { f.passed.push(name.clone()) } else { f.fails.push("$name: $said") }
+        evidence.push(Rule { name, about: "Agent review · minimum ${item.minimum}/10", state: if passed { "pass" } else { "fail" }, said })
+    }
+}
+
+test "agent scores require matching evidence and meet an inclusive threshold" {
+    let a = acceptance(r#"{"agent_review":[{"name":"clear","minimum":8}],"reviewer":"pi","review":["layout"]}"#)?
+    assert a.needs_reviewer() && a.brief().contains("8/10")
+    for report in ["", "no", "[]", r#"[{"name":"clear","score":11,"reason":"good"}]"#, r#"[{"name":"clear","score":7,"reason":"hard to read"}]"#, r#"[{"name":"wrong","score":10,"reason":"ok"}]"#, r#"[{"name":"clear","score":8,"reason":" "}]"#] {
+        let f = Findings { fails: [], asks: [] }
+        let rows: Vec<Rule> = []
+        judge_scores(a,report,mut f,mut rows)
+        assert f.outcome() == .Fail && rows[0].state == "fail"
+    }
+    let f = Findings { fails: [], asks: [] }
+    let rows: Vec<Rule> = []
+    judge_scope(a,[],mut f)
+    judge_scores(a,r#"[{"name":"clear","score":8,"reason":"labels visible"}]"#,mut f,mut rows)
+    assert f.asks == ["acceptance: layout"] && f.passed == ["acceptance: clear"]
+    assert rows[0].state == "pass" && rows[0].said.contains("labels visible")
+}
+
+test "scored criteria reject invalid thresholds reviewers and duplicate names" {
+    for bad in [r#"{"agent_review":[{"name":"x","minimum":0}]}"#, r#"{"agent_review":[{"name":"x","minimum":11}]}"#,
+        r#"{"review":["x"],"agent_review":[{"name":"x","minimum":8}]}"#, r#"{"reviewer":"unknown","agent_review":[{"name":"x","minimum":8}]}"#] {
+        assert (try acceptance(bad)) is .Err(_)
+    }
 }

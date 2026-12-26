@@ -32,11 +32,15 @@ priv fn finish_proposal(mut j: Job, reply: str) fails { Broken } {
 }
 
 /// Serialize with archiving and record one decision even if two clients respond at once.
-priv fn decide_proposal(state: str, id: str, approve: bool) -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Broken } {
+priv fn decide_proposal(state: str, id: str, approve: bool, methods: str = "") -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Broken } {
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let p = load_job(state,id)?
         if p.id != id || !p.planning || p.status != "proposed" || proposed_spec(p.spec)? != p.spec {
             fail Broken { why: "expected a pending criteria proposal" }
+        }
+        if approve && !methods.is_empty() {
+            validate_methods(p.spec,methods)?
+            p.why = acceptance(methods)?.brief()
         }
         p.status = if approve { "approved" } else { "rejected" }
         p.decided_by = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
@@ -46,15 +50,28 @@ priv fn decide_proposal(state: str, id: str, approve: bool) -> Job needs { std.s
     }?
 }
 
+/// The owner can assign a method to each proposed item without changing the task.
+priv fn validate_methods(draft: str, methods: str) fails { Broken } {
+    let items = acceptance(draft)?.review
+    let a = acceptance(methods)?
+    let names = a.review.clone()
+    for c in a.checks { names.push(c.name.clone()) }
+    for c in a.agent_review { names.push(c.name.clone()) }
+    if a.independent_review || a.repairs != 0 || !a.allow.is_empty() || !a.deny.is_empty() ||
+        names.len() != items.len() || !items.all({ item => names.contains(item) }) {
+        fail Broken { why: "assign exactly one review method or test to each proposed criterion" }
+    }
+}
+
 /// A separate implementation job starts on the exact base the planner saw.
 priv fn approved_task(id: str, tools: Tools, state: str) -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let old = load_job(state,id)?
     if !old.planning || old.status != "proposed" { fail Broken { why: "expected a pending criteria proposal" } }
     let j = new_task(old.repo,old.into,old.task,tools)?
     if j.base != old.base { fail Broken { why: "the base changed, draft new criteria" } }
-    let p = decide_proposal(state,id,true)?
+    let p = decide_proposal(state,id,true,tools.spec)?
     j.proposal = p.id.clone()
-    j.spec = p.spec.clone()
+    if tools.spec.is_empty() { j.spec = p.spec.clone() }
     j
 }
 
@@ -161,5 +178,37 @@ test "proposal approval pins the reviewed base and passes the first prompt to a 
         assert j.commit.is_empty() && j.branch.is_empty() && j.cost_usd == 0.0
         let duplicate: Option<Job> = try approved_task("plan",tools,state)
         assert duplicate is .None
+    }
+}
+
+test "only approval can assign review methods to the original draft" {
+    let draft = proposed_spec(r#"{"review":["appearance","behavior","quality"]}"#)?
+    let methods = r#"{"review":["appearance"],"checks":[{"name":"behavior","run":"make test"}],"agent_review":[{"name":"quality","minimum":9}],"reviewer":"claude"}"#
+    validate_methods(draft,methods)?
+    assert parse(["implement","job","--approve","--criteria",methods.clone()]) is .Some(a) && a.criteria == methods
+    assert parse(["propose","task","--criteria",methods.clone()]) is .None
+    assert (try proposed_spec(methods)) is .Err(_)
+    for bad in [methods.replace("quality","other"),r#"{"review":["appearance"]}"#,methods.replace("appearance","behavior"),methods.replace("\"review\":","\"repairs\":1,\"review\":")] {
+        assert (try validate_methods(draft,bad)) is .Err(_)
+    }
+}
+
+test "changing verification keeps the proposal pending until all methods are valid" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-methods")?
+        defer t.close_quiet()
+        let state = t.path()
+        std.sys.Fs.make_dir_all("$state/jobs/plan")?
+        let p = Job { id: "plan", repo: "/p", base: "base", task: "Fix navigation", planning: true,
+            status: "running", branch: "", commit: "", why: "", cost_usd: 0.0, turns: 1 }
+        finish_proposal(mut p,r#"{"review":["back","forward"]}"#)?
+        p.save(state)?
+        let bad: Option<Job> = try decide_proposal(state,"plan",true,r#"{"review":["back"]}"#)
+        assert bad is .None && load_job(state,"plan")?.status == "proposed"
+        let methods = r#"{"agent_review":[{"name":"back","minimum":9}],"checks":[{"name":"forward","run":"make test"}]}"#
+        let _ = decide_proposal(state,"plan",true,methods)?
+        let approved = load_job(state,"plan")?
+        assert approved.status == "approved" && approved.why.contains("9/10") && approved.why.contains("Required behavior: forward")
+        assert approved.spec == p.spec && !approved.why.contains("make test")
     }
 }

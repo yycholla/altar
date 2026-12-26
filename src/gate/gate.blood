@@ -114,7 +114,7 @@ priv fn blood_files(repo: str, id: str, files: Vec<str>) -> Vec<(str, str)> need
 }
 
 /// Judges `commit` as the next state of `base`. While it works, the file `notes` says how far it is.
-pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = "") -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = "", review_report: str = "") -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let dir = make_dir()?
     defer drop_dir(dir)
     let began = std.sys.Clock.now()
@@ -166,6 +166,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
         }
         for item in criteria.review { evidence.push(Rule { name: "acceptance: $item", about: item.clone(), state: "ask", said: "Requires human approval" }) }
         if criteria.independent_review { evidence.push(Rule { name: "Independent review", about: "Review the separate agent report before approving", state: "ask" }) }
+        judge_scores(criteria,review_report,mut f,mut evidence)
         for row in evidence { f.rules.push(row.clone()) }
     }
     if e.next_project is .Some(text) && (try read_project(text)) is .Ok(next) {

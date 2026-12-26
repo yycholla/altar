@@ -38,6 +38,7 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
     for entry in std.sys.Fs.list("$state/jobs") ?? [] {
         let stored = std.sys.Fs.read_text("$state/jobs/${entry.name}/job.json") ?? ""
         let job = std.json.decode<Job>(stored) catch { std.json.Bad { .. } => continue }
+        if !job.planning { job.spec = "" }
         let raw = std.sys.Fs.read_text("$state/jobs/${entry.name}/queue.json") ?? ""
         let position = try std.json.decode<Position>(raw)
         if position is .Ok(p) {

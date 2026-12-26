@@ -1,20 +1,25 @@
 namespace desk
 
-priv struct Criterion { priv name: ui.TextField = ui.TextField {}, priv run: ui.TextField = ui.TextField {} }
+@derive(Copy, Eq)
+priv enum Method { Human, Agent, Test }
+priv struct Criterion { priv method: Method = .Human, priv minimum: u64 = 8, priv name: ui.TextField = ui.TextField {}, priv run: ui.TextField = ui.TextField {} }
 @derive(std.Json)
 priv struct RequiredCheck { priv name: str, priv run: str }
 @derive(std.Json)
-priv struct Requirements { priv checks: Vec<RequiredCheck> = [], priv review: Vec<str> = [] }
+priv struct Scored { priv name: str, priv minimum: u64 }
+@derive(std.Json)
+priv struct Requirements { priv reviewer: str = "", priv agent_review: Vec<Scored> = [], priv checks: Vec<RequiredCheck> = [], priv review: Vec<str> = [] }
 
-priv fn requirements(rows: Vec<Criterion>) -> str {
+priv fn requirements(rows: Vec<Criterion>, reviewer: str) -> str {
     let spec = Requirements {}
     for row in rows {
         let name = row.name.value.trim().clone()
         let run = row.run.value.trim().clone()
-        if !run.is_empty() { spec.checks.push(RequiredCheck { name, run }) }
+        if row.method == .Agent { spec.reviewer = reviewer.clone(); spec.agent_review.push(Scored { name, minimum: row.minimum }) }
+        else if !run.is_empty() { spec.checks.push(RequiredCheck { name, run }) }
         else if !name.is_empty() { spec.review.push(name) }
     }
-    if spec.checks.is_empty() && spec.review.is_empty() { return "" }
+    if spec.agent_review.is_empty() && spec.checks.is_empty() && spec.review.is_empty() { return "" }
     std.json.encode(spec)
 }
 
@@ -26,10 +31,50 @@ priv fn criteria_editor(s: Desk, width: f32, mut v: ui.View<Action>) {
     }
     if s.criteria.is_empty() { return }
     v.scroll("criteriaList",ui.Box { w: .Fixed(width), h: .Fixed(112.0), gap: 6.0 }) { mut v =>
-        for i in 0..s.criteria.len() {
-            let row = s.criteria[i]
-            v.text_field("name$i","Required behavior",row.name,ui.FieldSpec { h: .Fixed(38.0), style: field_style(mut v,14.0,row.name.value.is_empty()) }) { move c => .CriterionName(i,move c) }
-            v.text_field("run$i","Check command or leave blank for review",row.run,ui.FieldSpec { h: .Fixed(38.0), style: field_style(mut v,14.0,row.run.value.is_empty()) }) { move c => .CriterionRun(i,move c) }
+        method_rows(s,s.criteria,s.reviewer,false,mut v)
+    }
+}
+
+priv fn complete(rows: Vec<Criterion>) -> bool {
+    rows.all { r => (!r.name.value.trim().is_empty() || r.method == .Human && r.run.value.trim().is_empty()) &&
+        (r.method != .Test || !r.run.value.trim().is_empty()) }
+}
+
+priv fn set_method(mut rows: Vec<Criterion>, i: u64, m: Method) {
+    if i >= rows.len() { return }
+    rows[i].method = m
+    if m != .Test { rows[i].run.set("") }
+}
+
+priv fn cycle_minimum(mut rows: Vec<Criterion>, i: u64) {
+    if i < rows.len() { rows[i].minimum = rows[i].minimum%10+1 }
+}
+
+priv fn next_reviewer(name: str) -> str {
+    match name { "claude" => "pi", "pi" => "", _ => "claude" }
+}
+
+priv fn method_rows(s: Desk, rows: Vec<Criterion>, reviewer: str, proposed: bool, mut v: ui.View<Action>) {
+    if rows.any({ r => r.method == .Agent }) {
+        let who = if reviewer.is_empty() { "Same agent" } else { reviewer.clone() }
+        v.row("reviewer",ui.Box {}) { mut v => action(mut v,s.print,"change","Reviewer · $who ↻",false,.Reviewer) }
+    }
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if proposed { prose(s,mut v,"name$i",row.name.value,grey(230)) }
+        else { v.text_field("name$i","Required behavior",row.name,ui.FieldSpec { h: .Fixed(38.0), style: field_style(mut v,14.0,row.name.value.is_empty()) }) { move c => .CriterionName(i,move c) } }
+        v.row("method$i",ui.Box { gap: 4.0 }) { mut v =>
+            for m in [Method.Human,Method.Agent,Method.Test] {
+                let title = match m { .Human => "Human", .Agent => "Agent", .Test => "Test" }
+                if m == row.method { v.text(title,title,ink(mut v,14.0,wax())) }
+                else { action(mut v,s.print,title,title,false,.Method(i,m)) }
+            }
+        }
+        if row.method == .Test {
+            v.text_field("run$i","Test command",row.run,ui.FieldSpec { h: .Fixed(38.0), style: field_style(mut v,14.0,row.run.value.is_empty()) }) { move c => .CriterionRun(i,move c) }
+        }
+        if row.method == .Agent {
+            v.row("minimum$i",ui.Box {}) { mut v => action(mut v,s.print,"change","Minimum ${row.minimum}/10 ↻",false,.Minimum(i)) }
         }
     }
 }

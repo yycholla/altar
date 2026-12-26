@@ -16,10 +16,11 @@ priv fn pick_for(a: CliArguments, p: Prefs, state: str) -> Pick needs { std.sys.
     Pick { name: k.name.clone(), model: choice(a.model, k.model), effort: choice(a.effort, k.effort), fast }
 }
 
-priv fn work(a: CliArguments, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
+priv fn work(a: CliArguments, supplied: Tools, state: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
     let repo = if a.after.is_empty() { git(a.repo, ["rev-parse", "--show-toplevel"])?.trim().clone() } else { load_job(state, a.after)?.repo }
     let branch = load_prefs()?.for_repo(repo)?.branch
-    let agent = engage(a, repo, tools, state)?
+    let tools = supplied.clone()
+    let agent = engage(a, repo, mut tools, state)?
     agent.image = a.image.clone()
     let repairs = acceptance(tools.spec)?.repairs
     if repairs > 0 && !agent.harness.counts_money() { fail Broken { why: "repairs require a harness that reports spending" } }
@@ -58,7 +59,7 @@ priv fn work(a: CliArguments, tools: Tools, state: str) -> u8 needs { std.sys.Cl
 }
 
 /// The agent for a job in `repo`, within the budget and limits that apply there.
-priv fn engage(a: CliArguments, repo: str, tools: Tools, state: str) -> Agent needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+priv fn engage(a: CliArguments, repo: str, mut tools: Tools, state: str) -> Agent needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
     let p = load_prefs()?.for_repo(repo)?
     let root = policy(tools)?
     let budget = budget_of(if a.budget.is_empty() { p.budget } else { a.budget })?
@@ -75,5 +76,16 @@ priv fn engage(a: CliArguments, repo: str, tools: Tools, state: str) -> Agent ne
         agent.runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     }
     agent.instructions = "${root.instructions}\n${p.instructions}"
+    let spec = if a.after.is_empty() || a.verb == "implement" { tools.spec.clone() } else {
+        let prior = load_job(state,a.after)?
+        if prior.status == "merged" { "" } else { prior.spec.clone() }
+    }
+    let criteria = acceptance(spec)?
+    if criteria.needs_reviewer() && !agent.harness.counts_money() {
+        fail Broken { why: "review requires an implementation agent that reports spending" }
+    }
+    if !criteria.reviewer.is_empty() && criteria.reviewer != agent.harness.name() {
+        tools.reviewer = .Some(hire(p.pick(criteria.reviewer),budget,minutes,tools,state)?)
+    }
     agent
 }

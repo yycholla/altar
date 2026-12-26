@@ -89,7 +89,7 @@ priv fn queue_check(state: str, id: str, tools: Tools) needs { std.sys.Clock, st
     let j = std.json.decode<Job>(std.sys.Fs.read_text("$state/jobs/$id/pending.json")?) catch { std.json.Bad { .. } | std.Malformed { .. } => fail Broken { why: "invalid queue record" }, _ => ? }
     let bound = tools.clone()
     bound.spec = j.spec.clone()
-    let v = run_gate(j.repo,j.commit,j.base,bound,report_path(state,id))?
+    let v = run_gate(j.repo,j.commit,j.base,bound,report_path(state,id),j.review_report)?
     save(state,v)?
     std.sys.Fs.write_atomic("$state/jobs/$id/result.json",std.json.encode(v))?
 }

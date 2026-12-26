@@ -1031,3 +1031,92 @@ test "a stale chat menu cannot archive a hidden or newly busy job" {
         assert !s.waiting && s.menu == NONE
     }
 }
+
+test "the implementation replaces its proposal in navigation and keeps its history" {
+    let s = bench("approved","")
+    s.rows[0].job.planning = true
+    assert chats(s.rows) == [0]
+    let work = bench("running","").rows[0].clone()
+    work.job.id = "b"
+    work.job.proposal = "a"
+    s.rows.push(work)
+    assert chats(s.rows) == [1] && chain(s.rows,"b") == ["a","b"]
+    assert lineage(s,"b") == ["b"]
+    let cmds = ui.Cmds.new<Action>()
+    s.starting = true
+    arrive(mut s,1,"",mut cmds)
+    assert s.open == "b"
+    let follow = bench("running","").rows[0].clone()
+    follow.job.id = "c"
+    follow.job.after = "b"
+    s.rows.push(follow)
+    assert chats(s.rows) == [2] && chain(s.rows,"c") == ["a","b","c"]
+    s.rows[2].job.archived = true
+    assert visible_chats(s,false).is_empty() && visible_chats(s,true) == [2]
+}
+
+test "owners choose human agent and test methods before approving a draft" {
+    let s = bench("proposed","")
+    s.rows[0].job.planning = true
+    s.rows[0].job.spec = r#"{"review":["appearance","quality","behavior"]}"#
+    line_up(mut s)
+    let cmds = ui.Cmds.new<Action>()
+    let _ = change(mut s,.Method(1,.Agent),mut cmds)
+    let _ = change(mut s,.Minimum(1),mut cmds)
+    let _ = change(mut s,.Reviewer,mut cmds)
+    let _ = change(mut s,.Method(2,.Test),mut cmds)
+    assert change(mut s,.DecideCriteria(true),mut cmds) is .None
+    s.methods[2].run.set("make test")
+    line_up(mut s)
+    let .Some(o) = change(mut s,.DecideCriteria(true),mut cmds) else { assert false; return }
+    let spec = std.json.decode<Requirements>(o.spec)?
+    assert spec.reviewer == "claude" && spec.review == ["appearance"]
+    assert spec.agent_review[0].name == "quality" && spec.agent_review[0].minimum == 9
+    assert spec.checks[0].name == "behavior" && spec.checks[0].run == "make test"
+    let args = order_args(o) ?? []
+    assert args.contains("--criteria") && args.contains(o.spec)
+    assert s.criteria.is_empty()
+}
+
+test "new task can request only scored review" {
+    let s = bench("running","")
+    s.open = ""
+    s.draft = lay("fix",60)
+    s.criteria = [Criterion { name: filled("readability"), method: .Agent }]
+    s.reviewer = "pi"
+    let .Some(o) = submit(mut s) else { assert false; return }
+    let spec = std.json.decode<Requirements>(o.spec)?
+    assert spec.reviewer == "pi" && spec.review.is_empty() && spec.agent_review[0].minimum == 8
+}
+
+test "proposal verification controls fit both chat layouts" {
+    for width in [390.0f32,1360.0] {
+        let s = bench("proposed","")
+        s.page = true
+        s.rows[0].job.planning = true
+        s.rows[0].job.spec = r#"{"review":["Check spelling","Verify output"]}"#
+        line_up(mut s)
+        set_method(mut s.methods,0,.Agent)
+        set_method(mut s.methods,1,.Test)
+        let book = ui.Scene.open<Action>(512,width,1100.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let card = main_id().child("chata").child("thread").child("part0").child("result").child("card").child("copy")
+        for id in [card.child("method0").child("Test"),card.child("reviewer").child("change"),card.child("minimum0").child("change"),card.child("run1")] {
+            let .Some(rect) = book.rect_of(id) else { assert false; return }
+            assert rect.x >= 0.0 && rect.x+rect.w <= width
+        }
+    }
+}
+
+test "a proposal menu cannot archive the chat after implementation takes its place" {
+    let s = bench("approved","")
+    s.rows[0].job.planning = true
+    s.menu = CHAT_MENU
+    s.context_job = "a"
+    assert context_row(s) is .Some(_)
+    s.rows.push(Row { job: Job { id: "b", proposal: "a", ..bench("merged","pass").rows[0].job.clone() }, stage: .Merged })
+    let _ = page_update(mut s,.ArchiveChat("a"),ui.Cmds.new<Action>())
+    assert !s.waiting && s.menu == NONE
+}

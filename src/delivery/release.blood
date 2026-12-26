@@ -35,7 +35,7 @@ priv fn validate_release(j: Job, tools: Tools) -> Provenance needs { std.sys.Clo
     cold.stores = ""
     let bound = cold.clone()
     bound.spec = j.spec.clone()
-    let v = run_gate(j.repo, j.commit, j.base, bound, "")?
+    let v = run_gate(j.repo, j.commit, j.base, bound, "", j.review_report)?
     if v.outcome == "fail" || !v.fails.is_empty() { fail Broken { why: "post-merge gate failed: ${std.text.join(v.fails, "; ")}" } }
     if v.subject != old.subject || v.outcome != old.outcome || v.asks != old.asks || v.passed != old.passed || v.claims != old.claims || v.base_claims != old.base_claims ||
         (v.outcome == "ask" && j.approval_reason.trim().is_empty()) {

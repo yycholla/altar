@@ -6,7 +6,7 @@ priv enum Action {
     // The pull request: its two views, what is decided and written about it, and the way through its files.
     View(u64), ApprovePr, AskChanges, Annotate(str,u64), SaveRemark, Cancel, Drop(u64), DropNow(u64), Feedback,
     Jump(str,u64), Step(bool), Seen(str), ToggleNav, Sides(u64), Glide(f32), Settle,
-    Propose, DecideCriteria(bool), AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
+    Method(u64,Method), Minimum(u64), Reviewer, Propose, DecideCriteria(bool), AddCriterion, DropCriterion, CriterionName(u64,ui.FieldChange), CriterionRun(u64,ui.FieldChange),
     ContextClick, ShowArchive, Archive, ArchiveChat(str), ClearWorktree, ToggleDefault(str,bool),
     New, Open(str), Tab(u64), Fold(str), Beat(u64),
     Edit(u64,ui.FieldChange), Newline(u64), Join(u64), Up(u64), Down(u64), Submit, PasteImage, RemoveImage,
@@ -153,7 +153,8 @@ priv struct Desk {
     priv measured: Vec<Measured> = [], priv unsettled: bool = false
     /// How far it still has to move, and the file and line it has to show.
     priv glide: f32 = 0.0, priv goto: str = "", priv goto_line: u64 = 0
-    priv criteria: Vec<Criterion> = []
+    priv criteria: Vec<Criterion> = [], priv methods: Vec<Criterion> = []
+    priv method_job: str = "", priv reviewer: str = "", priv draft_reviewer: str = ""
     priv image: str = ""
     priv launching_image: str = ""
     priv photos: Vec<Photo> = [Photo {}]
@@ -233,13 +234,21 @@ priv fn filled(text: str) -> ui.TextField {
 }
 
 /// The jobs of the chat that ends in `id`, oldest first.
-priv fn chain(rows: Vec<Row>, id: str) -> Vec<str> {
+priv fn chain(rows: Vec<Row>, id: str, include_proposal: bool = true) -> Vec<str> {
     let out: Vec<str> = []
     let at = id.clone()
     while !at.is_empty() && !out.contains(at) {
         out.push(at.clone())
         let before = ""
-        for r in rows { if r.job.id == at { before = r.job.after.clone(); break } }
+        for r in rows {
+            if r.job.id != at { continue }
+            before = r.job.after.clone()
+            if include_proposal && before.is_empty() && !r.job.proposal.is_empty() &&
+                rows.any({ p => p.job.id == r.job.proposal && p.job.planning }) {
+                before = r.job.proposal.clone()
+            }
+            break
+        }
         at = before
     }
     out.reverse()
@@ -249,7 +258,7 @@ priv fn chain(rows: Vec<Row>, id: str) -> Vec<str> {
 /// A chat stands in the list once, under its newest job.
 priv fn chats(rows: Vec<Row>) -> Vec<u64> {
     let gone: Set<str> = Set.new()
-    for r in rows { gone.insert(r.job.after.clone()) }
+    for r in rows { gone.insert(r.job.after.clone()); gone.insert(r.job.proposal.clone()) }
     [i for i in 0..rows.len()].filter { i => !gone.contains(rows[i].job.id) }
 }
 
@@ -342,12 +351,12 @@ priv fn submit(mut s: Desk) -> Option<Order> {
     let text = message_text(draft_text(s.draft),s.image)
     if text.is_empty() || s.starting || s.waiting { return .None }
     s.note = ""
-    if s.open.is_empty() && s.criteria.any({ row => row.name.value.trim().is_empty() && !row.run.value.trim().is_empty() }) { s.note = "Name each acceptance check before sending."; return .None }
+    if s.open.is_empty() && !complete(s.criteria) { s.note = "Name each criterion and enter a command for each test."; return .None }
     let stage = if current(s) is .Some(r) { r.stage } else { Stage.Unjudged }
     if stage == .Judging { s.note = "The gate is judging this commit. Send your message when it is done."; return .None }
     if stage == .Working { return .Some(Order { verb: "tell", job: s.open.clone(), image: s.image.clone(), text }) }
     .Some(Order {
-        spec: if s.open.is_empty() { requirements(s.criteria) } else { "" },
+        spec: if s.open.is_empty() { requirements(s.criteria,s.reviewer) } else { "" },
         verb: "run", job: s.open.clone(), image: s.image.clone(), text, repo: setting(s,PROJECT), base: setting(s,BRANCH)
         budget: setting(s,DOLLARS), minutes: setting(s,MINUTES), agent: setting(s,AGENT), model: or_default(setting(s,MODEL))
         effort: or_default(setting(s,EFFORT)), speed: if setting(s,SPEED) == "fast" { "fast" } else { "normal" }
@@ -387,7 +396,7 @@ priv fn settle(mut s: Desk, o: Order, note: str) {
     if o.verb != "run" && o.verb != "propose" && o.verb != "tell" || !note.is_empty() { s.note = note.clone(); return }
     // The person may have opened another chat or typed on in the meantime.
     s.kept = s.kept.filter { k => k.id != o.job || message_text(k.text,k.image) != o.text || k.image != o.image }
-    if o.job.is_empty() && o.spec == requirements(s.criteria) { s.criteria = [] }
+    if o.job.is_empty() && o.spec == requirements(s.criteria,s.reviewer) { s.criteria = []; s.reviewer = "" }
     if s.open != o.job { return }
     s.note = ""
     s.starting = o.verb == "run" || o.verb == "propose"
@@ -448,9 +457,14 @@ priv fn lively(s: Desk) -> bool {
 priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
     if !s.starting { return }
     if s.rows.len() > before {
-        let id = s.rows[0].job.id.clone()
+        let index: u64 = 0
+        if current(s) is .Some(r) && r.job.planning {
+            while index < s.rows.len() && s.rows[index].job.proposal != s.open { index += 1 }
+            if index == s.rows.len() { return }
+        }
+        let id = s.rows[index].job.id.clone()
         s.archive = false
-        if s.filter_repo != s.rows[0].job.repo { s.filter_repo = "" }
+        if s.filter_repo != s.rows[index].job.repo { s.filter_repo = "" }
         open_job(mut s,id)
         caret_to(s,mut cmds,0)
     } else if !said.trim().is_empty() {
@@ -493,13 +507,27 @@ priv fn change_desk(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) ->
         .DecideCriteria(approve) => {
             let .Some(row) = current(s) else { return .None }
             if !s.can_publish || row.stage != .Proposed || s.waiting || s.starting { return .None }
-            return .Some(Order { verb: if approve { "implement" } else { "reject" }, job: s.open.clone(), approve,
+            if approve && !complete(s.methods) { s.note = "Enter a command for each test."; return .None }
+            return .Some(Order { spec: if approve && s.method_job == s.open { requirements(s.methods,s.draft_reviewer) } else { "" }, verb: if approve { "implement" } else { "reject" }, job: s.open.clone(), approve,
                 budget: setting(s,DOLLARS), minutes: setting(s,MINUTES) })
         }
         .AddCriterion => s.criteria.push(Criterion {})
         .DropCriterion => if !s.criteria.is_empty() { s.criteria.truncate(s.criteria.len()-1) }
         .CriterionName(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].name.apply_change(c) }
-        .CriterionRun(i,c) => if i < s.criteria.len() { let _ = s.criteria[i].run.apply_change(c) }
+        .CriterionRun(i,c) => {
+            if s.open.is_empty() && i < s.criteria.len() { let _ = s.criteria[i].run.apply_change(c) }
+            else if i < s.methods.len() { let _ = s.methods[i].run.apply_change(c) }
+        }
+        .Method(i,m) => {
+            if s.open.is_empty() { set_method(mut s.criteria,i,m) } else { set_method(mut s.methods,i,m) }
+        }
+        .Minimum(i) => {
+            if s.open.is_empty() { cycle_minimum(mut s.criteria,i) } else { cycle_minimum(mut s.methods,i) }
+        }
+        .Reviewer => {
+            if s.open.is_empty() { s.reviewer = next_reviewer(s.reviewer) }
+            else { s.draft_reviewer = next_reviewer(s.draft_reviewer) }
+        }
         .ContextClick => s.context_pending = true
         .ShowArchive => { s.archive = !s.archive; s.menu = NONE }
         .ToggleDefault(key,on) => return .Some(Order { verb: "set", key, text: if on { "on" } else { "off" }, repo: s.scope.clone() })

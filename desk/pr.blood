@@ -16,7 +16,7 @@ priv fn lineage(s: Desk, id: str) -> Vec<str> {
         tip = next
         steps += 1
     }
-    let ids = chain(s.rows,tip)
+    let ids = chain(s.rows,tip,false)
     let first: u64 = 0
     for i in 0..ids.len() {
         // The one that is open belongs to it in any case.
