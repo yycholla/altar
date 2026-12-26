@@ -2,6 +2,7 @@ namespace altar
 
 /// How to start the coding agent.
 pub struct Agent {
+    pub image: str = "",
     pub max_log_bytes: u64 = 67_108_864, pub max_file_bytes: u64 = 0, pub max_address_bytes: u64 = 0,
     pub memory_bytes: u64 = 0, pub disk_bytes: u64 = 0, pub runtime: str = "",
     pub prior_dir: str = "",
@@ -148,6 +149,8 @@ priv fn open_tunnel(host: str, dir: str) -> std.sys.IoChild needs { std.sys.Fs, 
     fail Broken { why: "the tunnel to $host did not open" }
 }
 
+priv struct Message { priv text: str, priv image: str = "" }
+
 /// The messages a person has sent to the job in `home`, oldest first.
 pub fn inbox(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists("$home/inbox.json")? { return [] }
@@ -198,7 +201,7 @@ priv fn converse(dir: str, cmd: std.sys.Command, a: Agent, task: str, home: str,
     let told = try {
         child.write_all(greeting(a))?
         let t = Talk { harness: a.harness }
-        let queue: Vec<str> = [task.clone()]
+        let queue: Vec<Message> = [Message { text: task.clone(), image: a.image.clone() }]
         let (sent, taken, again, read, open) = (0u64, 0u64, 0u64, 0u64, true)
         loop {
             // The end of the log is worth a look before the program's own end is.
@@ -214,13 +217,19 @@ priv fn converse(dir: str, cmd: std.sys.Command, a: Agent, task: str, home: str,
             if !t.broken.is_empty() { cut = .Some(t.broken.clone()); break }
             if !open { continue }
             let messages = inbox(home)?
-            while taken < messages.len() { queue.push(messages[taken].clone()); taken += 1 }
+            while taken < messages.len() {
+                let path = "$home/inbox-$taken.png.b64"
+                let image = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path) ?? { cut = .Some("cannot read attached image"); break } } else { "" }
+                queue.push(Message { text: messages[taken].clone(), image })
+                taken += 1
+            }
+            if cut is .Some(_) { break }
             // A message that came just as the agent finished is refused, and starts something new.
             while again < t.refused.len() { queue.push(queue[t.refused[again]].clone()); again += 1 }
             if again > 1 { cut = .Some("${a.harness.title()} does not take messages: ${t.said}"); break }
             if t.resting(sent) && sent == queue.len() { child.close_stdin(); open = false }
             while sent < queue.len() {
-                let .Some(line) = t.pass(a, sent, queue[sent]) else { break }
+                let .Some(line) = t.pass(a, sent, queue[sent].text, queue[sent].image) else { break }
                 child.write_all(line)?
                 sent += 1
             }

@@ -93,7 +93,17 @@ priv fn object(fields: Vec<(str, str)>) -> str {
     "{${std.text.join(["${quoted(k)}:$v" for (k, v) in fields], ",")}}"
 }
 priv fn quoted(text: str) -> str { std.json.encode(text.clone()) }
-priv fn text_part(text: str) -> str { "[${object([("type", "\"text\""), ("text", quoted(text))])}]" }
+priv fn content(text: str, image: str, h: Harness) -> str {
+    let part = object([("type", quoted("text")), ("text", quoted(text))])
+    if image.is_empty() { return "[$part]" }
+    let picture = if h == .Claude {
+        let source = object([("type",quoted("base64")),("media_type",quoted("image/png")),("data",quoted(image))])
+        object([("type",quoted("image")),("source",source)])
+    } else {
+        object([("type",quoted("image")),("url",quoted("data:image/png;base64,$image"))])
+    }
+    "[$part,$picture]"
+}
 
 /// Messages to Codex have the numbers from here on. The first ones belong to the greeting.
 priv const FIRST: u64 = 10
@@ -129,17 +139,21 @@ pub fn greeting(a: Agent) -> str {
 }
 
 /// The line that passes message `k` to the agent, or nothing if it can't take one yet.
-pub fn Talk.pass(t: Talk, a: Agent, k: u64, text: str) -> Option<str> {
-    if t.harness == .Claude { return .Some("${object([("type", "\"user\""), ("message", object([("role", "\"user\""), ("content", text_part(text))]))])}\n") }
+pub fn Talk.pass(t: Talk, a: Agent, k: u64, text: str, image: str = "") -> Option<str> {
+    if t.harness == .Claude { return .Some("${object([("type", "\"user\""), ("message", object([("role", "\"user\""), ("content", content(text,image,t.harness))]))])}\n") }
     // What it makes of the last message decides how to send the next one.
     if t.heard < k { return .None }
     if t.harness == .Pi {
         let fields: Vec<(str, str)> = [("id", "\"$k\""), ("type", "\"prompt\""), ("message", quoted(text))]
+        if !image.is_empty() {
+            let part = object([("type",quoted("image")),("mimeType",quoted("image/png")),("data",quoted(image))])
+            fields.push(("images","[$part]"))
+        }
         if t.working { fields.push(("streamingBehavior", "\"steer\"")) }
         return .Some("${object(fields)}\n")
     }
     if t.thread.is_empty() || t.working && t.turn.is_empty() { return .None }
-    let params: Vec<(str, str)> = [("threadId", quoted(t.thread)), ("input", text_part(text))]
+    let params: Vec<(str, str)> = [("threadId", quoted(t.thread)), ("input", content(text,image,t.harness))]
     if t.working { params.push(("expectedTurnId", quoted(t.turn))) } else {
         if !a.effort.is_empty() { params.push(("effort", quoted(a.effort))) }
         if a.fast { params.push(("serviceTier", "\"priority\"")) }
@@ -255,7 +269,7 @@ pub fn read_reply(h: Harness, log: str) -> Reply {
     let t = Talk { harness: h }
     for line in log.lines() { t.hear(line) }
     if !t.ended { return Reply { ok: false, why: if t.broken.is_empty() { "the agent ended without a result" } else { t.broken.clone() }, cost_usd: t.cost_usd, turns: t.turns, tokens: t.tokens } }
-    Reply { ok: t.ok, why: t.said.clone(), cost_usd: t.cost_usd, turns: t.turns, tokens: t.tokens }
+    Reply { ok: t.ok, why: report_text(t.said), cost_usd: t.cost_usd, turns: t.turns, tokens: t.tokens }
 }
 
 // ---- What each program says about its models
@@ -328,4 +342,28 @@ priv fn host_of(url: str) -> str {
     let rest = std.text.strip_prefix(url, "https://") ?? return ""
     let name = rest.split("/")[0].clone()
     if name.is_empty() || name.contains(":") { name } else { "$name:443" }
+}
+
+/// Inline pictures stay in the log. Job summaries go to every desk and into follow-up prompts.
+priv fn report_text(text: str) -> str {
+    let prefix = "data:image/png;base64,"
+    let at = 0u64
+    let out = ""
+    loop {
+        let start = text.find_from(prefix,at) ?? break
+        out.push(text[at..start].clone())
+        out.push("[image]")
+        at = start+prefix.len()
+        while at < text.len() {
+            let c = text.byte(at)
+            if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=') { break }
+            at += 1
+        }
+    }
+    out.push(text[at..text.len()].clone())
+    out
+}
+
+test "inline image bytes are kept out of job summaries and follow-up prompts" {
+    assert report_text("One data:image/png;base64,A+/= two data:image/png;base64,YWJj") == "One [image] two [image]"
 }

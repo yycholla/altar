@@ -296,6 +296,12 @@ Merge checks the current verdict against the job and refuses changed findings or
 
 Rejudging runs no agent and keeps the original base. If the target branch moved, the change still needs a new base. A failed gate cannot be approved. The merged job records the time, operator and approval reason. With no reason supplied, it records the findings accepted. The web desk passes the authenticated Tailscale login. Local identity comes from the environment. These records rely on trusted local state.
 
+## Troubleshooting the gate
+
+If a check prints `pkg: package errno 30`, Blood tried to write to a read-only filesystem. The gate mounts its package cache read-only. A missing dependency can cause this even when a local build succeeds using an existing `.blood` directory. For Altar's window checks, run `(cd desk && blood pkg fetch)` on the host with the same user and package cache as the gate. The root package has a separate dependency list. If you set `BLOOD_PKG_CACHE`, use the same path for both the fetch and the gate.
+
+If `git read-tree` reports `Disk quota exceeded` for a file under `/tmp`, check the gate user's disk and inode quotas on the filesystem backing that directory. The gate needs room there for its private Git index and both checkouts before checks can run. Once the host is ready, run `./altar rejudge JOB` to retry the same commit.
+
 ## The window
 
 ```sh
@@ -318,6 +324,10 @@ Choose **Archive** on a finished chat to move it out of the inbox. Open **Archiv
 ```
 
 Both settings start off. Change them under **Finished chats** in global or project settings. A normal run always removes its temporary checkout. After an interruption, recover the job first. With cleanup enabled, recovery, merging and archiving remove leftover temporary files, including uncommitted edits. Cleanup requires an Altar ownership marker and leaves the project's Git worktrees alone. Restoring a chat cannot recover deleted temporary files.
+
+Paste a screenshot into the message field in the browser. In the Linux window use **Paste image** or **Ctrl+Shift+V** with `wl-paste` (Wayland) or `xclip` (X11) installed. Each draft holds one image. Paste again to replace it or choose **Remove image**. You can send an image alone, with a task, in a follow-up or while the agent works. From the CLI use `altar run "Fix this layout" --image-stdin < screen.png` or `altar tell JOB "See the overlap" --image-stdin < screen.png`. Choose a model that accepts images.
+
+The desk previews non-interlaced 8-bit RGB and grayscale PNGs with optional alpha, up to 4 MiB, 8192 pixels per side and 12 megapixels. It shows up to 12 images in the open thread. Agents can return inline PNGs in image blocks or Markdown data URLs. To show a small screenshot from a shell tool, print a single line with `printf 'altar-image:' && base64 -w0 screen.png && echo`. Tool output limits still apply. The desk never follows image links or opens paths from the log. Screenshots can remain in job logs, message files and browser drafts, so keep secrets out of them.
 
 Below a new task you choose its project, branch, agent, model, effort, speed and limits. *Settings*, at the bottom of the list, holds what new tasks start with, one choice of model, effort and speed for each agent, and the projects that are always offered. *Browse folders* there finds one by walking through the disk. Only a Git repository with a `package.blood` or `workspace.blood` at its top can be added.
 
@@ -556,11 +566,12 @@ The mandatory offline factory check runs `tests/factory.sh`, including signed mu
 
 ## Review a candidate
 
-In Changes, select a candidate line in a changed text file to leave a comment. The Gate view has a filter for failures and approvals, per-item approval buttons and review history. The web desk reserves these decisions for owners. Comments are advisory. Each manual acceptance item and the independent review request needs its own approval before the final merge decision.
+In Changes, select a candidate line in a changed text file to leave a comment. On Gate, choose **Approve item** for each finding you want to record, including new access and programs without caps. The count updates as you approve items. Review history shows who approved each one. You can still approve remaining ordinary findings at merge time. The web desk reserves these decisions for owners. Comments are advisory. Each manual acceptance item and the independent review request needs its own approval before the final merge decision.
 
 ```sh
 altar reviews JOB
 altar comment JOB "Explain the zero case" --file lib.blood --line 8 --round 2
+altar approve JOB "pkg/graft now needs Tracer" --round 2
 altar approve JOB "acceptance: check docs" --round 2 --reason "Read the updated examples"
 altar merge JOB --approve
 ```

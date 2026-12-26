@@ -81,7 +81,7 @@ priv fn rule_row(s: Desk, i: u64, r: Rule, width: f32, mut v: ui.View<Action>) {
     let bad = r.state == "fail" || r.state == "ask"
     let out = is_out(s, key, bad)
     let said = match r.state {
-        "fail" => if out { "Failed" } else { r.said }, "ask" => if out { "Needs your approval" } else { r.said }
+        "fail" => if out { "Failed" } else { r.said }, "ask" => if out { "See approval requests" } else { r.said }
         "run" => "Running", "wait" => "Waiting", "skip" => "Not judged", _ => r.said
     }
     v.col("rule$i", ui.Box { w: .Fill }) { mut v =>
@@ -205,7 +205,11 @@ priv fn verdict(s: Desk, r: Row) -> str {
     if s.gating { return "The gate is testing the commit in a sandbox of its own." }
     match r.job.outcome {
         "pass" => "The commit passed every rule."
-        "ask" => "Nothing failed, but you have to approve ${plural(r.job.asks.len(), "point")}."
+        "ask" => {
+            let pending = r.job.asks.filter { item => !approved(r.job,item) }.len()
+            if pending == 0 { "All items approved for this round. Confirm the merge separately." }
+            else { "Nothing failed. Still awaiting approval for ${plural(pending, "item")}." }
+        }
         "fail" => "The commit may not merge."
         _ => if r.stage == .Judging { "The gate is testing the commit in a sandbox of its own." } else if r.stage == .Working { "The gate judges the commit when the agent is done." } else { "There is no verdict for this job." }
     }
@@ -253,7 +257,6 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             }
             if !busy {
                 for i in 0..r.job.fails.len() { prose(s,mut v, "fail$i", "× ${r.job.fails[i]}", accent()) }
-                for i in 0..r.job.asks.len() { prose(s,mut v, "ask$i", "? ${r.job.asks[i]}", grey(249)) }
                 if !known && !r.job.commit.is_empty() { prose(s,mut v, "old", "This job was judged before the gate kept its details. Run the gate again to see each rule and test.", grey(150)) }
             }
             if !r.job.deliveries.is_empty() {

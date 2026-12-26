@@ -47,6 +47,7 @@ priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
 @derive(std.Json, Eq)
 priv struct Order {
     priv ids: Vec<str> = [],
+    priv image: str = "",
     priv round: u64 = 0, priv line: u64 = 0,
     priv spec: str = "",
     priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
@@ -184,7 +185,15 @@ priv fn take(mut s: Desk, look: Look) {
             if s.parts[k].id != news.id || news.read <= s.parts[k].read { continue }
             for e in news.events {
                 if e.kind == .You { s.sent = s.sent.filter { m => plain(m) != e.text } }
-                add(mut s.parts[k].events,e.clone())
+                let event = e.clone()
+                if event.kind == .Image {
+                    let data = std.mem.take(mut event.text)
+                    if s.photos.len() <= 12 && preview(data) is .Some(p) {
+                        event.slot = s.photos.len()
+                        s.photos.push(photo(move p))
+                    }
+                }
+                add(mut s.parts[k].events,move event)
             }
             s.parts[k].read = news.read
             s.grown += 1

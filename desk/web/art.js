@@ -11,13 +11,14 @@ const view = (plane, bytes) => new DataView(plane.buffer, plane.byteOffset, byte
 /// `pictures` holds { w, h, data } for picture 1 and on. They are all taken before the first frame,
 /// because a call into the module can move its memory, and with it the frame that is being painted.
 export function painter(pictures) {
-  const sheets = pictures.map(p => {
+  const sheet = p => {
     const c = document.createElement('canvas')
     c.width = p.w
     c.height = p.h
     c.getContext('2d').putImageData(new ImageData(p.data, p.w, p.h), 0, 0)
     return c
-  })
+  }
+  const sheets = pictures.map(sheet)
 
   // Runs `body` inside a rectangle, unless that is empty.
   const within = (ctx, x, y, w, h, body) => {
@@ -68,7 +69,7 @@ export function painter(pictures) {
     within(ctx, c(0), c(1), c(2), c(3), line)
   }
 
-  return (ctx, frame, width, height, scale) => {
+  const paint = (ctx, frame, width, height, scale) => {
     ctx.setTransform(scale, 0, 0, scale, 0, 0)
     ctx.clearRect(0, 0, width, height)
 
@@ -97,4 +98,9 @@ export function painter(pictures) {
       labels(ctx, runs, width, height, scale, layer, false, band)
     })
   }
+  paint.photo = bytes => {
+    const [id, w, h] = new Uint32Array(bytes.buffer, 0, 3)
+    sheets[id - 1] = sheet({ w, h, data: new Uint8ClampedArray(bytes.buffer, 12) })
+  }
+  return paint
 }

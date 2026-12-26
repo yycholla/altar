@@ -566,3 +566,39 @@ test "small model names the job without changing the task or checkout" {
         assert r.job.turns == 4 && r.job.cost_usd == 0.35 && !r.files.contains("extra")
     }
 }
+
+/// Access findings are approved independently and only for the judged revision.
+test "approve exact gate findings in the current review round" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-review")?
+        defer t.close_quiet()
+        let state = t.path()
+        std.sys.Fs.make_dir_all("$state/jobs/one")?
+        let caps = "apps/explorer has a program but no `caps`, so the program may use anything"
+        let need = "pkg/graft now needs Tracer"
+        let j = altar.Job { id: "one", repo: "", base: "base", task: "x", status: "committed", why: "",
+            branch: "altar/one", commit: "head", cost_usd: 0.0, turns: 1, judged_subject: "subject",
+            review_round: 2, outcome: "ask", asks: [caps.clone(), need.clone()] }
+        j.save(state)?
+        let r = altar.Review { round: 2, commit: "head", operator: "owner", at: 1, criterion: caps.clone() }
+        altar.review(state,"one",r)?
+        let saved = altar.load_job(state,"one")?
+        assert altar.approved_item(saved,caps) && !altar.approved_item(saved,need)
+        assert try { altar.review(state,"one",r)?; false } catch { altar.Broken { .. } => true, _ => ? }
+        r.criterion = "pkg/graft now needs Exporter"
+        assert try { altar.review(state,"one",r)?; false } catch { altar.Broken { .. } => true, _ => ? }
+        r.criterion = need.clone()
+        r.round = 1
+        assert try { altar.review(state,"one",r)?; false } catch { altar.Broken { .. } => true, _ => ? }
+        r.round = 2
+        altar.review(state,"one",r)?
+        let both = altar.load_job(state,"one")?
+        assert both.reviews.len() == 2 && altar.approved_item(both,need)
+        both.review_round += 1
+        assert !altar.approved_item(both,caps)
+        both.fails = ["failed"]
+        both.save(state)?
+        r.round = 3
+        assert try { altar.review(state,"one",r)?; false } catch { altar.Broken { .. } => true, _ => ? }
+    }
+}

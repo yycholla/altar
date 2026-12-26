@@ -136,6 +136,7 @@ priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.P
 /// Runs `altar` for an order and returns its complaint, or nothing.
 priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
     let .Some(args) = order_args(o) else { return "altar can't do that" }
+    if !o.image.is_empty() && o.verb != "run" && o.verb != "tell" { return "Images require a message." }
     let c = std.sys.command(program)
     c.args = args.clone()
     c.timeout_ns = 20_000_000_000
@@ -168,7 +169,7 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
         c.stdout = .Null
         c.stderr = .File { path: log }
     }
-    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
+    let out = dispatch(c,o) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
     if (o.verb == "upstream" || o.verb == "dashboard" || o.verb == "policy" || o.verb == "compliance" || o.verb == "metrics") && out.status == .Code(0) { return out.stdout.clone() }
     if out.status == .Code(0) { return "" }
     if o.verb == "queue" || o.verb == "run" || o.verb == "rebase" || o.verb == "sync" || o.verb == "rejudge" { return "altar did not start" }
@@ -193,4 +194,21 @@ priv fn fresh_lines(path: str, from: u64) -> (str, u64) needs { std.sys.Fs } fai
     let bytes = buf.view_of()
     while got > 0 && bytes[got-1] != 10 { got -= 1 }
     (std.text.from_utf8_slice(bytes[0..got]) ?? "", from + got)
+}
+
+/// Keep binary data out of argv, including on the detached run path.
+priv fn dispatch(c: std.sys.Command, o: Order) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    if o.image.is_empty() { return std.sys.Process.run_status(c)? }
+    let .Some(bytes) = png_bytes(o.image) else { fail std.sys.IoError { path: "PNG", kind: .Invalid } }
+    let cmd = c.clone()
+    cmd.args.push("--image-stdin")
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Pipe
+    opts.stdout = c.stdout.clone()
+    opts.stderr = c.stderr.clone()
+    let child = std.sys.spawn_io(cmd,opts)?
+    let wrote = try child.write_all(bytes)
+    if wrote is .Err(e) { child.abort(); fail e }
+    child.close_stdin()
+    child.close()?
 }
