@@ -1134,3 +1134,16 @@ test "web gate requests a frame only when its idle animation starts or stops" {
     request_frame(mut p)
     assert !p.beating && !follow_page(mut p)
 }
+
+/// A remote revision can only be merged while its published head matches.
+test "GitHub revisions bypass the local queue and respect remote state" {
+    let s = bench("committed","pass")
+    s.rows[0].job.commit = "abc"
+    s.rows[0].job.forge = Forge { repo: "example/test", number: 1, status: "open" }
+    assert mergeable(s,s.rows[0])
+    assert !queueable(s,s.rows[0])
+    for status in ["changed","closed","error","merged"] {
+        s.rows[0].job.forge.status = status.clone()
+        assert !mergeable(s,s.rows[0])
+    }
+}

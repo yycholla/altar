@@ -4,7 +4,7 @@ namespace desk
 priv struct Position { priv note: str, priv pid: u64, priv owner: str, priv active: bool }
 
 priv fn queueable(s: Desk, r: Row) -> bool {
-    s.can_publish && !s.waiting && !s.gating && r.stage == .Ready && !r.job.queued &&
+    r.job.forge.repo.is_empty() && s.can_publish && !s.waiting && !s.gating && r.stage == .Ready && !r.job.queued &&
         !r.job.commit.is_empty() && decision(r.job) != "changes" && newest(s,r.job.id)
 }
 

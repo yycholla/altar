@@ -47,6 +47,13 @@ pub fn recover(state: str, id: str) -> Job needs { std.sys.Env, std.sys.Fs, std.
                 !v.fails.is_empty() || !(v.outcome == "pass" || v.outcome == "ask" && !j.approval_reason.is_empty()) {
                 fail Broken { why: "inconsistent merge evidence" }
             }
+            if !j.forge.repo.is_empty() {
+                j.forge = github_pr(state,j,"refresh")?
+                if j.forge.status == "merged" { j.status = "merged" }
+                else { j.status = "committed"; j.merge_verdict = .None; j.merged_at = 0; j.merged_by = "" }
+                j.save(state)?
+                return j
+            }
             let head = commit_id(j.repo, "refs/heads/${j.into}")?
             if head == j.base {
                 j.status = "committed"

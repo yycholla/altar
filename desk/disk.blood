@@ -47,6 +47,25 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
         }
         out.jobs.push(Seen { alive: working_here(job), job })
     }
+    // Poll linked PRs independently of the active tab. Limit launches across
+    // windows and web requests, and leave the UI free while GitHub responds.
+    for seen in out.jobs {
+        let j = seen.job
+        if j.forge.number == 0 || j.forge.synced || j.archived || j.forge.checked+60 > out.now ||
+            (j.status != "committed" && j.status != "merged") || !is_job(j.id) ||
+            out.jobs.any({ other => other.job.after == j.id && j.status != "merged" }) { continue }
+        let stamp = "$state/jobs/${j.id}/github.poll"
+        let last = std.num.parse_u64(std.sys.Fs.read_text(stamp) ?? "") ?? 0
+        if last+60 > out.now { continue }
+        std.sys.write_text(stamp,"${out.now}") catch { std.sys.IoError { .. } => continue }
+        let c = std.sys.command("/usr/bin/setsid")
+        c.args = ["-f",program.clone(),"pr-refresh",j.id.clone()]
+        c.stdout = .Null
+        c.stderr = .Null
+        let started = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { out.note = "$path: $kind"; break } }
+        if started.status != .Code(0) { out.note = "Could not start GitHub refresh." }
+        break
+    }
     out.prefs = std.json.decode<Prefs>(std.sys.Fs.read_text("$config/settings.json") ?? "") catch { std.json.Bad { .. } => Prefs {} }
     let agents = std.sys.Fs.read_text("$state/agents.json") ?? ""
     if mark_of(agents) != want.known {
@@ -148,7 +167,7 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
         for a in args { c.args.push(a.clone()) }
         c.timeout_ns = 20_000_000_000
     }
-    if o.verb == "remote" || o.verb == "publish-remote" { c.timeout_ns = 180_000_000_000 }
+    if o.verb == "merge" || o.verb == "remote" || o.verb == "publish-remote" { c.timeout_ns = 180_000_000_000 }
     if o.verb == "deploy" { c.timeout_ns = 180_000_000_000 }
     if o.verb == "agents" || o.verb == "judge" || o.verb == "retest" || o.verb == "release" {
         // The answer shows up in the state folder.

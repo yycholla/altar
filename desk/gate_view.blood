@@ -235,7 +235,7 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", if cache_retry(r.job) { "Repair cache and retry" } else { "Run the gate again" }, !known || cache_retry(r.job), .Judge) } }
             if !busy && !s.starting && (r.job.status == "committed" || r.stage == .Unchanged && !r.job.after.is_empty() || !r.job.rebased.is_empty() && (r.stage == .Failed || r.stage == .Stopped)) {
                 v.row("replay", ui.Box {}) { mut v => action(mut v, s.print, "rebase", "Rebase and rerun gate", false, .Rebase) }
-                if s.can_publish {
+                if s.can_publish && r.job.forge.repo.is_empty() {
                     v.row("upstream", ui.Box {}) { mut v => action(mut v,s.print,"check","Check upstream",false,.Upstream) }
                     if !s.upstream.summary.is_empty() { prose(s,mut v,"plan",s.upstream.summary,grey(190)) }
                     if !s.upstream.token.is_empty() {
@@ -246,7 +246,9 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 v.text_box("cost", "If the change conflicts with ${r.job.into}, an agent resolves it in this chat, within your budget.", .Fill, .Hug, ink(mut v, 12.0, grey(130)))
             }
             if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
-            if r.stage == .Merged { remote_panel(s,mut v); release_panel(s, width, mut v) }
+            if !r.job.forge.repo.is_empty() { github_panel(s,r.job,mut v) }
+            else if r.stage == .Merged { remote_panel(s,mut v) }
+            if r.stage == .Merged { release_panel(s, width, mut v) }
             if known {
                 section(mut v, s.print, "what", "What was checked", width)
                 v.row("filter",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if s.evidence_only { "Show all checks" } else { "Show failures and approvals" },false,.ToggleEvidence) }

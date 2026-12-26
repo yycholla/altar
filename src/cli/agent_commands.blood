@@ -31,7 +31,7 @@ priv fn work(a: CliArguments, supplied: Tools, state: str) -> u8 needs { std.sys
             begin(move approved,prompt,tools,agent,state)?
         }
         else if !a.after.is_empty() { follow_job(a.after, a.subject, tools, agent, state)? }
-        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !branch.is_empty() { branch.clone() } else { current_branch(a.repo)? }, a.subject, tools, agent, state, a.verb == "propose")? }
+        else { run_job(a.repo, if !a.base.is_empty() { a.base.clone() } else if !branch.is_empty() { branch.clone() } else { default_target(a.repo)? }, a.subject, tools, agent, state, a.verb == "propose")? }
     let spent = 0.0
     let previous: Option<Verdict> = .None
     loop {
@@ -43,7 +43,7 @@ priv fn work(a: CliArguments, supplied: Tools, state: str) -> u8 needs { std.sys
             return if pending { 3 } else { 5 }
         }
         let v = judge_job(mut j, tools, state)?
-        if !a.json { std.sys.Stdio.write_out(describe(v))? }
+        if !a.json { std.sys.Stdio.write_out(describe(v))?; if !j.forge.repo.is_empty() { std.sys.Stdio.write_out("${j.forge.summary} ${j.forge.url}\n")? } }
         spent += j.cost_usd
         let next = try remaining(agent, spent, std.sys.Clock.now() - started)
         if repairs == 0 || j.incomplete_cost || !repairable(previous, v) || !(j.cost_usd > 0.0) || next is .Err(_) {

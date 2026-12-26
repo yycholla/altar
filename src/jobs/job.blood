@@ -4,6 +4,7 @@ namespace altar
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub forge: Forge = Forge {},
     pub title: str = "",
     pub review_round: u64 = 0, pub reviews: Vec<Review> = [],
     pub archived: bool = false, pub worktree: bool = false,
@@ -191,11 +192,14 @@ pub fn run_job(repo: str, base: str, task: str, tools: Tools, a: Agent, state: s
 priv fn new_task(repo: str, base: str, task: str, tools: Tools) -> Job needs { std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     // The window reads the record from another folder, so the path has to be whole.
     let root = git(repo, ["rev-parse", "--show-toplevel"])?.trim().clone()
-    let commit = commit_id(root, base) catch { GitError { .. } => fail Broken { why: "$root has no branch or commit \"$base\"" }, _ => ? }
+    let forge = github(root,base,"base",Forge {})?
+    let commit = if !forge.tip.is_empty() { forge.tip.clone() } else {
+        commit_id(root, base) catch { GitError { .. } => fail Broken { why: "$root has no branch or commit \"$base\"" }, _ => ? }
+    }
     need_blood(root, commit)?
     let _ = combine(policy(tools)?, read_project(gate_file(root, commit)? ?? "{}")?)?
     Job {
-        spec: tools.spec.clone(), id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
+        forge, spec: tools.spec.clone(), id: "", repo: root, base: commit.clone(), task: task.clone(), into: base.clone(), start: commit,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
 }
@@ -210,21 +214,22 @@ priv fn need_blood(repo: str, commit: str) needs { std.sys.Process } fails { Git
 /// Lets a new agent go on from the files of the finished job `id`, with `message` as its task.
 pub fn follow_job(id: str, message: str, tools: Tools, a: Agent, state: str, repair: bool = false) -> Job needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     // A rebase that came to nothing leaves the change it replayed as the work to go on from.
-    let old = load_job(state, id)?
+    let old = refresh_pr(state,id,"refresh")?
     if old.planning { fail Broken { why: "a proposal requires explicit approval before implementation" } }
     if old.dropped_rebase() { old = load_job(state, old.rebased)? }
-    if repair && (old.status != "committed" || old.outcome != "fail" || old.fails.is_empty() || commit_id(old.repo, "refs/heads/${old.into}")? != old.base) {
+    if repair && (old.status != "committed" || old.outcome != "fail" || old.fails.is_empty() || target_tip(old)? != old.base) {
         fail Broken { why: "repair requires a failed commit on an unchanged base" }
     }
     if old.working() { fail Broken { why: "the agent of job $id is still at work" } }
     if old.into.is_empty() { fail Broken { why: "job $id is too old to go on from" } }
     // After a merge the next change starts from the branch as it is now.
-    let base = if old.status == "merged" { commit_id(old.repo, old.into)? } else { old.base.clone() }
+    let forge = if old.status == "merged" { github(old.repo,old.into,"base",Forge {})? } else { old.forge.clone() }
+    let base = if old.status != "merged" { old.base.clone() } else if forge.tip.is_empty() { commit_id(old.repo,old.into)? } else { forge.tip.clone() }
     let start = if old.status == "unchanged" && !old.start.is_empty() { old.start.clone() }
         else if old.status == "merged" || old.commit.is_empty() { base.clone() } else { old.commit.clone() }
     need_blood(old.repo, base)?
     let j = Job {
-        repair, spec: if old.status == "merged" { "" } else { old.spec.clone() }, id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
+        forge, repair, spec: if old.status == "merged" { "" } else { old.spec.clone() }, id: "", repo: old.repo.clone(), base, task: message.clone(), into: old.into.clone(), after: id.clone(), start,
         status: "running", why: "", branch: "", commit: "", cost_usd: 0.0, turns: 0,
     }
     begin(move j, "${background(old, repair)}The message:\n\n$message", tools, a, state)?
@@ -317,6 +322,7 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
     j.apply_verdict(v)
     save(state, v)?
     j.save(state)?
+    if !j.forge.repo.is_empty() { j = refresh_pr(state,j.id,"publish")? }
     v
 }
 
@@ -421,13 +427,14 @@ pub fn stop(state: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, B
 /// merges, and an `ask` only when `approved`.
 pub fn merge(state: str, id: str, approved: bool, reason: str = "", queued: Option<Job> = .None) -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
-    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+    let authorized = std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let j = load_job(state, id)?
         if j.status != "committed" { fail Broken { why: "job $id has nothing to merge" } }
         check_decision(j)?
         if queued is .Some(expected) { require_head(state,expected)? }
         let target = "refs/heads/${j.into}"
-        if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
+        if !j.forge.repo.is_empty() && newest_turn(state,id)?.id != id { fail Broken { why: "Merge the latest revision." } }
+        if j.forge.repo.is_empty() && commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
         tools.spec = j.spec.clone()
         let .Some(v) = recall(j.repo, j.commit, j.base, tools, state)? else {
             fail Broken { why: "no current verdict for job $id; run altar rejudge $id" }
@@ -452,8 +459,35 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "", queued: Opti
         j.owner = owner(j.pid)
         j.merged_at = now()
         j.save(state)?
+        if !j.forge.repo.is_empty() { return j }
         advance(j, target)?
         if commit_id(j.repo, target)? != j.commit { fail Broken { why: "target changed during merge; recover job $id" } }
+        j.status = "merged"
+        apply_history_settings(mut j)
+        j.save(state)?
+        j
+    }?
+    if authorized.status == "merged" { return authorized }
+    // Never hold the global verdict lock over a network request.
+    let result = github_pr(state,authorized,"merge") catch {
+        Broken { why } => Forge { status: "error", summary: why, ..authorized.forge.clone() },
+        _ => ?,
+    }
+    std.sys.Fs.with_lock("$state/verdict.lock",.Exclusive) {
+        let j = load_job(state,id)?
+        if j.status != "merging" || j.commit != authorized.commit || j.owner != authorized.owner {
+            fail Broken { why: "Merge state changed. Refresh the GitHub PR." }
+        }
+        j.forge = result.clone()
+        if result.status != "merged" {
+            j.status = "committed"
+            j.merge_verdict = .None
+            j.merged_at = 0
+            j.merged_by = ""
+            j.approval_reason = ""
+            j.save(state)?
+            fail Broken { why: result.summary.clone() }
+        }
         j.status = "merged"
         apply_history_settings(mut j)
         j.save(state)?
@@ -620,13 +654,11 @@ pub fn rebase_job(state: str, id: str, resolved: str) -> Job needs { std.sys.Clo
     let old = candidate(state,id)?
     if old.status != "committed" || old.into.is_empty() { fail Broken { why: "rebase requires an unmerged commit" } }
     let last = newest_turn(state,id)?
-    let repo = old.repo.clone()
-    let target = "refs/heads/${old.into}"
-    let base = commit_id(repo,target)?
+    let base = target_tip(old)?
     let j = replay(state,old,last.id,base,resolved)?
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let latest = load_job(state,old.id)?
-        if latest.status != "committed" || latest.commit != old.commit || commit_id(j.repo,target)? != j.base {
+        if latest.status != "committed" || latest.commit != old.commit || target_tip(j)? != j.base {
             fail Broken { why: "job or target changed during rebase" }
         }
         let _ = git(j.repo,["update-ref","refs/heads/${j.branch}",j.commit.clone(),""])?
@@ -664,7 +696,7 @@ priv fn replay(state: str, old: Job, after: str, base: str, resolved: str) -> Jo
     let commit = git_env(repo,altar_author(),["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
     let changes = change_counts(repo,base,commit)?
     Job {
-        id: key, repo, base: base.clone(), start: base.clone(), after: after.clone(), rebased: old.id.clone(), into: old.into.clone(),
+        forge: old.forge.clone(), id: key, repo, base: base.clone(), start: base.clone(), after: after.clone(), rebased: old.id.clone(), into: old.into.clone(),
         title: old.title.clone(), task: "Rebase and rerun gate", why: "Rebased ${old.branch} onto ${old.into}.", spec: old.spec.clone(),
         agent: old.agent.clone(), model: old.model.clone(), effort: old.effort.clone(), fast: old.fast,
         started: now(), status: "committed", branch, commit, changes: .Some(changes), cost_usd: 0.0, turns: 0,

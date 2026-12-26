@@ -46,7 +46,7 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
   implement start the original task with the approved criteria
   reject  decline a criteria proposal without starting implementation
   run     let an agent do TASK on a new branch, then judge the result.
-          Use --base, the configured branch or the checked out branch, in that order.
+          Use --base, the configured branch, remote HEAD or the checked out branch, in that order.
           With --after, a new agent goes on from the files of a finished job
   tell    send a message to the agent while it works
   stop    end the agent; nothing is committed
@@ -61,9 +61,9 @@ priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base
   rebase  replay the change on the current target and run the gate. If they conflict, an agent
           resolves it in the same chat. --no-agent stops there instead
   rejudge run the gate again without starting another agent
-  pr      show revisions, review history, queue status and the current diff
+  pr      refresh GitHub, sync a merged target and show local revisions and review history
   queue   approve passing revisions for ordered local integration and merge
-  merge   fast-forward the job's base branch to its commit
+  merge   merge the linked GitHub PR or fast-forward a local target
   recipe  print the Thorn recipe for a temporary PostgreSQL environment
   agents  ask Claude Code, Codex and pi which models they have
   set     change what `run` does unless told otherwise. NAME is agent, budget, minutes,
@@ -99,7 +99,7 @@ priv fn positional_args(verb: str) -> Option<PositionalArgs> {
     match verb {
         "agents" | "compliance" | "dashboard" | "metrics" | "policy" | "prune" | "settings" => .Some(.NoSubject),
         "add" | "approve-pr" | "archive" | "clear-worktree" | "diff" | "forget" | "gate" |
-        "implement" | "judge" | "merge" | "pr" | "propose" | "queue-check" | "rebase" |
+        "implement" | "judge" | "merge" | "pr-refresh" | "pr" | "propose" | "queue-check" | "rebase" |
         "recipe" | "recover" | "reject" | "rejudge" | "remote" | "restore" | "reviews" |
         "run" | "status" | "stop" | "upstream" => .Some(.Subject),
         "adopt" | "approve" | "comment" | "delete-comment" | "delivery" | "deploy" |
