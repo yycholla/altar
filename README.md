@@ -75,6 +75,22 @@ The sandbox can write only the copy and temporary folders. It can read `/usr`, t
 
 Each job keeps `job.json` and the agent's log in `~/.local/state/altar/jobs/JOB`. A job that still says `running` when altar is gone was interrupted.
 
+## Pull requests and the merge queue
+
+Each chat opens a local pull request with its first job. Follow-ups and rebases add revisions. A follow-up after a merge starts another PR. The first job ID identifies the PR, and each revision keeps its own diff, gate result and review comments. No forge account or remote is required.
+
+```sh
+./altar pr JOB                  # history, current revision ID, queue status and diff
+./altar pr JOB --json           # includes each revision and its reviews
+./altar queue JOB1 JOB2 JOB3   # approve these exact passing revisions in this order
+```
+
+In the desk, open **Gate** and choose **Add to merge queue** on each passing revision. Review the ordered list, remove any unwanted entries, then choose **Approve and merge**. Only web owners can submit. The desk runs the queue in the background. The CLI waits for completion. Both update the local target branch only.
+
+A queue takes distinct PRs for one repository and branch. Use the latest job ID from each PR. Altar reuses a current passing verdict when the base still matches. It replays stale changes onto the preceding candidate and runs up to three gates concurrently. For A, B and C, the candidates are A, A+B and A+B+C. Altar waits for the batch, then revalidates each verdict against the actual target, rules and toolchain before fast-forwarding in order. If the target moves during testing, Altar rebuilds the remaining candidates up to three times.
+
+A conflict, changed review round, failed gate, new approval request or required independent review stops the queue. Even a clean replay needs review if a changed file’s old or new contents, mode or path differ from what was approved. Earlier merges stand. Later speculative commits never become PR heads. Read the stop reason on **Gate** or with `altar pr JOB`, resolve the issue and submit the remaining revisions again. An interrupted queue also requires fresh submission. The queue never starts an agent or carries manual approvals to another commit.
+
 ## Agent limits
 
 Set `max_agents` in root policy to limit concurrent agent jobs sharing this state folder. Zero means unlimited. Altar refuses a new agent when all slots are busy. Judging does not count against the limit. Altar checks process IDs, boot identity and process start times so that an interrupted job releases its slot.

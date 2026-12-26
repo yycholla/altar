@@ -46,6 +46,7 @@ priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
 /// Something that `altar` has to do. `job` is the open chat, or nothing for a new one.
 @derive(std.Json, Eq)
 priv struct Order {
+    priv ids: Vec<str> = [],
     priv round: u64 = 0, priv line: u64 = 0,
     priv spec: str = "",
     priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
@@ -95,6 +96,15 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
         "stop" => .Some(["stop",o.job.clone()])
         "retest" => if o.text.is_empty() || o.text.starts_with("-") { .None } else { .Some(["retest",o.job.clone(),o.text.clone()]) }
         "judge" => .Some(["judge",o.job.clone()])
+        "queue" => {
+            if o.ids.is_empty() || o.ids[0] != o.job { return .None }
+            let args: Vec<str> = ["queue"]
+            for id in o.ids {
+                if !is_job(id) || id.starts_with("-") { return .None }
+                args.push(id.clone())
+            }
+            .Some(args)
+        }
         "merge" => .Some(if o.approve { ["merge",o.job.clone(),"--approve"] } else { ["merge",o.job.clone()] })
         "tell" => if o.text.is_empty() { .None } else { .Some(["tell",o.job.clone()," ${o.text}"]) }
         "run" => {

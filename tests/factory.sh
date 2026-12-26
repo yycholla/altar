@@ -21,4 +21,5 @@ tests/referee.sh
 tests/governance.sh
 tests/repair.sh
 tests/rebase.sh
+tests/queue.sh
 SIGNED=1 MULTI=1 tests/release.sh

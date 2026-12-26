@@ -297,6 +297,13 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         j.save(state)?
         fail Broken { why }
     }
+    j.apply_verdict(v)
+    save(state, v)?
+    j.save(state)?
+    v
+}
+
+pub fn Job.apply_verdict(mut j: Job, v: Verdict) {
     j.claims = v.claims.clone()
     j.base_claims = v.base_claims.clone()
     j.observe(v)
@@ -305,9 +312,6 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
     j.fails = v.fails.clone()
     j.asks = v.asks.clone()
     j.passed = v.passed.clone()
-    save(state, v)?
-    j.save(state)?
-    v
 }
 
 /// Says in the report of a job why the gate ended early.
@@ -390,11 +394,12 @@ pub fn stop(state: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, B
 
 /// Moves the job's target branch to its commit. This is a person's decision: a `fail` never
 /// merges, and an `ask` only when `approved`.
-pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
+pub fn merge(state: str, id: str, approved: bool, reason: str = "", queued: Option<Job> = .None) -> Job needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { GitError, std.sys.IoError, Broken } {
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
         let j = load_job(state, id)?
         if j.status != "committed" { fail Broken { why: "job $id has nothing to merge" } }
+        if queued is .Some(expected) { require_head(state,expected)? }
         let target = "refs/heads/${j.into}"
         if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
         tools.spec = j.spec.clone()
@@ -558,12 +563,27 @@ pub fn Job.record_outcome(mut j: Job, outcome: str, at: u64) {
 pub fn rebase_job(state: str, id: str, resolved: str) -> Job needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { GitError, std.sys.IoError, Broken, Conflicts } {
     let old = candidate(state,id)?
     if old.status != "committed" || old.into.is_empty() { fail Broken { why: "rebase requires an unmerged commit" } }
-    let reviewed = acceptance(old.spec)?.independent_review
-    if reviewed && !resolved.is_empty() { fail Broken { why: "a new independent review requires an agent run" } }
     let last = newest_turn(state,id)?
     let repo = old.repo.clone()
     let target = "refs/heads/${old.into}"
     let base = commit_id(repo,target)?
+    let j = replay(state,old,last.id,base,resolved)?
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let latest = load_job(state,old.id)?
+        if latest.status != "committed" || latest.commit != old.commit || commit_id(j.repo,target)? != j.base {
+            fail Broken { why: "job or target changed during rebase" }
+        }
+        let _ = git(j.repo,["update-ref","refs/heads/${j.branch}",j.commit.clone(),""])?
+        j.save(state)?
+    }?
+    j
+}
+
+/// Construct a replay without publishing it. The queue can test a prospective parent first.
+priv fn replay(state: str, old: Job, after: str, base: str, resolved: str) -> Job needs { std.sys.Clock, std.sys.Process } fails { GitError, std.sys.IoError, Broken, Conflicts } {
+    let repo = old.repo.clone()
+    let reviewed = acceptance(old.spec)?.independent_review
+    if reviewed && !resolved.is_empty() { fail Broken { why: "a new independent review requires an agent run" } }
     need_blood(repo,base)?
     let tree = if resolved.is_empty() {
         let command = std.sys.command("/usr/bin/git")
@@ -587,19 +607,10 @@ pub fn rebase_job(state: str, id: str, resolved: str) -> Job needs { std.sys.Clo
     let message = "${title(old.task)}\n\nRebased from ${old.commit}\nAltar-Job: $key"
     let commit = git_env(repo,altar_author(),["commit-tree",tree,"-p",base.clone(),"-m",message])?.trim().clone()
     let changes = change_counts(repo,base,commit)?
-    let j = Job {
-        id: key, repo, base: base.clone(), start: base, after: last.id, rebased: old.id.clone(), into: old.into.clone(),
+    Job {
+        id: key, repo, base: base.clone(), start: base.clone(), after: after.clone(), rebased: old.id.clone(), into: old.into.clone(),
         title: old.title.clone(), task: "Rebase and rerun gate", why: "Rebased ${old.branch} onto ${old.into}.", spec: old.spec.clone(),
         agent: old.agent.clone(), model: old.model.clone(), effort: old.effort.clone(), fast: old.fast,
         started: now(), status: "committed", branch, commit, changes: .Some(changes), cost_usd: 0.0, turns: 0,
     }
-    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
-        let latest = load_job(state,old.id)?
-        if latest.status != "committed" || latest.commit != old.commit || commit_id(j.repo,target)? != j.base {
-            fail Broken { why: "job or target changed during rebase" }
-        }
-        let _ = git(j.repo,["update-ref","refs/heads/${j.branch}",j.commit.clone(),""])?
-        j.save(state)?
-    }?
-    j
 }
