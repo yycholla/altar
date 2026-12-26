@@ -230,10 +230,13 @@ priv fn revisions(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
     let ids = lineage(s,r.job.id)
     v.col("revisions",ui.Box { gap: 8.0 }) { mut v =>
         section(mut v,s.print,"title","Revisions",width)
+        let all = is_out(s,"revisions:all",false)
         for k in 0..ids.len() {
             let at = ids.len()-1-k
             let .Some(one) = row_of(s,ids[at]) else { continue }
             let here = one.job.id == r.job.id
+            // The newest ones and the open one are enough to begin with.
+            if k >= 5 && !here && !all { continue }
             let style = v.style(ui.Style { bg: .Some(grey(if here { 24 } else { 13 })), hover_bg: .Some(grey(if here { 24 } else { 22 })), pad: ui.Insets.xy(10.0,if small(mut v) { 11.0 } else { 8.0 }) })
             v.col("revision$at",ui.Box { w: .Fill, gap: 4.0, style }) { mut v =>
                 v.row("first",ui.Box { gap: 8.0 }) { mut v =>
@@ -250,6 +253,7 @@ priv fn revisions(s: Desk, r: Row, width: f32, mut v: ui.View<Action>) {
             v.describe(0u8,"Revision ${at+1}, ${one.stage.name()}")
             if !here { v.on_click(.Revision(one.job.id.clone())) }
         }
+        if ids.len() > 5 { v.row("older",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if all { "Show fewer" } else { "Show all ${ids.len()} revisions" },false,.Fold("revisions:all")) } }
     }
 }
 

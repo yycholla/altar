@@ -420,7 +420,7 @@ priv fn stage_scene(s: Desk, r: Row, width: f32, height: f32, mut v: ui.View<Act
     v.row("scene",ui.Box { h: .Fixed(height), align: .Center, justify: .Center }) { mut v =>
         v.stack("stage",ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
             if !plate.is_none() { v.image("plate",size,plate) }
-            v.canvas("life",size) { mut c, _ => if stage == .Working { ritual(mut c,beat,HALL_H.to_f32()) } else if !working { omen(mut c,beat,stage) } }
+            v.canvas("life",size) { mut c, _ => if stage == .Working { ritual(mut c,beat,HALL_H.to_f32()) } else if !working { omen(mut c,beat,stage) } else if animated(stage) { ash(mut c,beat,HALL_H.to_f32()) } }
         }
     }
 }
@@ -620,7 +620,9 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
             v.col("list",ui.Box { gap: 2.0 }) { mut v =>
                 for dir in s.prefs.projects { project_line(s,dir,true,width,mut v) }
                 if !more.is_empty() { v.row("found",ui.Box { pad: ui.Insets.xy(0.0,6.0) }) { mut v => v.text("text",if s.prefs.projects.is_empty() { "Found beside your last projects" } else { "Also found" },ink(mut v,12.0,grey(130))) } }
-                for c in more { project_line(s,c.value,false,width,mut v) }
+                let all = is_out(s,"found:all",false)
+                for i in 0..more.len() { if all || i < 4 { project_line(s,more[i].value,false,width,mut v) } }
+                if more.len() > 4 { v.row("foundMore",ui.Box { pad: ui.Insets.xy(0.0,6.0) }) { mut v => action(mut v,s.print,"toggle",if all { "Show fewer" } else { "Show all ${more.len()} found" },false,.Fold("found:all")) } }
             }
             if more.is_empty() && s.prefs.projects.is_empty() { prose(s,mut v,"none","No Blood projects were found yet. Look for the folder of one.",grey(130)) }
             v.row("look",ui.Box { gap: 8.0 }) { mut v => action(mut v,s.print,"button","Browse folders",true,.Browse("")) }

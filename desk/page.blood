@@ -24,7 +24,7 @@ priv fn page_update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -
     if msg is .Beat(n) {
         if n != s.beat { return move cmds }
         s.beat += 1
-        if moving(s) { cmds.after(std.time.millis(60),.Beat(s.beat)) }
+        if lively(s) { cmds.after(std.time.millis(if moving(s) { 60 } else { 120 }),.Beat(s.beat)) }
         return move cmds
     }
     if change(mut s,move msg,mut cmds) is .Some(order) {
@@ -38,14 +38,14 @@ priv fn page_update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -
 priv fn wake(mut p: Page) {
     follow(mut p.desk,mut p.surface.win)
     p.surface.win.invalidate()
-    if moving(p.desk) && !p.beating { p.surface.win.later.push(ui.engine.Later<Action> { due_ns: 0, msg: .Beat(p.desk.beat) }) }
-    p.beating = moving(p.desk)
+    if lively(p.desk) && !p.beating { p.surface.win.later.push(ui.engine.Later<Action> { due_ns: 0, msg: .Beat(p.desk.beat) }) }
+    p.beating = lively(p.desk)
 }
 
 priv fn page_open(width: f32, height: f32, reduced: bool) -> Page {
     let art: Vec<Picture> = []
     let print = print_kit() { move pixels, w, h => art.push(Picture { pixels, w, h }); ui.ImageId { raw: art.len().to_u32() } }
-    let desk = Desk { state: "", program: "", settings: blank_settings(""), print, page: true, list: true, cols: ENDLESS }
+    let desk = Desk { state: "", program: "", settings: blank_settings(""), print, page: true, still: reduced, list: true, cols: ENDLESS }
     Page { desk, art, surface: ui.web.Surface.open<Action>(width,height,reduced) }
 }
 
@@ -90,7 +90,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     let due = p.desk.seen != p.desk.grown || p.desk.glide != 0.0 || !p.desk.goto.is_empty()
     follow(mut p.desk,mut p.surface.win)
     if p.desk.top != top || p.desk.tall != tall || p.desk.unsettled { due = true }
-    if due || moving(p.desk) != p.beating {
+    if due || lively(p.desk) != p.beating {
         wake(mut p)
         h = p.surface.step_with(mut p.desk,now_ns,0,0,0,0,draw,page_update)
     }

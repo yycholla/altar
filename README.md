@@ -626,6 +626,8 @@ Use the exact ask and round from `altar reviews`. Rejudging starts a new round, 
 
 Open **Dashboard** above the job list, or use `altar dashboard` for finished jobs across repositories. On a phone, choose **‹ All** to reach the list. The desk shows a snapshot. **Refresh** reloads the current report.
 
+The dashboard opens with one line about what needs you, what failed and what is at work. Below it, a bar for each state counts the chats in the inbox. Select a bar to list its chats. Long lists start short and offer the rest in place.
+
 Projects stand in a table, the busiest first. A dash means that nothing was recorded, and a project without a single price has no cost per merge. Select one to see **Quality**, **Policy**, **History** and **Gate runtimes**. Quality charts first passes and deliveries for the last 12 weeks, or 8 on a phone. The height of a column is the number of judgments or delivery reports. Checks that passed and failed on the same commit are marked *Inconsistent*. Expand a policy check to see its command, services and read access. Skipped checks show the reason first. History lists the latest 20 decisions with their time, failures and exceptions, and opens the job if the desk still has it. Web reports use the same owner access as project settings.
 
 **Gate runtimes** shows the latest gate for each implementation job and ranks the five slowest steps by mean duration. The total is wall time. Checks can overlap, so their durations can add up to more than the total. Older reports may have only second-resolution wall times.

@@ -497,10 +497,49 @@ priv fn omen(mut c: ui.canvas.Ctx, beat: u64, stage: Stage) {
         beam(mut c,a.x,a.y,b.x,b.y,2.2,ui.Color.srgb(245,46,73,glow))
     }
     if stage == .Refused {
+        let wide = 5.0+1.2*std.f32.sin(beat.to_f32()*0.2)
         for side in [-1.0f32,1.0] {
             let (a,b) = (seen(e,spot(side*27.0,84.0,4.0)),seen(e,spot(0.0-side*27.0,18.0,4.0)))
-            beam(mut c,a.x,a.y,b.x,b.y,5.0,accent())
+            beam(mut c,a.x,a.y,b.x,b.y,wide,accent())
         }
+    }
+    if stage == .Ask {
+        // The light behind the doors swells and fades until someone decides.
+        let glow = 0.45+0.35*std.f32.sin(beat.to_f32()*0.2)
+        let (a,b) = (seen(e,spot(0.0,80.0,6.0)),seen(e,spot(0.0,16.0,6.0)))
+        beam(mut c,a.x,a.y,b.x,b.y,5.0,bone(glow))
+    }
+    if stage == .Ready || stage == .Merged {
+        // Sparks rise through the open gate, more of them once the work is through.
+        let many: u64 = if stage == .Merged { 16 } else { 8 }
+        let spread: f32 = if stage == .Merged { 26.0 } else { 14.0 }
+        for i in 0..many {
+            let seed = print_noise(i,5,43)
+            let t = std.f32.rem_euclid(beat.to_f32()*0.012+i.to_f32()*0.137,1.0)
+            let p = seen(e,spot(((seed%100).to_f32()/50.0-1.0)*spread,16.0+64.0*t,-4.0))
+            beam(mut c,p.x,p.y,p.x+0.1,p.y,3.4-1.4*t,bone(bell((t-0.5)*2.4)))
+        }
+    }
+}
+
+/// Smoke over the altar's candles when the agent failed, was stopped or was interrupted.
+priv fn ash(mut c: ui.canvas.Ctx, beat: u64, high: f32) {
+    let e = shrine_eye(high)
+    for i in 0..10 {
+        let (x,y,d,tall) = CANDLES[i]
+        for k in 0..3 {
+            let t = std.f32.rem_euclid(beat.to_f32()*0.01+i.to_f32()*0.17+k.to_f32()*0.333,1.0)
+            let p = seen(e,spot(x+4.0*t*std.f32.sin(t*8.0+i.to_f32()),y+tall+6.0+34.0*t,d))
+            beam(mut c,p.x,p.y,p.x+0.1,p.y,(2.0+2.6*t)*e.zoom,ui.Color.srgb(170,166,158,0.5*(1.0-t)))
+        }
+    }
+}
+
+/// Whether the scene of this stage has something that moves.
+priv fn animated(stage: Stage) -> bool {
+    match stage {
+        .Working | .Judging | .Ask | .Ready | .Refused | .Merged | .Failed | .Stopped | .Lost => true
+        _ => false
     }
 }
 

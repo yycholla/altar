@@ -202,7 +202,92 @@ priv fn sum_up(passes: u64, judged: u64, attempts: u64, merged: u64, delivered: 
 
 // ---- All projects
 
+/// The chats of the inbox that stand alike. `state` is one of those that `sign` knows.
+priv struct Pile { priv name: str, priv state: str, priv ids: Vec<str> }
+
+priv fn pile_of(stage: Stage) -> str {
+    match stage {
+        .Proposed | .Ready | .Ask | .Unjudged => "ask"
+        .Refused | .Failed | .Lost => "fail"
+        .Working | .Judging => "run"
+        .Merged => "pass"
+        .Approved | .Rejected | .Stopped | .Unchanged => "skip"
+    }
+}
+
+/// What needs a person comes first. A state without chats is left out.
+priv fn piles(s: Desk) -> Vec<Pile> {
+    let out: Vec<Pile> = []
+    for (name,state) in [("Needs you","ask"),("Failed","fail"),("At work","run"),("Merged","pass"),("Closed","skip")] {
+        let ids: Vec<str> = []
+        for i in chats(s.rows) {
+            let r = s.rows[i]
+            if !r.job.archived && pile_of(r.stage) == state { ids.push(r.job.id.clone()) }
+        }
+        if !ids.is_empty() { out.push(Pile { name: name.clone(), state: state.clone(), ids }) }
+    }
+    out
+}
+
+/// The whole desk in one line, such as "2 need a decision · 1 failed · 1 at work".
+priv fn headline(all: Vec<Pile>) -> str {
+    let parts: Vec<str> = []
+    for p in all {
+        let n = p.ids.len()
+        match p.state {
+            "ask" => parts.push(if n == 1 { "1 needs a decision" } else { "$n need a decision" })
+            "fail" => parts.push("$n failed")
+            "run" => parts.push("$n at work")
+            _ => {}
+        }
+    }
+    if parts.is_empty() { "Nothing needs you now." } else { std.text.join(parts," · ") }
+}
+
+/// The state of every chat as labelled bars. Each opens to the chats behind its number.
+priv fn state_view(s: Desk, width: f32, mut v: ui.View<Action>) {
+    let all = piles(s)
+    let urgent = all.any({ p => p.state == "ask" || p.state == "fail" })
+    v.text_box("state",headline(all),.Fill,.Hug,ink(mut v,17.0,if urgent { accent() } else { grey(239) }))
+    part(mut v,"now","Chats by state","inbox, now")
+    if all.is_empty() { prose(s,mut v,"noChats","No chats in the inbox.",grey(160)); return }
+    let total: u64 = 0
+    for p in all { total += p.ids.len() }
+    for i in 0..all.len() { pile_row(s,all[i],"pile$i",total,width,mut v) }
+}
+
+priv fn pile_row(s: Desk, p: Pile, key: str, total: u64, width: f32, mut v: ui.View<Action>) {
+    let turned = "pile:${p.state}"
+    let out = is_out(s,turned,false)
+    let (mark,color) = sign(p.state)
+    let n = p.ids.len()
+    // What the padding, the other columns and the gaps between them leave.
+    let bar = std.num.max(width-20.0-12.0-90.0-34.0-12.0-48.0,20.0)
+    v.row(key,ui.Box { w: .Fill, gap: 12.0, align: .Center, style: row_style(mut v) }) { mut v =>
+        v.row("mark",ui.Box { w: .Fixed(12.0), justify: .Center }) { mut v => v.text("text",mark,ink(mut v,14.0,color)) }
+        v.text_box("name",p.name,.Fixed(90.0),.Hug,ink(mut v,14.0,grey(226)))
+        meter(mut v,"track",n,total,bar,color)
+        v.row("count",ui.Box { w: .Fixed(34.0), justify: .End }) { mut v => v.text("text","$n",ink(mut v,14.0,grey(226))) }
+        v.row("sign",ui.Box { w: .Fixed(12.0), justify: .End }) { mut v => v.text("text",if out { "−" } else { "+" },ink(mut v,14.0,grey(160))) }
+    }
+    v.describe(0u8,"${p.name}: $n of $total")
+    v.on_click(.Fold(turned))
+    if !out { return }
+    let most: u64 = 12
+    for i in 0..std.num.min(n,most) {
+        let .Some(r) = row_of(s,p.ids[i]) else { continue }
+        v.row("$key-chat$i",ui.Box { w: .Fill, gap: 12.0, style: row_style(mut v) }) { mut v =>
+            v.text_box("title",clip(chat_name(s,r.job.id),90),.Fill,.Hug,ink(mut v,13.0,grey(214)))
+            v.text("stage",r.stage.name(),ink(mut v,12.0,tone(r.stage)))
+        }
+        v.on_click(.Open(r.job.id.clone()))
+    }
+    if n > most { label(mut v,"$key-rest","${n-most} more are in the list of chats") }
+}
+
 priv fn overview(s: Desk, width: f32, mut v: ui.View<Action>) {
+    state_view(s,width,mut v)
+    v.spacer("gapBelow",.Fill,.Fixed(30.0))
     let rows = s.board.projects
     let (passes,judged,attempts,merged) = (0u64,0u64,0u64,0u64)
     let (delivered,failed,reverted,unpriced) = (0u64,0u64,0u64,0u64)
@@ -224,15 +309,24 @@ priv fn overview(s: Desk, width: f32, mut v: ui.View<Action>) {
     part(mut v,"projects","Projects","")
     let table = width >= 760.0
     if table && !rows.is_empty() { column_names(mut v,"",[("First pass",190.0),("Merged",90.0),("Delivered",150.0),("Cost per merge",130.0)],20.0,10.0) }
-    for i in 0..rows.len() {
+    let all = is_out(s,"projects:all",false)
+    let most: u64 = 6
+    for i in 0..(if all { rows.len() } else { std.num.min(rows.len(),most) }) {
         project_row(rows[i],"project$i",table,width,mut v)
         // An old job may name its folder relative to one that nobody knows anymore.
         if rows[i].repo.starts_with("/") { v.on_click(.Report("metrics",rows[i].repo.clone())) }
         hairline(mut v,"below$i")
     }
+    let idle = s.prefs.projects.filter { path => !rows.any({ r => r.repo == path }) }.len()
+    let hidden: u64 = if rows.is_empty() { 0 } else { idle }
+    if rows.len() > most { hidden += rows.len()-most }
+    if hidden > 0 {
+        v.row("moreProjects",ui.Box { pad: ui.Insets.xy(0.0,10.0) }) { mut v => action(mut v,s.print,"toggle",if all { "Show fewer" } else { "Show ${plural(hidden,"more project")}" },false,.Fold("projects:all")) }
+    }
     for i in 0..s.prefs.projects.len() {
         let path = s.prefs.projects[i]
-        if !rows.any({ r => r.repo == path }) {
+        // Without any finished job these are all there is to choose from.
+        if (all || rows.is_empty()) && !rows.any({ r => r.repo == path }) {
             v.row("idle$i",ui.Box { w: .Fill, align: .Center, gap: 20.0, style: row_style(mut v) }) { mut v =>
                 project_title(path,width-140.0,mut v)
                 v.text("none","No jobs yet",ink(mut v,13.0,grey(135)))
@@ -430,6 +524,9 @@ priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
             if !judged.is_empty() { chart_part("judged","First pass by week","passed / judged",judged,"Merged",half,wax(),grey(78),mut v) }
             if !sent.is_empty() { chart_part("sent","Delivery by week","delivered / reported",sent,"Lead",half,moss(),accent(),mut v) }
         }
+    } else {
+        part(mut v,"noWeeks","First pass by week","")
+        prose(s,mut v,"noWeeksWhy","No week has a first verdict, a merge or a delivery yet.",grey(160))
     }
     let odd = q.unstable.filter { n => !q.failures.any({ f => f.name == n }) }
     let causes = !q.clusters.is_empty()
@@ -456,7 +553,10 @@ priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
         }
     }
     if q.costs.is_empty() { return }
-    part(mut v,"cost","Agents","")
+    part(mut v,"cost","Agents",plural(q.costs.len(),"configuration"))
+    let out = is_out(s,"costs:all",false)
+    v.row("costMore",ui.Box { pad: ui.Insets.xy(0.0,8.0) }) { mut v => action(mut v,s.print,"toggle",if out { "Hide costs and results" } else { "Show costs and results" },false,.Fold("costs:all")) }
+    if !out { return }
     let table = width >= 640.0
     let columns: Vec<(str,f32)> = if table { [("Attempts",90.0),("Merged",90.0),("First pass",110.0),("Mean cost",130.0)] } else { [("Merged",80.0),("Mean cost",110.0)] }
     column_names(mut v,"",columns,16.0,10.0)

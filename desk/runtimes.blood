@@ -155,7 +155,11 @@ priv fn runtimes_view(s: Desk, times: Runtimes, width: f32, mut v: ui.View<Actio
                 if wall_time(r) is .Some(_) { label(mut v,"missing","Individual timings unavailable") }
                 return
             }
+            // The latest gate shows its steps, and older ones wait to be asked.
+            let steps = "times:${j.id}"
+            let out = is_out(s,steps,i == 0)
             v.row("tools",ui.Box { gap: 10.0 }) { mut v =>
+                if !detailed { action(mut v,s.print,"times",if out { "Hide steps" } else { plural(r.timings.len(),"step") },false,.Fold(steps.clone())) }
                 action(mut v,s.print,"profile",if detailed { "Hide profile" } else { "Profile job" },false,.ProfileJob(j.id.clone()))
                 if detailed && can_investigate(s,j.id) { action(mut v,s.print,"agent","Ask agent",false,.Investigate(j.id.clone())) }
             }
@@ -165,7 +169,7 @@ priv fn runtimes_view(s: Desk, times: Runtimes, width: f32, mut v: ui.View<Actio
                 for k in 0..p.rows.len() {
                     time_bar(mut v,"bar$k",p.rows[k],p.scale,width,p.notes[k],if k == 0 { accent() } else { wax() },p.peers[k])
                 }
-            } else {
+            } else if out {
                 for k in 0..r.timings.len() { datum(mut v,"gate$k",r.timings[k].name,duration_text(r.timings[k].ms),wax()) }
             }
         }

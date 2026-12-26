@@ -226,7 +226,8 @@ priv fn audit_view(s: Desk, a: AuditReport, width: f32, mut v: ui.View<Action>) 
         Fact { name: "Needs review", value: "${a.review}", note: percent(a.review,total) },
         Fact { name: "Exceptions", value: "${a.exceptions}", note: if a.exceptions == 0 { "No check was skipped" } else { "Skipped by root policy" } },
     ],width)
-    let shown = std.num.min(a.decisions.len(),20)
+    let all = is_out(s,"audit:all",false)
+    let shown = std.num.min(a.decisions.len(),if all { 20u64 } else { 6u64 })
     part(mut v,"recent","Decisions",if a.decisions.len() > shown { "latest $shown of ${a.decisions.len()}" } else { "" })
     let table = width >= 640.0
     for i in 0..shown {
@@ -249,5 +250,8 @@ priv fn audit_view(s: Desk, a: AuditReport, width: f32, mut v: ui.View<Action>) 
         }
         if !job.is_empty() { v.on_click(.Open(job)) }
         hairline(mut v,"below$i")
+    }
+    if a.decisions.len() > 6 {
+        v.row("older",ui.Box { pad: ui.Insets.xy(0.0,10.0) }) { mut v => action(mut v,s.print,"toggle",if all { "Show fewer" } else { "Show older decisions" },false,.Fold("audit:all")) }
     }
 }

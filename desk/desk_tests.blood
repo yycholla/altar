@@ -859,6 +859,83 @@ test "dashboard builds a job profile only on request and prepares the selected f
     }
 }
 
+/// The summary names what needs a person, and each number leads to the chats behind it.
+test "the dashboard sums up every chat and opens a state in place" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("committed","ask")
+        let other = Job { id: "b", status: "failed", outcome: "", ..s.rows[0].job.clone() }
+        let gone = Job { id: "c", archived: true, ..other.clone() }
+        s.rows.push(Row { job: other, stage: .Failed })
+        s.rows.push(Row { job: gone, stage: .Failed })
+        s.page = true
+        s.open = ""
+        assert headline(piles(s)) == "1 needs a decision · 1 failed"
+        s.board = Board { verb: "dashboard" }
+        let book = ui.Scene.open<Action>(512,wide,900.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let home = main_id().child("boarddashboard:")
+        let track = home.child("pile0").child("track")
+        let .Some(fill) = book.rect_of(track.child("fill")) else { assert false; return }
+        let .Some(bg) = book.rect_of(track) else { assert false; return }
+        assert fill.w*2.0 == bg.w && bg.x+bg.w <= wide
+        assert book.rect_of(home.child("pile1")) is .Some(_) && book.rect_of(home.child("pile2")) is .None
+        let chat = home.child("pile0-chat0")
+        assert book.rect_of(chat) is .None
+        book.input_with(mut s,.Activate { id: home.child("pile0") },draw,page_update)
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let .Some(row) = book.rect_of(chat) else { assert false; return }
+        assert row.x >= 0.0 && row.x+row.w <= wide
+        book.input_with(mut s,.Activate { id: chat },draw,page_update)
+        assert s.open == "a" && s.board.verb.is_empty()
+    }
+}
+
+/// An empty desk says so and draws no bars.
+test "the dashboard without chats has an empty state" {
+    let s = Desk { state: "", program: "", settings: blank_settings("") }
+    assert piles(s).is_empty() && headline(piles(s)) == "Nothing needs you now."
+}
+
+/// A scene in sight keeps moving while a person has to decide, unless less motion was asked for.
+test "the gate's scene moves with its state and rests when it is out of sight" {
+    let s = bench("committed","ask")
+    s.tab = GATE
+    assert !moving(s) && lively(s)
+    s.still = true
+    assert !lively(s)
+    s.still = false
+    s.tab = CHAT
+    assert !lively(s)
+    s.tab = GATE
+    s.rows[0].stage = .Unchanged
+    assert !lively(s)
+    for stage in [Stage.Ask,.Ready,.Refused,.Merged,.Failed] {
+        s.rows[0].stage = stage
+        assert lively(s)
+    }
+}
+
+/// Only proved claims may hide. Whatever still needs a look stays in sight.
+test "the gate hides proved claims until they are asked for" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("committed","pass")
+        s.page = true
+        s.tab = GATE
+        s.rows[0].job.claims = [Claim { function: "a.f", status: "proved", detail: "" },Claim { function: "a.g", status: "unproved", detail: "" }]
+        let book = ui.Scene.open<Action>(512,wide,3000.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let page = main_id().child("gatea").child("page")
+        assert book.rect_of(page.child("claim0")) is .None && book.rect_of(page.child("claim1")) is .Some(_)
+        book.input_with(mut s,.Activate { id: page.child("proofMore").child("toggle") },draw,page_update)
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(page.child("claim0")) is .Some(_)
+    }
+}
+
 /// Confirm only the displayed plan.
 test "remote publication requires a preview after local merge" {
     for wide in [1360.0f32,390.0] {

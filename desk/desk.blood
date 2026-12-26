@@ -195,6 +195,8 @@ priv struct Desk {
     priv starting: bool = false
     /// Whether this is the page in a browser. Its message field is the browser's own.
     priv page: bool = false
+    /// Whether the browser asks for less motion.
+    priv still: bool = false
     /// How high the browser wants that field to be.
     priv high: f32 = 0.0
     /// Whether a small window shows the list of chats in place of the open one.
@@ -425,6 +427,14 @@ priv fn flip(mut keys: Vec<str>, key: str) { if keys.contains(key) { keys = keys
 
 /// The timer runs faster while there is something to animate.
 priv fn moving(s: Desk) -> bool { s.starting || s.gating || if current(s) is .Some(r) { r.stage.busy() } else { false } }
+
+/// Whether a picture on screen moves, also while nothing is at work. Who asked for less motion
+/// only sees work that is under way.
+priv fn lively(s: Desk) -> bool {
+    if moving(s) { return true }
+    if s.still || s.tab != GATE || s.setup || s.list || !s.board.verb.is_empty() { return false }
+    if current(s) is .Some(r) { animated(r.stage) } else { false }
+}
 
 /// Sees whether a job that was launched has appeared, and opens it.
 priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
@@ -759,15 +769,17 @@ priv fn update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -> ui.
         if n != s.beat { return move cmds }
         if n == 0 { caret_to(s,mut cmds,0) }
         s.beat += 1
-        let quick = moving(s)
-        if !quick || s.beat%8 == 0 {
+        let (quick,live) = (moving(s),lively(s))
+        // The disk is read about twice a second, however fast the pictures move.
+        let every: u64 = if quick { 8 } else if live { 4 } else { 1 }
+        if s.beat%every == 0 {
             let before = s.rows.len()
             let said = refresh(mut s)
             let open = s.open.clone()
             arrive(mut s,before,said,mut cmds)
             if s.open != open { let _ = refresh(mut s) }
         }
-        cmds.after(std.time.millis(if quick { 60 } else { 450 }),.Beat(s.beat))
+        cmds.after(std.time.millis(if quick { 60 } else if live { 120 } else { 450 }),.Beat(s.beat))
         return move cmds
     }
     if msg is .PasteImage {

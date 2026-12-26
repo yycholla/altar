@@ -222,7 +222,8 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     v.scroll("gate${r.job.id}", ui.Box { h: .Fill, pad: ui.Insets.xy((main-width)*0.5, 18.0) }) { mut v =>
         v.col("page", ui.Box { w: .Fixed(width), gap: 14.0 }) { mut v =>
             v.row("way", ui.Box { justify: .Center }) { mut v => track(mut v, s.print, r.stage, std.num.min(width/5.0, 130.0), true) }
-            if !known { stage_scene(s, r, width, std.num.min(width*0.35, 230.0), mut v) }
+            // The scene keeps showing the state beside a report, only smaller.
+            stage_scene(s, r, width, if known { std.num.min(width*0.2, 120.0) } else { std.num.min(width*0.35, 230.0) }, mut v)
             v.col("verdict", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
                 v.text_box("text", verdict(s, r), .Fill, .Hug, ink(mut v, 16.0, if s.gating { grey(230) } else { tone(r.stage) }))
                 if known { v.text_box("sum", summary(s), .Fill, .Hug, ink(mut v, 13.0, grey(150))) }
@@ -276,8 +277,14 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             }
             if !busy && !r.job.claims.is_empty() {
                 section(mut v,s.print,"proofs","Assay",width)
+                let proved = r.job.claims.filter { c => c.status == "proved" }.len()
+                let all = is_out(s,"claims:all",false)
+                label(mut v,"proofCount","$proved of ${plural(r.job.claims.len(),"claim")} proved")
+                if proved > 0 { v.row("proofMore",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if all { "Hide proved claims" } else { "Show proved claims" },false,.Fold("claims:all")) } }
                 for i in 0..r.job.claims.len() {
                     let c = r.job.claims[i]
+                    // What is not proved needs a look, so it never hides.
+                    if c.status == "proved" && !all { continue }
                     prose(s,mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { wax() } else { grey(220) })
                 }
             }
