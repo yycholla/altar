@@ -331,8 +331,10 @@ test "dashboard opens outside settings and drills into a project's quality, poli
         book.invalidate()
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
         let home = main_id().child("boarddashboard:")
-        let .Some(fill) = book.rect_of(home.child("total").child("track").child("fill")) else { assert false; return }
-        let .Some(track) = book.rect_of(home.child("total").child("track")) else { assert false; return }
+        let first = home.child("project0")
+        let meter_id = if wide > 900.0 { first.child("pass").child("track") } else { first.child("track") }
+        let .Some(fill) = book.rect_of(meter_id.child("fill")) else { assert false; return }
+        let .Some(track) = book.rect_of(meter_id) else { assert false; return }
         assert fill.w*2.0 == track.w && track.x+track.w <= wide
         book.input_with(mut s,.Activate { id: home.child("project0") },draw,page_update)
         assert s.order == Order { verb: "metrics", repo: "/p/thing" }

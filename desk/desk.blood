@@ -348,7 +348,8 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
             s.list = false
             s.menu = NONE
             s.confirm = false
-            s.board = Board { verb: verb.clone(), repo: repo.clone() }
+            // A refresh leaves the old report in sight until the new one is there.
+            if s.board.verb != verb || s.board.repo != repo { s.board = Board { verb: verb.clone(), repo: repo.clone() } }
             return .Some(Order { verb, repo })
         }
         .Inherit(key) => return .Some(Order { verb: "set", key, repo: s.scope.clone(), text: "inherit" })
