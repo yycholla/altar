@@ -5,11 +5,11 @@ priv const OFFICIAL: str = "https://github.com/anomalyco/blood.git"
 
 priv const FETCH_LIMIT_NS: u64 = 300_000_000_000
 
-/// Every file of `commit` that says which packages it needs. Nothing without a lock at the top.
+/// Every file of `commit` that says which packages it needs. A subproject can have its own lock.
 priv fn package_files(repo: str, commit: str) -> Vec<(str, str)> needs { std.sys.Process } fails { GitError, std.sys.IoError } {
     let out: Vec<(str, str)> = []
     let names = paths(git(repo, ["ls-tree", "-r", "-z", "--name-only", commit.clone()])?)
-    if !names.contains("package.lock") { return out }
+    if !names.any({ p => base_name(p) == "package.lock" }) { return out }
     for p in names {
         let n = base_name(p)
         if n != "package.lock" && n != "package.blood" && n != "workspace.blood" { continue }
@@ -68,6 +68,15 @@ priv fn fetch(tools: Tools, files: Vec<(str, str)>) -> str needs { std.sys.Fs, s
         std.sys.Fs.make_dir_all("$dir/${folder(path)}")?
         std.sys.write_text("$dir/$path", text)?
     }
+    for (path, _) in files {
+        if base_name(path) != "package.lock" { continue }
+        let trouble = fetch_at(tools, "$dir/${folder(path)}")?
+        if !trouble.is_empty() { return "$path: $trouble" }
+    }
+    ""
+}
+
+priv fn fetch_at(tools: Tools, dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command("/usr/bin/env")
     c.cwd = dir.clone()
     c.args = ["BLOOD_PKG_CACHE=${tools.own_packages}", "BLOOD_TOOLCHAIN_AUTO=0", "GIT_TERMINAL_PROMPT=0", "${tools.blood}/bin/blood", "pkg", "fetch"]

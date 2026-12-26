@@ -302,7 +302,12 @@ priv fn result_card(s: Desk, r: Row, last: bool, width: f32, mut v: ui.View<Acti
                 if last && can_archive(s,r) && j.worktree {
                     v.row("cleanup",ui.Box {}) { mut v => action(mut v,s.print,"clear","Clear worktree",false,.ClearWorktree) }
                 }
-                if last && r.stage.halted() { v.text_box("hint",if r.stage == .Refused { "Write a message to have it repaired." } else if !j.rebased.is_empty() && j.commit.is_empty() { "The change before the rebase still stands. Rebase again on the Gate tab, or write a message to go on from that change." } else if j.commit.is_empty() { "Write a message to try again. The next agent learns what this one was asked." } else { "Write a message to go on from here." },.Fill,.Hug,ink(mut v,13.0,grey(130))) }
+                if last && cache_retry(j) {
+                    v.text_box("hint","Altar can fetch the locked packages and rerun this commit without starting an agent.",.Fill,.Hug,ink(mut v,13.0,grey(150)))
+                    if !s.gating && !s.asked && !s.starting {
+                        v.row("retry",ui.Box {}) { mut v => action(mut v,s.print,"cache","Repair cache and retry",true,.Judge) }
+                    }
+                } else if last && r.stage.halted() { v.text_box("hint",if r.stage == .Refused { "Write a message to have it repaired." } else if !j.rebased.is_empty() && j.commit.is_empty() { "The change before the rebase still stands. Rebase again on the Gate tab, or write a message to go on from that change." } else if j.commit.is_empty() { "Write a message to try again. The next agent learns what this one was asked." } else { "Write a message to go on from here." },.Fill,.Hug,ink(mut v,13.0,grey(130))) }
                 if last && !j.commit.is_empty() {
                     v.row("next",ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         action(mut v,s.print,"changes","See changes",false,.Tab(1))

@@ -225,7 +225,7 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             }
             if !s.report.trouble.is_empty() && !s.gating { block(s,mut v, "trouble", "The gate could not finish: ${s.report.trouble}", accent()) }
             else if known && !s.gating && s.report.ended == 0 { block(s,mut v, "trouble", "The gate was interrupted, so this is not complete.", accent()) }
-            if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", "Run the gate again", !known, .Judge) } }
+            if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", if cache_retry(r.job) { "Repair cache and retry" } else { "Run the gate again" }, !known || cache_retry(r.job), .Judge) } }
             if !busy && !s.starting && (r.job.status == "committed" || r.stage == .Unchanged && !r.job.after.is_empty() || !r.job.rebased.is_empty() && (r.stage == .Failed || r.stage == .Stopped)) {
                 v.row("replay", ui.Box {}) { mut v => action(mut v, s.print, "rebase", "Rebase and rerun gate", false, .Rebase) }
                 if s.can_publish {

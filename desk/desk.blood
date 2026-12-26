@@ -528,7 +528,13 @@ priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Opti
         }
         .Rejudge => return .Some(Order { verb: "rejudge", job: s.open.clone() })
         .Retest(name) => return .Some(Order { verb: "retest", job: s.open.clone(), text: name })
-        .Judge => { s.note = ""; return .Some(Order { verb: "judge", job: s.open.clone() }) }
+        .Judge => {
+            if s.asked || moving(s) { return .None }
+            s.tab = 2
+            s.confirm = false
+            s.note = ""
+            return .Some(Order { verb: "judge", job: s.open.clone() })
+        }
         .Stop => return .Some(Order { verb: "stop", job: s.open.clone() })
         .Confirm(on) => {
             s.confirm = on
