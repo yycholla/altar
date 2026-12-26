@@ -384,7 +384,7 @@ priv fn half(mut v: ui.View<Action>, key: str, side: Side, changed: bool, red: b
 }
 
 /// Rows for a narrow window: the lines that went, and under them the ones that came.
-priv fn stacked(f: FileDiff, from: u64, end: u64, width: f32, mut v: ui.View<Action>) {
+priv fn stacked(s: Desk, f: FileDiff, from: u64, end: u64, width: f32, mut v: ui.View<Action>) {
     let i = from
     while i < end {
         let start = i
@@ -395,9 +395,9 @@ priv fn stacked(f: FileDiff, from: u64, end: u64, width: f32, mut v: ui.View<Act
         }
         for k in start..i {
             let p = f.rows[k]
-            if p.right != NONE { v.row("new$k",ui.Box {}) { mut v => half(mut v,"line",Side { line: f.new[p.right].clone(), other: line_at(f.old,p.left), tones: line_at(f.new_tones,p.right), n: p.right },true,false,width) } }
+            if p.right != NONE { v.row("new$k",ui.Box {}) { mut v => half(mut v,"line",Side { line: f.new[p.right].clone(), other: line_at(f.old,p.left), tones: line_at(f.new_tones,p.right), n: p.right },true,false,width) }; inline_review(s,f.path,p.right+1,mut v) }
         }
-        if i < end { let p = f.rows[i]; v.row("same$i",ui.Box {}) { mut v => half(mut v,"line",Side { line: f.new[p.right].clone(), other: "", tones: line_at(f.new_tones,p.right), n: p.right },false,false,width) }; i += 1 }
+        if i < end { let p = f.rows[i]; v.row("same$i",ui.Box {}) { mut v => half(mut v,"line",Side { line: f.new[p.right].clone(), other: "", tones: line_at(f.new_tones,p.right), n: p.right },false,false,width) }; inline_review(s,f.path,p.right+1,mut v); i += 1 }
     }
 }
 
@@ -441,7 +441,7 @@ priv fn file_rows(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Ac
             continue
         }
         let end = std.num.min(t.to,t.from+(room-n))
-        if one { stacked(f,t.from,end,width,mut v); n += end-t.from; continue }
+        if one { stacked(s,f,t.from,end,width,mut v); n += end-t.from; continue }
         for i in t.from..end {
             let p = f.rows[i]
             let (old,new) = (line_at(f.old,p.left),line_at(f.new,p.right))
@@ -449,6 +449,7 @@ priv fn file_rows(s: Desk, f: FileDiff, room: u64, width: f32, mut v: ui.View<Ac
                 half(mut v,"old",Side { line: old.clone(), other: new.clone(), tones: line_at(f.old_tones,p.left), n: p.left },p.changed,true,wide)
                 half(mut v,"new",Side { line: new.clone(), other: old.clone(), tones: line_at(f.new_tones,p.right), n: p.right },p.changed,false,wide)
             }
+            if p.right != NONE { inline_review(s,f.path,p.right+1,mut v) }
             n += 1
         }
     }
@@ -463,6 +464,7 @@ priv fn changes(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
     let side: f32 = if small(mut v) { 8.0 } else { 24.0 }
     if live { v.row("live",ui.Box { pad: ui.Insets { left: side, right: side, top: 12.0, bottom: 0.0 } }) { mut v => busy_line(s,if small(mut v) { "Live, ${s.files.len()} changed so far" } else { "Live. ${diff_size(s.files)} so far" },mut v) } }
     v.scroll("changes${r.job.id}",ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(side,14.0) }) { mut v =>
+        if !live && s.can_publish && r.job.status == "committed" { prose(mut v,"hint","Select a candidate line to comment.",grey(170)) }
         let room = DIFF_ROWS
         for i in 0..s.files.len() {
             if room == 0 { break }

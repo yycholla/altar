@@ -45,6 +45,7 @@ priv struct News { priv id: str, priv read: u64, priv events: Vec<Event> }
 /// Something that `altar` has to do. `job` is the open chat, or nothing for a new one.
 @derive(std.Json, Eq)
 priv struct Order {
+    priv round: u64 = 0, priv line: u64 = 0,
     priv spec: str = "",
     priv verb: str, priv job: str = "", priv text: str = "", priv approve: bool = false,
     priv repo: str = "", priv base: str = "", priv budget: str = "", priv minutes: str = "", priv agent: str = "", priv model: str = "", priv effort: str = "", priv speed: str = "",
@@ -80,6 +81,8 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
     if !(o.job.is_empty() && o.verb == "run" || is_job(o.job)) { return .None }
     // The space keeps a text that starts with a dash from being read as an option.
     match o.verb {
+        "comment" => .Some(["comment",o.job.clone()," ${o.text}","--file",o.key.clone(),"--line","${o.line}","--round","${o.round}"])
+        "approve" => .Some(["approve",o.job.clone(),o.text.clone(),"--round","${o.round}"])
         "deploy" => if valid_version(o.text) && valid_version(o.key) { .Some(["deploy",o.job.clone(),o.text.clone(),"--environment",o.key.clone()]) } else { .None }
         "release" => if valid_version(o.text) { .Some(["release",o.job.clone(),o.text.clone()]) } else { .None }
         "delivery" => if !o.text.trim().is_empty() && (o.key == "delivered" || o.key == "failed" || o.key == "reverted") { .Some(["delivery",o.job.clone(),o.key.clone(),"--reason",o.text.clone()]) } else { .None }

@@ -4,6 +4,7 @@ namespace altar
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub review_round: u64 = 0, pub reviews: Vec<Review> = [],
     pub merge_verdict: Option<Verdict> = .None,
     pub deliveries: Vec<Delivery> = [],
     pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
@@ -237,6 +238,8 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         if current.status != "committed" || current.commit != j.commit { fail Broken { why: "job changed before judgment" } }
         j.pid = std.sys.Process.pid().to_u64()
         j.owner = owner(j.pid)
+        j.reviews = current.reviews.clone()
+        j.review_round = current.review_round + 1
         j.status = "judging"
         if j.last_outcome.is_empty() { j.last_outcome = current.outcome.clone() }
         j.clear_verdict()
@@ -364,6 +367,9 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
             fail Broken { why: "verdict changed; run altar rejudge $id and review it again" }
         }
         if v.outcome == "ask" {
+            for item in v.asks {
+                if manual(item) && !approved_item(j,item) { fail Broken { why: "approve criterion first: $item" } }
+            }
             if !approved { fail Broken { why: "job $id needs your approval: ${std.text.join(v.asks, "; ")}" } }
             j.approval_reason = if reason.trim().is_empty() { std.text.join(v.asks, "; ") } else { reason.clone() }
         }

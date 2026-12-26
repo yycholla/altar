@@ -1,0 +1,49 @@
+namespace desk
+
+@derive(std.Json)
+priv struct Review {
+    priv round: u64, priv commit: str, priv operator: str, priv at: u64,
+    priv criterion: str, priv file: str, priv line: u64, priv note: str,
+}
+
+priv fn decision_rows(s: Desk, row: Row, width: f32, mut v: ui.View<Action>) {
+    let j = row.job
+    for i in 0..j.asks.len() {
+        let item = j.asks[i]
+        if !(item.starts_with("acceptance: ") || item == "read the independent review before approving") { continue }
+        let done = j.reviews.any({ r => r.round == j.review_round && r.commit == j.commit && r.criterion == item })
+        prose(mut v,"criterion$i",item,if done { moss() } else { grey(230) })
+        if done { label(mut v,"accepted$i","Approved for this round") }
+        else if s.can_publish && row.stage == .Ask && !s.waiting {
+            v.row("accept$i",ui.Box {}) { mut v => action(mut v,s.print,"accept","Approve criterion",false,.ApproveItem(item.clone(),j.review_round)) }
+        }
+    }
+    if j.reviews.is_empty() { return }
+    section(mut v,s.print,"reviewLog","Review history",width)
+    for i in 0..j.reviews.len() {
+        let r = j.reviews[i]
+        let name = if r.criterion.is_empty() { "${r.file} · line ${r.line}" } else { "Approved ${r.criterion}" }
+        prose(mut v,"decision$i","Round ${r.round} · ${r.operator} · $name\n${r.note}",grey(215))
+    }
+}
+
+priv fn inline_review(s: Desk, path: str, line: u64, mut v: ui.View<Action>) {
+    if s.tab != 1 { return }
+    for row in s.rows { if row.job.id == s.open { line_review(s,row.job,path,line,mut v); return } }
+}
+
+priv fn line_review(s: Desk, j: Job, path: str, line: u64, mut v: ui.View<Action>) {
+    if j.status == "committed" && s.can_publish && j.review_round > 0 {
+        v.on_click(.Annotate(path.clone(),line))
+        if s.anchor == path && s.at_line == line {
+            v.col("compose$line",ui.Box { gap: 4.0 }) { mut v =>
+                v.text_field("comment","Comment on line $line",s.comment,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.comment.value.is_empty()) }) { move c => .Comment(move c) }
+                if !s.waiting && !s.comment.value.trim().is_empty() { v.row("send",ui.Box {}) { mut v => action(mut v,s.print,"save","Save comment",true,.SaveComment) } }
+            }
+        }
+    }
+    for i in 0..j.reviews.len() {
+        let r = j.reviews[i]
+        if r.file == path && r.line == line && r.commit == j.commit { prose(mut v,"note$i","${r.operator} · ${r.note}",wax()) }
+    }
+}

@@ -144,7 +144,7 @@ priv fn group_of(t: TestRun) -> u64 {
 
 priv fn tests_view(s: Desk, width: f32, mut v: ui.View<Action>) {
     for g in 0..GROUPS.len() {
-        let mine = [i for i in 0..s.report.tests.len()].filter { i => group_of(s.report.tests[i]) == g }
+        let mine = [i for i in 0..s.report.tests.len()].filter { i => group_of(s.report.tests[i]) == g && (!s.evidence_only || s.report.tests[i].state != "pass") }
         if mine.is_empty() { continue }
         let key = "group$g"
         let out = is_out(s, key, g < 4)
@@ -207,11 +207,13 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             else if known && !s.gating && s.report.ended == 0 { block(mut v, "trouble", "The gate was interrupted, so this is not complete.", accent()) }
             if !busy && !r.job.commit.is_empty() { v.row("next", ui.Box {}) { mut v => action(mut v, s.print, "judge", "Run the gate again", !known, .Judge) } }
             if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
+            if !busy { decision_rows(s,r,width,mut v) }
             if r.stage == .Merged { release_panel(s, width, mut v) }
             if known {
                 section(mut v, s.print, "what", "What was checked", width)
-                v.col("rules", ui.Box { w: .Fill, gap: 2.0 }) { mut v => for i in 0..s.report.rules.len() { rule_row(s, i, s.report.rules[i], width, mut v) } }
-                if !s.report.tests.is_empty() {
+                v.row("filter",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if s.evidence_only { "Show all checks" } else { "Show failures and approvals" },false,.ToggleEvidence) }
+                v.col("rules", ui.Box { w: .Fill, gap: 2.0 }) { mut v => for i in 0..s.report.rules.len() { if !s.evidence_only || s.report.rules[i].state == "fail" || s.report.rules[i].state == "ask" { rule_row(s, i, s.report.rules[i], width, mut v) } } }
+                if !s.report.tests.is_empty() && (!s.evidence_only || s.report.tests.any({ t => t.state != "pass" })) {
                     section(mut v, s.print, "which", "Tests", width)
                     v.col("tests", ui.Box { w: .Fill, gap: 8.0 }) { mut v => tests_view(s, width, mut v) }
                 }

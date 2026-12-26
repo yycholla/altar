@@ -1,0 +1,40 @@
+namespace altar
+
+@derive(std.Json)
+pub struct Review {
+    pub round: u64, pub commit: str, pub operator: str, pub at: u64,
+    pub criterion: str = "", pub file: str = "", pub line: u64 = 0, pub note: str = "",
+}
+
+pub fn manual(item: str) -> bool {
+    item.starts_with("acceptance: ") || item == "read the independent review before approving"
+}
+
+pub fn approved_item(j: Job, item: str) -> bool {
+    j.reviews.any({ r => r.commit == j.commit && r.round == j.review_round && r.criterion == item })
+}
+
+pub fn review(state: str, id: str, r: Review) needs { std.sys.Fs, std.sys.Process } fails { Broken, GitError, std.sys.IoError } {
+    std.sys.Fs.with_lock("$state/verdict.lock", .Exclusive) {
+        let j = load_job(state,id)?
+        if j.id != id || j.status != "committed" || j.commit != r.commit || r.round != j.review_round || j.judged_subject.is_empty() {
+            fail Broken { why: "review requires the current judged commit and round" }
+        }
+        if !r.criterion.is_empty() {
+            if j.outcome != "ask" || !j.fails.is_empty() || !manual(r.criterion) || !j.asks.contains(r.criterion) || approved_item(j,r.criterion) {
+                fail Broken { why: "expected a pending manual criterion" }
+            }
+        } else {
+            if r.note.trim().is_empty() || r.line == 0 || !paths(git(j.repo,["diff","--name-only","--no-renames","-z",j.base.clone(),j.commit.clone()])?).contains(r.file) {
+                fail Broken { why: "comment needs text and a changed candidate file and line" }
+            }
+            let content = git(j.repo,["show","${j.commit}:${r.file}"])?
+            if r.line > content.lines().len() { fail Broken { why: "line outside candidate file" } }
+        }
+        j.reviews.push(r.clone())
+        j.save(state)?
+    }?
+}
+
+@derive(std.Json)
+priv struct ReviewInfo { priv round: u64, priv commit: str, priv asks: Vec<str>, priv reviews: Vec<Review> }
