@@ -121,6 +121,9 @@ pub fn judge_checks(p: Project, runs: Vec<Run>, mut f: Findings, package_error: 
             continue
         }
         let why = match r.code { .Some(code) => "failed with $code", .None => "was stopped. It may run for ${c.minutes} minutes" }
+        if row.out.lines().contains("pkg: package errno 30") {
+            row.out.push("\nThe gate package cache is read-only. Check for missing dependencies and run blood pkg fetch in the trusted package directory on the gate host.")
+        }
         if !package_error.is_empty() && (row.out.contains("pkg:") || row.out.contains("package.lock")) {
             row.out.push("\n$package_error")
         }

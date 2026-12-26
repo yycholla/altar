@@ -1,0 +1,170 @@
+namespace desk
+
+/// Split on unescaped pipes outside code spans. Outer pipes are optional.
+priv fn cells(line: str) -> Vec<str> {
+    let s = line.trim()
+    let parts: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == '\\' && i+1 < s.len() { i += 2; continue }
+        if s.byte(i) == '`' {
+            let end = s.find_from("`",i+1) ?? s.len()
+            if end < s.len() { i = end+1; continue }
+        }
+        if s.byte(i) == '|' {
+            if i > 0 { parts.push(s[start..i].trim().replace("\\|","|")) }
+            start = i+1
+        }
+        i += 1
+    }
+    if start == 0 { return [] }
+    if start < s.len() { parts.push(s[start..s.len()].trim().replace("\\|","|")) }
+    move parts
+}
+
+/// A delimiter row needs one or more dashes in each column, with optional alignment colons.
+priv fn alignments(line: str) -> Vec<ui.TextAlign> {
+    let result: Vec<ui.TextAlign> = []
+    for cell in cells(line) {
+        let left = cell.starts_with(":")
+        let right = cell.ends_with(":")
+        let start = if left { 1u64 } else { 0u64 }
+        let end = if right { cell.len()-1 } else { cell.len() }
+        if start >= end { return [] }
+        for i in start..end { if cell.byte(i) != '-' { return [] } }
+        result.push(if right && left { .Center } else if right { .Right } else { .Left })
+    }
+    move result
+}
+
+/// Keep unmatched punctuation and the contents of code spans literal.
+priv fn inline_text(s: str) -> str {
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let mark = if s.byte(i) == '`' { "`" } else if s.byte(i) == '*' && i+1 < s.len() && s.byte(i+1) == '*' { "**" } else { i += 1; continue }
+        let at = i+mark.len()
+        let end = s.find_from(mark,at) ?? s.len()
+        if end == s.len() || end == at { i = at; continue }
+        out.push(s[start..i])
+        out.push(s[at..end])
+        start = end+mark.len()
+        i = start
+    }
+    out.push(s[start..s.len()])
+    move out
+}
+
+priv fn table_row(mut v: ui.View<Action>, key: str, fields: Vec<str>, align: Vec<ui.TextAlign>, row: u64, color: ui.Color, selected: bool) {
+    let bg = grey(if row == 0 { 42 } else if row%2 == 1 { 18 } else { 24 })
+    let style = v.style(ui.Style { bg: if selected { .None } else { .Some(bg) }, pad: ui.Insets.xy(6.0,5.0) })
+    v.row(key,ui.Box { w: .Fill, gap: 8.0, style }) { mut v =>
+        for j in 0..fields.len() {
+            let text = inline_text(fields[j])
+            let face = if row == 0 { ui.FACE_USER+1 } else { ui.FACE_USER }
+            let tint = if row == 0 { wax() } else { color }
+            let cell = v.style(ui.Style { text_align: .Some(align[j]), font: ui.Font.sized(14.0,face), color: .Some(tint) })
+            v.text_box("cell$j",if text.is_empty() { " " } else { text },.Fill,.Hug,cell)
+        }
+    }
+}
+
+priv fn prose(s: Desk, mut v: ui.View<Action>, key: str, text: str, color: ui.Color) {
+    let lines = text.lines()
+    let code = false
+    // Keep the selection visible behind code, quotes and table rows.
+    let selected = s.selection.id == v.scope_id().child(key) && s.selection.anchor != s.selection.caret
+    let block = v.style(ui.Style { bg: if selected { .None } else { .Some(grey(17)) }, pad: ui.Insets.xy(10.0,1.0) })
+    v.col(key,ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        highlight(s,mut v)
+        let i = 0u64
+        while i < lines.len() {
+            let l = lines[i]
+            let id = "line$i"
+            i += 1
+            if l.trim().starts_with("```") { code = !code; continue }
+            if code {
+                v.row(id,ui.Box { w: .Fill, style: block }) { mut v => v.text_box("text",if l.is_empty() { " " } else { l },.Fill,.Hug,ink(mut v,13.0,grey(190))) }
+                continue
+            }
+            if i < lines.len() && l.contains("|") && lines[i].contains("-") {
+                let align = alignments(lines[i])
+                let header = cells(l)
+                if !align.is_empty() && header.len() == align.len() {
+                    table_row(mut v,id,header,align,0,color,selected)
+                    i += 1
+                    let first = i
+                    while i < lines.len() && lines[i].contains("|") && !lines[i].trim().starts_with("```") {
+                        let fields = cells(lines[i])
+                        if fields.len() != align.len() { break }
+                        table_row(mut v,"line$i",fields,align,i-first+1,color,selected)
+                        i += 1
+                    }
+                    continue
+                }
+            }
+            if l.trim().is_empty() { v.rect(id,ui.Box { h: .Fixed(7.0) }); continue }
+            let hashes = 0u64
+            while hashes < l.len() && l.byte(hashes) == '#' { hashes += 1 }
+            if hashes > 0 && hashes <= 6 && hashes < l.len() && l.byte(hashes) == ' ' {
+                v.text_box(id,inline_text(l[hashes..l.len()].trim()),.Fill,.Hug,heading(mut v,if hashes == 1 { 19.0 } else { 16.0 }))
+            } else if l.starts_with("- ") || l.starts_with("* ") || l.starts_with("+ ") {
+                v.row(id,ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.text("bullet","•",ink(mut v,14.0,wax()))
+                    v.text_box("item",inline_text(l[2..l.len()]),.Fill,.Hug,ink(mut v,14.0,color))
+                }
+            } else if l.starts_with("> ") {
+                v.row(id,ui.Box { w: .Fill, style: block }) { mut v =>
+                    v.text_box("quote",inline_text(l[2..l.len()]),.Fill,.Hug,ink(mut v,14.0,wax()))
+                }
+            } else {
+                let strong = l.starts_with("**") && l.ends_with("**") && l.len() > 4
+                v.text_box(id,inline_text(l),.Fill,.Hug,if strong { heading(mut v,16.0) } else { ink(mut v,14.0,color) })
+            }
+        }
+    }
+    selectable(s,mut v,key)
+}
+
+test "table cells respect escaped pipes, code, empty cells and alignment" {
+    assert cells("| café | a\\|b | `x|y` ||") == ["café","a|b","`x|y`",""]
+    assert cells("a | b") == ["a","b"]
+    assert cells("a `|` b").is_empty()
+    assert alignments("| :--- | :--: | ---: |") == [ui.TextAlign.Left,ui.TextAlign.Center,ui.TextAlign.Right]
+    for bad in ["--- | :","-- | text","-- | | --","---"] { assert alignments(bad).is_empty() }
+}
+
+test "chat preserves original markup and literal stars inside code" {
+    let events: Vec<Event> = []
+    speak(mut events,"**Use** `a ** b` #42",false)
+    assert event_text(events[0]) == "**Use** `a ** b` #42"
+    assert inline_text(event_text(events[0])) == "Use a ** b #42"
+    assert inline_text("open ** and `") == "open ** and `"
+}
+
+priv fn sample_markdown(text: str, mut v: ui.View<Action>) {
+    prose(Desk { state: "", program: "" },mut v,"sample",text,grey(220))
+}
+
+test "table columns line up across wrapped rows and stop before prose and fences" {
+    let text = "A | B\n--- | ---:\nlong words that should wrap on a narrow screen | 12\nnext | 3\nAfter\n```\na | b\n--- | ---\n```\nA | B\n--- | --- | ---"
+    for width in [320.0f32,960.0] {
+        let book = ui.Scene.open<Action>(128,width,640.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(text,mut shell,ui.MonoText {},sample_markdown)
+        let root = ui.key("sample")
+        let .Some(header) = book.rect_of(root.child("line0").child("cell1")) else { assert false; return }
+        let .Some(body) = book.rect_of(root.child("line2").child("cell1")) else { assert false; return }
+        let .Some(next) = book.rect_of(root.child("line3").child("cell1")) else { assert false; return }
+        assert header.x == body.x && body.x == next.x && body.x+body.w <= width
+        assert header.y < body.y && body.y < next.y
+        if width < 400.0 { assert next.y-body.y > body.h*2.0 }
+        assert book.rect_of(root.child("line1")) is .None
+        assert book.rect_of(root.child("line4")) is .Some(_)
+        assert book.rect_of(root.child("line6").child("text")) is .Some(_)
+        assert book.rect_of(root.child("line9").child("cell0")) is .None
+    }
+}

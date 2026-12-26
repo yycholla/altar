@@ -668,3 +668,31 @@ test "queue approval keeps selection order and rejects stale or cross-project ro
         assert order_args(Order { verb: "queue", job: "a", ids: ["a","--approve"] }) is .None
     }
 }
+
+/// Selecting an agent's table uses the displayed code, including literal Markdown punctuation.
+test "chat selection keeps literal stars in a Markdown table cell" {
+    provide { std.sys.Host, Grammar } {
+        let s = bench("running","")
+        let events: Vec<Event> = []
+        speak(mut events,"Code | Value\n--- | ---\n`a ** b` | 12",false)
+        s.parts = [Part { id: "a", events }]
+        let book = ui.Scene.open<Action>(512,1360.0,860.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        let id = chat_id("a").child("thread").child("part0").child("event0").child("words").child("text")
+        let .Some(cell) = book.rect_of(id.child("line2").child("cell0")) else { assert false; return }
+        let inputs: Vec<ui.Input> = [
+            .Down { x: cell.x+1.0, y: cell.y+6.0 },
+            .Up { x: cell.x+51.0, y: cell.y+6.0 },
+            .Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } }
+        ]
+        for e in inputs {
+            book.input_with(mut s,e.clone(),draw,update)
+            follow(mut s,mut book)
+            let _ = book.step_with(s,mut shell,ui.MonoText {},draw)
+        }
+        assert book.clipboard == "a ** b" && book.clipboard_dirty
+        assert book.slab.v.decl.paints.len() == 1
+    }
+}

@@ -15,6 +15,16 @@ There is a window for all of this too, see [below](#the-window), and the same th
 
 It needs Linux, Git, [bubblewrap](https://github.com/containers/bubblewrap) and Blood in `~/.blood`. The packages in the project's `package.lock` are fetched before a sandbox starts, see [below](#how-it-works).
 
+For Altar's own gate, prepare the separate desk package from a trusted checkout. All three window checks need the test dependencies too. Run `tools/prepare-desk-cache` on a connected host, then `tools/prepare-desk-cache --offline` to check the cache. The gate mounts that cache read-only. A missing package can appear as `pkg: package errno 30` even when a local build works.
+
+For an offline gate host, transfer the complete prepared cache (including hidden files and `git/`) from a trusted machine. Choose a fresh destination and keep the same environment when starting Altar.
+
+```sh
+export BLOOD_PKG_CACHE="$HOME/.cache/blood/altar-pkgs"
+tools/prepare-desk-cache --import /path/to/transferred/pkgs
+tools/prepare-desk-cache --offline
+```
+
 | Exit | Meaning |
 |---|---|
 | 0 | pass |

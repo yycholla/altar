@@ -121,7 +121,7 @@ pub fn Stage.waiting(s: Stage) -> bool { s == .Ready || s == .Ask }
 @derive(Copy, Eq, std.Json)
 priv enum Kind { Say, Tool, You, Trouble, Answer }
 @derive(std.Json)
-priv struct Event { priv kind: Kind, priv label: str, priv text: str }
+priv struct Event { priv kind: Kind, priv label: str, priv text: str, priv markdown: str = "" }
 
 priv fn field(v: std.json.Value, key: str) -> str {
     let .Some(t) = v.get_view(key) else { return "" }
@@ -149,7 +149,12 @@ priv fn purpose(input: std.json.Value) -> str {
     ""
 }
 
-/// Agents write Markdown. Without its stars it reads well enough here.
+/// Keep plain text for matching echoes and repeated answers. Only keep a second
+/// copy for display when removing stars would lose formatting or literal code.
+priv fn original(text: str) -> str { if text.contains("**") { text.trim().clone() } else { "" } }
+
+priv fn event_text(e: Event) -> view str { if e.markdown.is_empty() { e.text } else { e.markdown } }
+
 priv fn plain(text: str) -> str { std.text.replace(text.trim(),"**","") }
 
 /// The result repeats the agent's last words, so it takes their place.
@@ -163,9 +168,9 @@ priv fn ours(said: str) -> bool { said.starts_with("You are making one change to
 
 /// A message to the agent, or one from it.
 priv fn speak(mut out: Vec<Event>, text: str, person: bool) {
-    let said = plain(text)
+    let said = text.trim()
     if said.is_empty() || person && ours(said) { return }
-    out.push(if person { Event { kind: .You, label: "You", text: said } } else { Event { kind: .Say, label: "Agent", text: said } })
+    out.push(if person { Event { kind: .You, label: "You", text: plain(said), markdown: original(said) } } else { Event { kind: .Say, label: "Agent", text: plain(said), markdown: original(said) } })
 }
 
 /// The text of the parts in `key`.
@@ -233,7 +238,7 @@ priv fn read_line(line: str, mut out: Vec<Event>) {
     if kind == "result" {
         let ok = !yes(v,"is_error") && field(v,"subtype") == "success"
         let said = field(v,"result")
-        add(mut out,Event { kind: if ok { .Answer } else { .Trouble }, label: if ok { "Done" } else { "Error" }, text: if said.is_empty() { field(v,"subtype") } else { plain(said) } })
+        add(mut out,Event { kind: if ok { .Answer } else { .Trouble }, label: if ok { "Done" } else { "Error" }, text: if said.is_empty() { field(v,"subtype") } else { plain(said) }, markdown: original(said) })
         return
     }
     if kind != "assistant" && kind != "user" { return }
@@ -243,12 +248,7 @@ priv fn read_line(line: str, mut out: Vec<Event>) {
         let part = items[i]
         match field(part,"type") {
             "text" => {
-                let said = plain(field(part,"text"))
-                if said.is_empty() { continue }
-                if kind == "assistant" { out.push(Event { kind: .Say, label: "Agent", text: said }) }
-                else if yes(v,"isReplay") && !ours(said) {
-                    out.push(Event { kind: .You, label: "You", text: said })
-                }
+                if kind == "assistant" || yes(v,"isReplay") { speak(mut out,field(part,"text"),kind == "user") }
             }
             "tool_use" => if part.get_view("input") is .Some(input) {
                 out.push(Event { kind: .Tool, label: field(part,"name"), text: purpose(input) })
