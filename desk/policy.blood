@@ -3,12 +3,10 @@ namespace desk
 priv fn select_scope(mut s: Desk, dir: str) {
     s.scope = dir.clone()
     s.instructions.set(defaults_for(s.prefs,dir).instructions)
-    s.policy_text = ""
-    s.quality = ""
 }
 
 @derive(std.Json)
-priv struct PolicyCheck { priv skip: str = "", priv name: str, priv run: str, priv block: bool }
+priv struct PolicyCheck { priv minutes: u64 = 10, priv reads: Vec<str> = [], priv services: Vec<str> = [], priv skip: str = "", priv name: str, priv run: str, priv block: bool }
 @derive(std.Json)
 priv struct Boundary { priv caller: str, priv forbidden: str }
 @derive(std.Json)
@@ -36,40 +34,6 @@ priv fn policy_checks(source: str, rules: Rules, mut lines: Vec<str>) {
     for b in rules.benchmarks { lines.push("$source benchmark · ${b.name} · ${b.tolerance_percent}% tolerance") }
 }
 
-priv fn policy_summary(raw: str) -> str {
-    let .Ok(p) = try std.json.decode<PolicyView>(raw) else { return raw.clone() }
-    let lines: Vec<str> = ["Base ${p.base}", "Root limits · ${p.root.max_minutes} min · ${dollars(p.root.max_budget)}"]
-    let r = p.root
-    lines.push("Root policy version · ${r.version}")
-    if p.effective.min_proof_percent > 0 { lines.push("Required proof coverage · ${p.effective.min_proof_percent}%") }
-    if r.reproducible || !r.signing_key.is_empty() { lines.push("Reproducible builds required") }
-    if !r.signing_key.is_empty() { lines.push("Signed releases required") }
-    if r.max_agents > 0 { lines.push("Root · ${r.max_agents} agent slots") }
-    if r.max_spend_usd > 0.0 { lines.push("Root cumulative budget · ${dollars(r.max_spend_usd)}") }
-    if r.log_retention_days > 0 { lines.push("Root log retention · ${r.log_retention_days} days") }
-    if r.max_memory_mib > 0 { lines.push("Root agent memory · ${r.max_memory_mib} MiB") }
-    if r.max_disk_mib > 0 { lines.push("Root agent disk · ${r.max_disk_mib} MiB") }
-    if r.max_log_mib > 0 { lines.push("Root log · ${r.max_log_mib} MiB") }
-    if r.max_file_mib > 0 { lines.push("Root file · ${r.max_file_mib} MiB") }
-    if r.max_address_mib > 0 { lines.push("Root address space · ${r.max_address_mib} MiB") }
-    if !r.referee_path.is_empty() { lines.push("Root referee · AnTT") }
-    policy_checks("Root",p.root,mut lines)
-    policy_checks("Project",p.project,mut lines)
-    if !p.root.instructions.is_empty() { lines.push("Root instructions · ${p.root.instructions}") }
-    for c in p.effective.checks {
-        let source = if p.root.checks.any({ x => x.name == c.name }) { "Root" } else if p.project.checks.any({ x => x.name == c.name }) { "Project" } else { "Profile" }
-        if !c.skip.is_empty() { lines.push("$source · ${c.name} · skipped · ${c.skip}"); continue }
-        lines.push("$source · ${c.name} · ${if c.block { "required" } else { "advisory" }}\n${c.run}")
-    }
-    for g in p.effective.guard {
-        let source = if p.root.guard.contains(g) { "Root" } else if p.project.guard.contains(g) { "Project" } else { "Profile" }
-        lines.push("$source guard · $g")
-    }
-    for name in p.effective.profiles { lines.push("${if p.root.profiles.contains(name) { "Root" } else { "Project" }} profile · $name") }
-    for name in p.effective.prove { lines.push("Assay · $name") }
-    std.text.join(lines,"\n")
-}
-
 priv fn project_policy(s: Desk, width: f32, mut v: ui.View<Action>) {
     section(mut v,s.print,"policyTitle","Project overrides",width)
     prose(mut v,"origin","Other fields inherit global defaults.",grey(160))
@@ -83,9 +47,8 @@ priv fn project_policy(s: Desk, width: f32, mut v: ui.View<Action>) {
     if !s.instructions.value.trim().is_empty() && s.instructions.value != defaults_for(s.prefs,s.scope).instructions {
         v.row("saveInstructions",ui.Box {}) { mut v => action(mut v,s.print,"save","Save instructions",true,.SaveInstructions) }
     }
-    v.row("inspect",ui.Box {}) { mut v => action(mut v,s.print,"show","Inspect effective policy",false,.InspectPolicy) }
-    v.row("history",ui.Box {}) { mut v => action(mut v,s.print,"audit","Compliance history",false,.Audit) }
-    if !s.policy_text.is_empty() { prose(mut v,"rules",s.policy_text,grey(200)) }
+    v.row("inspect",ui.Box {}) { mut v => action(mut v,s.print,"show","Inspect effective policy",false,.Report("policy",s.scope.clone())) }
+    v.row("history",ui.Box {}) { mut v => action(mut v,s.print,"audit","Compliance history",false,.Report("compliance",s.scope.clone())) }
 }
 
 @derive(std.Json)
@@ -94,56 +57,15 @@ priv struct GroupStats {
     priv initial_judgments: u64, priv first_passes: u64, priv mean_usd: Option<f64>, priv priced: u64,
 }
 @derive(std.Json)
-priv struct Quality { priv clusters: Vec<Cluster> = [], priv delivery_weeks: Vec<DeliveryStats> = [], priv weeks: Vec<GroupStats>, priv costs: Vec<GroupStats>, priv actions: Vec<str> }
-
-priv fn quality_text(raw: str, now: u64) -> str {
-    let .Ok(q) = try std.json.decode<Quality>(raw) else { return raw.clone() }
-    let lines: Vec<str> = ["Weekly activity · newest first"]
-    let i = q.weeks.len()
-    while i > 0 {
-        i -= 1
-        let w = q.weeks[i]
-        let age = (std.num.max(now,w.start)-w.start)/604800
-        let label = if age == 0 { "This week" } else { "$age weeks ago" }
-        lines.push("$label · ${w.attempts} attempts · ${pass_bar(w.first_passes,w.initial_judgments)} · ${w.merged} merged")
-    }
-    if !q.delivery_weeks.is_empty() { lines.push("Delivery events · newest first") }
-    i = q.delivery_weeks.len()
-    while i > 0 {
-        i -= 1
-        let d = q.delivery_weeks[i]
-        let age = (std.num.max(now,d.start)-d.start)/604800
-        let label = if age == 0 { "This week" } else { "$age weeks ago" }
-        let lead = if d.timed > 0 { span(d.lead_seconds/d.timed) } else { "—" }
-        lines.push("$label · ${d.delivered} delivered · ${d.failed} failed · ${d.reverted} reverted · mean to first delivery $lead")
-    }
-    for g in q.clusters { lines.push("Failures · ${g.name} · ${g.attempts} attempts") }
-    for c in q.costs {
-        let price = if c.mean_usd is .Some(n) { dollars(n) } else { "unknown" }
-        lines.push("${c.agent} ${c.model} · $price mean · ${c.priced}/${c.attempts} priced")
-    }
-    for a in q.actions { lines.push(a.clone()) }
-    std.text.join(lines,"\n")
-}
+priv struct Quality {
+    priv attempts: u64, priv first_passes: u64, priv initial_judgments: u64, priv merged: u64,
+    priv failures: Vec<Cluster> = [], priv unstable: Vec<str> = [], priv unpriced: u64, priv reported_usd: f64,
+    priv clusters: Vec<Cluster> = [], priv delivery_weeks: Vec<DeliveryStats> = [], priv weeks: Vec<GroupStats>, priv costs: Vec<GroupStats>, priv actions: Vec<str> }
 
 @derive(std.Json)
 priv struct AuditRow { priv commit: str, priv policy: str, priv outcome: str, priv exceptions: Vec<str> }
 @derive(std.Json)
 priv struct AuditReport { priv decisions: Vec<AuditRow>, priv passed: u64, priv failed: u64, priv review: u64, priv exceptions: u64 }
-
-priv fn audit_text(raw: str) -> str {
-    let .Ok(r) = try std.json.decode<AuditReport>(raw) else { return raw.clone() }
-    let lines: Vec<str> = ["${r.passed} passed · ${r.failed} failed · ${r.review} review · ${r.exceptions} exceptions"]
-    let i = r.decisions.len()
-    while i > 0 && r.decisions.len()-i < 20 {
-        i -= 1
-        let row = r.decisions[i]
-        let .Ok(p) = try std.json.decode<Rules>(row.policy) else { continue }
-        lines.push("${cut(row.commit,12)} · policy ${p.version} · ${row.outcome}")
-        for x in row.exceptions { lines.push(x.clone()) }
-    }
-    std.text.join(lines,"\n")
-}
 
 @derive(std.Json)
 priv struct Cluster { priv name: str, priv attempts: u64 }
@@ -155,20 +77,87 @@ priv struct Comparison {
     priv delivered: u64, priv delivery_failed: u64, priv reverted: u64, priv unpriced: u64, priv reported_usd_per_merge: Option<f64>,
 }
 
-priv fn pass_bar(passed: u64, total: u64) -> str {
-    if total == 0 { return "No judgments" }
-    let bar = ""
-    for i in 0..10 { bar.push(if i < passed*10/total { "■" } else { "·" }) }
-    "$bar  $passed/$total first pass"
+priv fn origin(root: Vec<str>, project: Vec<str>, name: str) -> str {
+    if root.contains(name) { "Root" } else if project.contains(name) { "Project" } else { "Profile" }
 }
 
-priv fn dashboard_text(raw: str) -> str {
-    let .Ok(rows) = try std.json.decode<Vec<Comparison>>(raw) else { return raw.clone() }
-    if rows.is_empty() { return "No finished jobs yet." }
-    let lines: Vec<str> = []
-    for p in rows {
-        let cost = if p.reported_usd_per_merge is .Some(n) { dollars(n) } else { "—" }
-        lines.push("${p.repo}\n${pass_bar(p.first_passes,p.initial_judgments)}\n${p.attempts} attempts · ${p.merged} merged · $cost per merge · ${p.unpriced} unpriced\n${p.delivered} delivered · ${p.delivery_failed} failed · ${p.reverted} reverted")
+priv fn policy_view(s: Desk, p: PolicyView, width: f32, mut v: ui.View<Action>) {
+    let r = p.root
+    let e = p.effective
+    datum(mut v,"base","Effective policy",cut(p.base,12),wax())
+    datum(mut v,"version","Root version",cut(r.version,20),grey(220))
+    let skipped = e.checks.filter { c => !c.skip.is_empty() }
+    if !skipped.is_empty() {
+        section(mut v,s.print,"exceptions","Skipped checks",width)
+        for i in 0..skipped.len() {
+            prose(mut v,"skip$i",skipped[i].name,accent())
+            prose(mut v,"why$i",skipped[i].skip,grey(205))
+        }
     }
-    std.text.join(lines,"\n\n")
+    section(mut v,s.print,"checks","Gate checks",width)
+    if e.checks.is_empty() { prose(mut v,"empty","Only the built-in gate checks apply.",grey(165)) }
+    for i in 0..e.checks.len() {
+        let c = e.checks[i]
+        let source = if r.checks.any({ x => x.name == c.name }) { "Root" } else if p.project.checks.any({ x => x.name == c.name }) { "Project" } else { "Profile" }
+        let mode = if !c.skip.is_empty() { "Skipped" } else if c.block { "Required" } else { "Advisory" }
+        let key = "check:${s.board.repo}:${c.name}"
+        let out = is_out(s,key,false)
+        let style = v.style(ui.Style { bg: .Some(grey(17)), hover_bg: .Some(grey(31)), pad: ui.Insets.xy(12.0,10.0) })
+        v.col("check$i",ui.Box { w: .Fill, style, gap: 6.0 }) { mut v =>
+            datum(mut v,"title",c.name,if out { "−" } else { "+" },grey(210))
+            v.text("meta","$source    $mode    ${c.minutes} min",ink(mut v,13.0,if c.skip.is_empty() { wax() } else { accent() }))
+        }
+        v.on_click(.Fold(key))
+        if out {
+            block(mut v,"run$i",c.run,grey(222))
+            for j in 0..c.reads.len() { datum(mut v,"read$i-$j",c.reads[j],"Read access",grey(170)) }
+            for j in 0..c.services.len() { datum(mut v,"service$i-$j",c.services[j],"Service",grey(170)) }
+        }
+    }
+    if !e.guard.is_empty() {
+        section(mut v,s.print,"guard","Paths requiring approval",width)
+        for i in 0..e.guard.len() { datum(mut v,"guard$i",e.guard[i],origin(r.guard,p.project.guard,e.guard[i]),wax()) }
+    }
+    let controls: Vec<str> = []
+    policy_checks("Root",r,mut controls)
+    policy_checks("Project",p.project,mut controls)
+    if !controls.is_empty() || !e.profiles.is_empty() || !e.prove.is_empty() || e.min_proof_percent > 0 || !r.referee_path.is_empty() {
+        section(mut v,s.print,"proof","Engineering rules",width)
+        if e.min_proof_percent > 0 { datum(mut v,"coverage","Minimum proof coverage","${e.min_proof_percent}%",wax()) }
+        if !r.referee_path.is_empty() { datum(mut v,"referee","Root referee","AnTT",wax()) }
+        for i in 0..e.profiles.len() { datum(mut v,"profile$i",e.profiles[i],origin(r.profiles,p.project.profiles,e.profiles[i]),wax()) }
+        for i in 0..e.prove.len() { datum(mut v,"prove$i",e.prove[i],"Assay",grey(180)) }
+        for i in 0..controls.len() { prose(mut v,"control$i",controls[i],grey(210)) }
+    }
+    section(mut v,s.print,"limits","Root limits",width)
+    datum(mut v,"time","Time per task",if r.max_minutes == 0 { "No ceiling" } else { "${r.max_minutes} min" },grey(220))
+    datum(mut v,"budget","Budget per task",if r.max_budget == 0.0 { "No ceiling" } else { dollars(r.max_budget) },grey(220))
+    if r.max_spend_usd > 0.0 { datum(mut v,"spend","Cumulative budget",dollars(r.max_spend_usd),wax()) }
+    if r.max_agents > 0 { datum(mut v,"agents","Agent slots","${r.max_agents}",grey(220)) }
+    if r.log_retention_days > 0 { datum(mut v,"logs","Log retention","${r.log_retention_days} days",grey(220)) }
+    for (name,n) in [("Memory",r.max_memory_mib),("Disk",r.max_disk_mib),("Log",r.max_log_mib),("File",r.max_file_mib),("Address space",r.max_address_mib)] {
+        if n > 0 { datum(mut v,name,name,"$n MiB",grey(220)) }
+    }
+    if r.reproducible || !r.signing_key.is_empty() { datum(mut v,"builds","Reproducible builds","Required",wax()) }
+    if !r.signing_key.is_empty() { datum(mut v,"signed","Signed releases","Required",wax()) }
+    if !r.instructions.is_empty() {
+        section(mut v,s.print,"instructions","Root instructions",width)
+        prose(mut v,"body",r.instructions,grey(205))
+    }
+}
+
+priv fn audit_view(s: Desk, a: AuditReport, width: f32, mut v: ui.View<Action>) {
+    if a.decisions.is_empty() { prose(mut v,"empty","No gate decisions recorded yet.",grey(185)); return }
+    datum(mut v,"passed","Passed","${a.passed}",moss())
+    datum(mut v,"failed","Failed","${a.failed}",accent())
+    datum(mut v,"review","Needs review","${a.review}",wax())
+    datum(mut v,"exceptions","Exceptions","${a.exceptions}",grey(225))
+    section(mut v,s.print,"recent","Latest 20 decisions",width)
+    for i in 0..std.num.min(a.decisions.len(),20) {
+        let row = a.decisions[a.decisions.len()-1-i]
+        let version = if (try std.json.decode<Rules>(row.policy)) is .Ok(p) { p.version.clone() } else { "unknown" }
+        datum(mut v,"decision$i",cut(row.commit,12),row.outcome,sign(row.outcome).1)
+        label(mut v,"version$i","Policy ${cut(version,24)}")
+        for j in 0..row.exceptions.len() { prose(mut v,"exception$i-$j",row.exceptions[j],wax()) }
+    }
 }

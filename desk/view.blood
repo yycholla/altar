@@ -143,7 +143,18 @@ priv fn sidebar(s: Desk, mut v: ui.View<Action>) {
             if !s.print.logo.is_none() { v.image("mark",ui.Size { w: 40.0, h: 32.0 },s.print.logo) }
             if s.print.word.is_none() { v.text("logo","ALTAR",heading(mut v,22.0)) } else { v.image("logo",ui.Size { w: WORD_W.to_f32()*0.5, h: WORD_H.to_f32()*0.5 },s.print.word) }
             v.space()
-            action(mut v,s.print,"new","+ New",!s.open.is_empty() || s.setup || small(mut v),.New)
+            action(mut v,s.print,"new","+ New",!s.open.is_empty() || s.setup || !s.board.verb.is_empty() || small(mut v),.New)
+        }
+        if s.can_publish {
+            let active = !s.board.verb.is_empty()
+            let nav = v.style(ui.Style { bg: .Some(if active { grey(31) } else { grey(17) }), hover_bg: .Some(grey(36)), pad: ui.Insets.xy(18.0,13.0) })
+            v.row("dashboard",ui.Box { w: .Fill, align: .Center, gap: 12.0, style: nav }) { mut v =>
+                v.row("chart",ui.Box { w: .Hug, h: .Fixed(16.0), gap: 2.0, align: .End }) { mut v =>
+                    for h in [6u64,14,10,16] { v.rect("bar$h",ui.Box { w: .Fixed(3.0), h: .Fixed(h.to_f32()), style: v.style(ui.Style { bg: .Some(wax()) }) }) }
+                }
+                v.text("title","Dashboard",heading(mut v,17.0))
+            }
+            v.on_click(.Report("dashboard",""))
         }
         v.scroll("chats",ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.xy(8.0,4.0) }) { mut v =>
             for i in chats(s.rows) { entry(s,s.rows[i],((wide-114.0)/8.4).to_u64(),mut v) }
@@ -169,7 +180,7 @@ priv fn chat_name(s: Desk, id: str) -> str {
 /// `most` letters of the name fit.
 priv fn entry(s: Desk, r: Row, most: u64, mut v: ui.View<Action>) {
     let key = "chat${r.job.id}"
-    let picked = r.job.id == s.open && !s.setup
+    let picked = r.job.id == s.open && !s.setup && s.board.verb.is_empty()
     let style = v.style(ui.Style { bg: .Some(if picked { grey(31) } else { grey(12) }), hover_bg: .Some(grey(if picked { 31 } else { 21 })) })
     v.row(key,ui.Box { h: .Fixed(if small(mut v) { 62.0 } else { 54.0 }), gap: 6.0, align: .Center, style, pad: ui.Insets { left: 6.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         let star = if r.stage.busy() { s.print.beacon } else if r.stage.waiting() { s.print.point } else { s.print.faint }
@@ -653,15 +664,10 @@ priv fn setup_view(s: Desk, main: f32, mut v: ui.View<Action>) {
             if !s.scope.is_empty() {
                 prose(mut v,"path","Editing ${s.scope}",grey(150))
                 prose(mut v,"metrics",project_summary(s.rows,s.scope),grey(190))
-                v.row("quality",ui.Box {}) { mut v => action(mut v,s.print,"report","Quality report",false,.QualityReport) }
-                if !s.quality.is_empty() { prose(mut v,"trends",s.quality,grey(200)) }
+                v.row("quality",ui.Box {}) { mut v => action(mut v,s.print,"report","Quality report",false,.Report("metrics",s.scope.clone())) }
                 v.row("global",ui.Box {}) { mut v => action(mut v,s.print,"all","Edit global defaults",false,.Scope("")) }
                 setting_field(s,BRANCH,width,mut v)
                 project_policy(s,width,mut v)
-            }
-            if s.scope.is_empty() {
-                v.row("compare",ui.Box {}) { mut v => action(mut v,s.print,"show","Compare projects",false,.Dashboard) }
-                if !s.quality.is_empty() { prose(mut v,"dashboard",s.quality,grey(200)) }
             }
             section(mut v,s.print,"who","Who writes the code",width)
             let names = ["claude","codex","pi"]
@@ -818,7 +824,7 @@ priv fn desk_view(s: Desk, mut v: ui.View<Action>) {
         if tight && s.list { return }
         if !tight { rule(mut v,"split",true) }
         v.col("main",ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if s.setup && s.browse { browse_view(s,main,mut v) } else if s.setup { setup_view(s,main,mut v) } else if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
+            if !s.board.verb.is_empty() { board_view(s,main,mut v) } else if s.setup && s.browse { browse_view(s,main,mut v) } else if s.setup { setup_view(s,main,mut v) } else if current(s) is .Some(r) { open_view(s,r,main,mut v) } else { new_view(s,main,mut v) }
         }
     }
 }

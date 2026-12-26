@@ -392,7 +392,7 @@ After building the CLI, run `tests/merge.sh` for approval, recovery and concurre
 
 ## Project metrics
 
-Choose **Quality report** in a project's desk settings for weekly first-pass and merge counts, mean spend by agent and model, and follow-up suggestions. The CLI reports `weeks` by job start time from Monday at 00:00 UTC, `costs` for priced attempts per agent and model, `failures` ordered by affected attempts and `actions` for repeated failures, unstable results, missing prices and delivery problems. Each failed named check or test counts once per attempt's latest observations. A later successful rejudge can remove it from this snapshot. Mean costs exclude zero and incomplete reports. Compare similar workloads and check the sample counts.
+Open **Dashboard** above the job list and select a project for weekly first-pass and merge counts, mean spend by agent and model, and follow-up suggestions. The CLI reports `weeks` by job start time from Monday at 00:00 UTC, `costs` for priced attempts per agent and model, `failures` ordered by affected attempts and `actions` for repeated failures, unstable results, missing prices and delivery problems. Each failed named check or test counts once per attempt's latest observations. A later successful rejudge can remove it from this snapshot. Mean costs exclude zero and incomplete reports. Compare similar workloads and check the sample counts.
 
 `altar metrics --repo DIR` returns local JSON for finished attempts. Select a project in desk settings for a summary. First-pass counts include original tasks with a recorded first verdict. Rejudging preserves that verdict. The `unstable` list and desk gate flag checks and tests that switched between passing and failing on consecutive judgments of one job with identical commit, base, toolchain, rules, policy, verifier and specification. Skips and approval requests are excluded. These signals warrant investigation. They do not establish a cause. Review seconds count from the first verdict to merge for timed merges. Proof counts cover the latest recorded claims per attempt. Reported dollars per merge divide all reported spend, including failed work, by merged jobs. Unpriced attempts are counted separately. Older records without timing or first verdicts stay out of those denominators.
 
@@ -485,7 +485,11 @@ Use the exact ask and round from `altar reviews`. Rejudging starts a new round, 
 
 ## Compare projects and evaluate changes
 
-Use **Compare projects** in desk settings or `altar dashboard` for finished jobs across repositories. The quality report groups failure causes once per affected attempt per category. Weekly delivery totals count events by their own date. Mean time from merge to first delivery uses only jobs with both times, attributed to the delivery week. A later revert appears in the week it happened.
+Open **Dashboard** above the job list, or use `altar dashboard` for finished jobs across repositories. On a phone, choose **‹ All** to reach the list. The desk shows a snapshot. **Refresh** reloads the current report.
+
+Select a project to see **Quality**, **Policy** and **History**. Expand a policy check to see its command, services and read access. Skipped checks show the reason first. History lists the latest 20 decisions and their exceptions. Web reports use the same owner access as project settings.
+
+The quality report groups failure causes once per affected attempt per category. Weekly delivery totals count events by their own date. Mean time from merge to first delivery uses only jobs with both times, attributed to the delivery week. A later revert appears in the week it happened.
 
 ```sh
 tools/evaluate --altar ./altar > reference.json

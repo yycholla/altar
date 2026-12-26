@@ -106,7 +106,7 @@ priv fn order_args(o: Order) -> Option<Vec<str>> {
 
 priv fn want(s: Desk) -> Want {
     let (menu,repo) = asked(s)
-    let gate = if s.tab == 2 && !s.setup && !s.list { s.open.clone() } else { "" }
+    let gate = if s.tab == 2 && s.board.verb.is_empty() && !s.setup && !s.list { s.open.clone() } else { "" }
     Want { menu, repo, gate, gated: s.gated.clone(), known: s.known_mark.clone(), parts: [Mark { id: p.id.clone(), read: p.read } for p in s.parts], shown: s.shown.clone(), live: watching(s) && s.now >= s.watched+2, mark: mark_of(s.patch) }
 }
 
@@ -133,6 +133,7 @@ priv fn place<T>(mut v: Vec<T>, i: u64, move x: T) { v.insert(i,move x) catch { 
 /// Takes in what was seen. Only what is new in it counts, so an answer that comes late does no harm.
 priv fn take(mut s: Desk, look: Look) {
     s.now = look.now
+    s.can_publish = look.can_publish
     let stage = if current(s) is .Some(r) { r.stage } else { Stage.Unjudged }
     s.rows.clear()
     for seen in look.jobs {
@@ -147,7 +148,6 @@ priv fn take(mut s: Desk, look: Look) {
     heed(mut s,look.prefs)
     let .Some(row) = current(s) else { return }
     if row.stage != stage { s.grown += 1 }
-    s.can_publish = look.can_publish
     if look.gate == s.open {
         s.publishing = look.publishing
         s.publication = look.publication.clone()

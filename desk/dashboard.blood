@@ -1,0 +1,194 @@
+namespace desk
+
+/// A snapshot for the selected route. Only the matching order can fill it.
+priv struct Board {
+    priv verb: str = "", priv repo: str = "", priv error: str = "",
+    priv projects: Vec<Comparison> = [], priv quality: Option<Quality> = .None,
+    priv policy: Option<PolicyView> = .None, priv audit: Option<AuditReport> = .None,
+}
+
+priv fn receive_report(mut b: Board, o: Order, raw: str) {
+    if b.verb != o.verb || b.repo != o.repo { return }
+    match o.verb {
+        "dashboard" => if (try std.json.decode<Vec<Comparison>>(raw)) is .Ok(rows) { b.projects = rows; return }
+        "metrics" => if (try std.json.decode<Quality>(raw)) is .Ok(q) { b.quality = .Some(q); return }
+        "policy" => if (try std.json.decode<PolicyView>(raw)) is .Ok(p) { b.policy = .Some(p); return }
+        "compliance" => if (try std.json.decode<AuditReport>(raw)) is .Ok(a) { b.audit = .Some(a); return }
+        _ => return
+    }
+    b.error = if raw.is_empty() || raw.trim().starts_with("{") || raw.trim().starts_with("[") { "Could not read this report. Check that the desk and CLI are up to date." } else { head(raw,4) }
+}
+
+priv fn board_view(s: Desk, main: f32, mut v: ui.View<Action>) {
+    let b = s.board
+    let width = measure(main)
+    let pad = (main-width)*0.5
+    let home = b.verb == "dashboard"
+    v.row("boardBar",ui.Box { h: .Fixed(64.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(pad,0.0) }) { mut v =>
+        if !home { action(mut v,s.print,"up","‹ Projects",false,.Report("dashboard","")) }
+        else {
+            if small(mut v) { back(mut v,s.print) }
+            v.text("name","Dashboard",heading(mut v,21.0))
+        }
+        v.space()
+        if !s.waiting { action(mut v,s.print,"refresh","Refresh",false,.Report(b.verb.clone(),b.repo.clone())) }
+    }
+    if !home {
+        v.col("context",ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(pad,6.0) }) { mut v =>
+            v.text_box("name",project_name(b.repo),.Fill,.Hug,heading(mut v,24.0))
+            v.text_box("path",b.repo,.Fill,.Hug,ink(mut v,12.0,grey(156)))
+            v.row("tabs",ui.Box { gap: 4.0 }) { mut v =>
+                for (verb,name) in [("metrics","Quality"),("policy","Policy"),("compliance","History")] {
+                    let active = verb == b.verb
+                    let style = v.style(ui.Style { bg: .Some(if active { grey(32) } else { paper() }), hover_bg: .Some(grey(42)), pad: ui.Insets.xy(12.0,12.0) })
+                    v.row(verb,ui.Box { w: .Hug, style }) { mut v => v.text("name",name,ink(mut v,14.0,if active { wax() } else { grey(190) })) }
+                    v.on_click(.Report(verb.clone(),b.repo.clone()))
+                }
+            }
+        }
+    }
+    rule(mut v,"edge",false)
+    v.scroll("board${b.verb}:${b.repo}",ui.Box { h: .Fill, pad: ui.Insets.xy(pad,18.0), gap: 12.0 }) { mut v =>
+        if s.waiting { label(mut v,"busy","Loading report…"); return }
+        if !b.error.is_empty() { prose(mut v,"error",b.error,accent()); return }
+        if home { overview(s,width,mut v) }
+        else if b.quality is .Some(q) { quality_view(s,q,width,mut v) }
+        else if b.policy is .Some(p) { policy_view(s,p,width,mut v) }
+        else if b.audit is .Some(a) { audit_view(s,a,width,mut v) }
+    }
+}
+
+priv fn datum(mut v: ui.View<Action>, key: str, name: str, value: str, tint: ui.Color) {
+    v.row(key,ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("name",name,.Fill,.Hug,ink(mut v,14.0,grey(205)))
+        v.text("value",value,ink(mut v,14.0,tint))
+    }
+}
+
+/// Always show the sample size. Zero judgments and zero passes mean different things.
+priv fn ratio(mut v: ui.View<Action>, key: str, name: str, n: u64, total: u64, width: f32) {
+    v.col(key,ui.Box { gap: 5.0, w: .Fill }) { mut v =>
+        datum(mut v,"readout",name,if total == 0 { "No judgments" } else { "$n/$total   ${n*100/total}%" },if total == 0 { grey(150) } else { wax() })
+        v.row("track",ui.Box { w: .Fill, h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(grey(43)) }) }) { mut v =>
+            if total > 0 && n > 0 {
+                v.rect("fill",ui.Box { w: .Fixed(width*std.num.min(n,total).to_f32()/total.to_f32()), h: .Fill, style: v.style(ui.Style { bg: .Some(wax()) }) })
+            }
+        }
+    }
+}
+
+priv fn overview(s: Desk, width: f32, mut v: ui.View<Action>) {
+    let rows = s.board.projects
+    let (passes,judged,attempts,merged) = (0u64,0u64,0u64,0u64)
+    for r in rows { passes += r.first_passes; judged += r.initial_judgments; attempts += r.attempts; merged += r.merged }
+    if rows.is_empty() { prose(mut v,"empty","No finished jobs yet. Run a task to see its results here.",grey(195)) }
+    else {
+        ratio(mut v,"total","First pass across projects",passes,judged,width)
+        datum(mut v,"volume",plural(attempts,"attempt"),"$merged merged",grey(235))
+    }
+    section(mut v,s.print,"projects","Projects",width)
+    for i in 0..rows.len() {
+        let p = rows[i]
+        let price = if p.reported_usd_per_merge is .Some(n) { dollars(n) } else { "—" }
+        let style = v.style(ui.Style { bg: .Some(grey(16)), hover_bg: .Some(grey(27)), pad: ui.Insets.xy(14.0,14.0) })
+        if width >= 700.0 {
+            v.row("project$i",ui.Box { w: .Fill, align: .Center, gap: 20.0, style }) { mut v =>
+                v.col("repo",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    v.text_box("name",project_name(p.repo),.Fill,.Hug,heading(mut v,18.0))
+                    v.text_box("path",p.repo,.Fill,.Hug,ink(mut v,12.0,grey(160)))
+                }
+                v.col("results",ui.Box { w: .Fixed(228.0), gap: 7.0 }) { mut v =>
+                    ratio(mut v,"pass","First pass",p.first_passes,p.initial_judgments,228.0)
+                    label(mut v,"jobs","${p.attempts} attempts    ${p.merged} merged")
+                }
+                v.col("outcomes",ui.Box { w: .Fixed(212.0), gap: 5.0 }) { mut v =>
+                    datum(mut v,"cost","Per merge",price,grey(230))
+                    if p.unpriced > 0 { label(mut v,"missing","${p.unpriced} unpriced") }
+                    v.text_box("events","${p.delivered} delivered   ${p.delivery_failed} failed   ${p.reverted} reverted",.Fill,.Hug,ink(mut v,12.0,if p.delivery_failed+p.reverted > 0 { accent() } else { grey(168) }))
+                }
+                v.text("link","›",heading(mut v,21.0))
+            }
+            v.on_click(.Report("metrics",p.repo.clone()))
+            continue
+        }
+        v.col("project$i",ui.Box { w: .Fill, gap: 9.0, style }) { mut v =>
+            v.row("title",ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                v.text_box("name",project_name(p.repo),.Fill,.Hug,heading(mut v,19.0))
+                v.text("link","Quality ›",ink(mut v,13.0,wax()))
+            }
+            v.text_box("path",p.repo,.Fill,.Hug,ink(mut v,12.0,grey(150)))
+            ratio(mut v,"pass","First pass",p.first_passes,p.initial_judgments,width-28.0)
+            datum(mut v,"jobs",plural(p.attempts,"attempt"),"${p.merged} merged",grey(230))
+            datum(mut v,"cost","Cost per merge",price,grey(230))
+            if p.unpriced > 0 { label(mut v,"missing","${p.unpriced} attempts without a price") }
+            datum(mut v,"events","${p.delivered} delivered","${p.delivery_failed} failed   ${p.reverted} reverted",if p.delivery_failed+p.reverted > 0 { accent() } else { grey(175) })
+        }
+        v.on_click(.Report("metrics",p.repo.clone()))
+    }
+    for i in 0..s.prefs.projects.len() {
+        let path = s.prefs.projects[i]
+        if !rows.any({ r => r.repo == path }) {
+            datum(mut v,"idle$i",path,"No jobs  ›",grey(175))
+            v.on_click(.Report("metrics",path.clone()))
+        }
+    }
+}
+
+priv fn week_label(now: u64, start: u64) -> str {
+    let age = (std.num.max(now,start)-start)/604800
+    if age == 0 { "This week" } else if age == 1 { "Last week" } else { "$age weeks ago" }
+}
+
+priv fn quality_view(s: Desk, q: Quality, width: f32, mut v: ui.View<Action>) {
+    if q.attempts == 0 { prose(mut v,"empty","No finished jobs for this project yet.",grey(180)); return }
+    ratio(mut v,"pass","First pass",q.first_passes,q.initial_judgments,width)
+    datum(mut v,"jobs",plural(q.attempts,"attempt"),"${q.merged} merged",grey(235))
+    if !q.actions.is_empty() {
+        section(mut v,s.print,"actions","Next steps",width)
+        for i in 0..q.actions.len() { prose(mut v,"action$i",q.actions[i],wax()) }
+    }
+    if !q.clusters.is_empty() {
+        section(mut v,s.print,"causes","Failed attempts by cause",width)
+        for i in 0..q.clusters.len() {
+            let c = q.clusters[i]
+            datum(mut v,"cause$i",c.name,plural(c.attempts,"attempt"),accent())
+        }
+    }
+    if !q.failures.is_empty() {
+        let key = "failures:${s.board.repo}"
+        fold(mut v,Fold { name: "Recurring failures", state: "fail", said: "${q.failures.len()} checks", key: key.clone(), out: is_out(s,key,false) },width)
+        if is_out(s,key,false) {
+            for i in 0..q.failures.len() { datum(mut v,"fail$i",q.failures[i].name,"${q.failures[i].attempts}",wax()) }
+        }
+    }
+    if !q.unstable.is_empty() {
+        section(mut v,s.print,"unstable","Inconsistent reruns",width)
+        for i in 0..q.unstable.len() { prose(mut v,"rerun$i",q.unstable[i],wax()) }
+    }
+    if !q.weeks.is_empty() {
+        section(mut v,s.print,"weekly","Weekly first pass",width)
+        for j in 0..q.weeks.len() {
+            let w = q.weeks[q.weeks.len()-1-j]
+            ratio(mut v,"week$j",week_label(s.now,w.start),w.first_passes,w.initial_judgments,width)
+            label(mut v,"count$j","${w.attempts} attempts    ${w.merged} merged")
+        }
+    }
+    if !q.delivery_weeks.is_empty() {
+        section(mut v,s.print,"deliveries","Delivery",width)
+        for j in 0..q.delivery_weeks.len() {
+            let d = q.delivery_weeks[q.delivery_weeks.len()-1-j]
+            datum(mut v,"delivery$j",week_label(s.now,d.start),"${d.delivered} delivered",moss())
+            prose(mut v,"detail$j","${d.failed} failed    ${d.reverted} reverted",grey(180))
+            if d.timed > 0 { datum(mut v,"mean$j","Mean to first delivery",span(d.lead_seconds/d.timed),grey(230)) }
+        }
+    }
+    section(mut v,s.print,"cost","Agent costs",width)
+    datum(mut v,"spent","Reported spend",dollars(q.reported_usd),wax())
+    if q.unpriced > 0 { label(mut v,"unpriced","${q.unpriced} attempts without a price") }
+    for i in 0..q.costs.len() {
+        let c = q.costs[i]
+        let price = if c.mean_usd is .Some(n) { dollars(n) } else { "—" }
+        datum(mut v,"agent$i","${c.agent} ${c.model}","$price mean",grey(220))
+        label(mut v,"sample$i","${c.priced} of ${c.attempts} attempts priced")
+    }
+}

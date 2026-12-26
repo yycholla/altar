@@ -230,8 +230,8 @@ test "project instructions, inheritance and policy provenance" {
     assert s.instructions.value == "local"
     let _ = page_update(mut s,.Inherit("instructions"),ui.Cmds.new<Action>())
     assert order_args(s.order) == .Some(["set","instructions","inherit","--repo","/p"])
-    let text = policy_summary(r#"{"base":"abc","root":{"checks":[],"guard":["lock"],"profiles":[]},"project":{"checks":[],"guard":[],"profiles":[]},"effective":{"checks":[],"guard":["lock"],"profiles":[]}}"#)
-    assert text.contains("Root guard · lock")
+    let .Ok(p) = try std.json.decode<PolicyView>(r#"{"base":"abc","root":{"checks":[],"guard":["lock"],"profiles":[]},"project":{"checks":[],"guard":[],"profiles":[]},"effective":{"checks":[],"guard":["lock"],"profiles":[]}}"#) else { assert false; return }
+    assert origin(p.root.guard,p.project.guard,"lock") == "Root"
 }
 
 test "new tasks send structured checks and review criteria separately from chat" {
@@ -296,5 +296,57 @@ test "owners can submit inline comments and approve a manual item in the display
         let save = file.child("compose1").child("send").child("save")
         book.input_with(mut s,.Activate { id: save },draw,page_update)
         assert s.order == Order { verb: "comment", job: "a", key: "lib.blood", text: "Explain", line: 1, round: 3 }
+    }
+}
+
+test "dashboard opens outside settings and drills into a project's quality, policy and decisions" {
+    for wide in [1360.0f32,390.0] {
+        let s = bench("merged","pass")
+        s.page = true
+        s.list = true
+        s.draft = lay("keep this",60)
+        let book = ui.Scene.open<Action>(512,wide,900.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        let nav = ui.key("all").child("desk").child("side").child("dashboard")
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        book.input_with(mut s,.Activate { id: nav },draw,page_update)
+        assert !s.setup && !s.list && s.order.verb == "dashboard"
+        settle(mut s,s.order.clone(),r#"[{"repo":"/p/thing","attempts":5,"merged":3,"initial_judgments":4,"first_passes":2,"delivered":2,"delivery_failed":1,"reverted":0,"unpriced":1,"reported_usd_per_merge":1.5}]"#)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let home = main_id().child("boarddashboard:")
+        let .Some(fill) = book.rect_of(home.child("total").child("track").child("fill")) else { assert false; return }
+        let .Some(track) = book.rect_of(home.child("total").child("track")) else { assert false; return }
+        assert fill.w*2.0 == track.w && track.x+track.w <= wide
+        book.input_with(mut s,.Activate { id: home.child("project0") },draw,page_update)
+        assert s.order == Order { verb: "metrics", repo: "/p/thing" }
+        settle(mut s,s.order.clone(),r#"{"attempts":5,"merged":3,"initial_judgments":4,"first_passes":2,"reported_usd":5.0,"unpriced":1,"weeks":[],"costs":[],"actions":["Inspect failures"]}"#)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(main_id().child("boardmetrics:/p/thing").child("action0")) is .Some(_)
+        let tabs = main_id().child("context").child("tabs")
+        book.input_with(mut s,.Activate { id: tabs.child("policy") },draw,page_update)
+        assert s.order == Order { verb: "policy", repo: "/p/thing" }
+        settle(mut s,s.order.clone(),r#"{"base":"abc","root":{"checks":[],"guard":["lock"],"profiles":[]},"project":{"checks":[],"guard":[],"profiles":[]},"effective":{"checks":[{"name":"lint","run":"blood lint","block":true}],"guard":["lock"],"profiles":[]}}"#)
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        let policy = main_id().child("boardpolicy:/p/thing")
+        assert book.rect_of(policy.child("run0")) is .None
+        book.input_with(mut s,.Activate { id: policy.child("check0") },draw,page_update)
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        assert book.rect_of(policy.child("run0")) is .Some(_)
+        book.input_with(mut s,.Activate { id: tabs.child("compliance") },draw,page_update)
+        assert s.order.verb == "compliance"
+        settle(mut s,s.order.clone(),"repository unavailable")
+        assert s.board.error == "repository unavailable"
+        book.invalidate()
+        let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
+        book.input_with(mut s,.Activate { id: main_id().child("boardBar").child("refresh") },draw,page_update)
+        assert s.waiting && s.order.verb == "compliance"
+        settle(mut s,s.order.clone(),r#"{"decisions":[],"passed":0,"failed":0,"review":0,"exceptions":0}"#)
+        assert s.board.audit is .Some(_) && s.board.error.is_empty()
+        open_job(mut s,"a")
+        assert s.board.verb.is_empty() && draft_text(s.draft) == "keep this"
     }
 }
