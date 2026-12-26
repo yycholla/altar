@@ -64,9 +64,10 @@ pub fn own_rules() -> Vec<Rule> {
 
 /// A check of the project itself.
 pub fn check_rule(c: Check) -> Rule {
+    let service = if c.services.contains("postgres") { " Altar starts a private PostgreSQL database for this check and discards it afterward." } else { "" }
     Rule {
         name: c.name.clone(), run: c.run.clone()
-        about: "The project's own check, from the base's `altar.json`. ${if c.block { "A failure stops the merge" } else { "After a failure you decide" }}. It may take ${c.minutes} ${if c.minutes == 1 { "minute" } else { "minutes" }}."
+        about: "The project's own check, from the base's `altar.json`. ${if c.block { "A failure stops the merge" } else { "After a failure you decide" }}. The check may take ${c.minutes} ${if c.minutes == 1 { "minute" } else { "minutes" }}.$service"
     }
 }
 
