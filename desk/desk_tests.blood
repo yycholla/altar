@@ -1120,3 +1120,17 @@ test "a proposal menu cannot archive the chat after implementation takes its pla
     let _ = page_update(mut s,.ArchiveChat("a"),ui.Cmds.new<Action>())
     assert !s.waiting && s.menu == NONE
 }
+
+test "web gate requests a frame only when its idle animation starts or stops" {
+    let p = page_open(1360.0,900.0,false)
+    p.desk = bench("committed","ask")
+    p.desk.page = true
+    p.desk.tab = GATE
+    assert follow_page(mut p)
+    request_frame(mut p)
+    assert p.beating && !follow_page(mut p)
+    p.desk.still = true
+    assert follow_page(mut p)
+    request_frame(mut p)
+    assert !p.beating && !follow_page(mut p)
+}

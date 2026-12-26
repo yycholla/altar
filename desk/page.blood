@@ -37,6 +37,10 @@ priv fn page_update(mut s: Desk, move msg: Action, move cmds: ui.Cmds<Action>) -
 /// Starts the beat when something begins to move, and draws the next frame.
 priv fn wake(mut p: Page) {
     follow(mut p.desk,mut p.surface.win)
+    request_frame(mut p)
+}
+
+priv fn request_frame(mut p: Page) {
     p.surface.win.invalidate()
     if lively(p.desk) && !p.beating { p.surface.win.later.push(ui.engine.Later<Action> { due_ns: 0, msg: .Beat(p.desk.beat) }) }
     p.beating = lively(p.desk)
@@ -80,18 +84,23 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 { std.hot.box
 @export("close_surface")
 pub fn close_surface(handle: u64) -> bool { std.hot.try_box_drop<Page>(handle) }
 
+/// Follow the freshly laid out frame once. Only the chat consumes its growth
+/// counter, so pending chat updates must not redraw the diff on every event.
+priv fn follow_page(mut p: Page) -> bool {
+    let (top,tall) = (p.desk.top,p.desk.tall)
+    let chat = p.desk.tab == CHAT && p.desk.seen != p.desk.grown
+    let due = chat || p.desk.glide != 0.0 || !p.desk.goto.is_empty()
+    follow(mut p.desk,mut p.surface.win)
+    due || p.desk.top != top || p.desk.tall != tall || p.desk.unsettled || lively(p.desk) != p.beating
+}
+
 @export("step_surface")
 pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
     let .Some(p) = std.hot.try_box_take<Page>(handle) else { return 0 }
     defer { std.hot.box_put<Page>(handle,move p) }
     let h = p.surface.step_with(mut p.desk,now_ns,kind,mods,a,b,draw,page_update)
-    // Whatever was opened has its layout only now.
-    let (top,tall) = (p.desk.top,p.desk.tall)
-    let due = p.desk.seen != p.desk.grown || p.desk.glide != 0.0 || !p.desk.goto.is_empty()
-    follow(mut p.desk,mut p.surface.win)
-    if p.desk.top != top || p.desk.tall != tall || p.desk.unsettled { due = true }
-    if due || lively(p.desk) != p.beating {
-        wake(mut p)
+    if follow_page(mut p) {
+        request_frame(mut p)
         h = p.surface.step_with(mut p.desk,now_ns,0,0,0,0,draw,page_update)
     }
     ui.web.write_header(h,mut header)

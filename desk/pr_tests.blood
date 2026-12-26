@@ -239,3 +239,45 @@ test "a diff with many long comments has no holes" {
         assert holes > 0 && bad == 0
     }
 }
+
+/// Equal comment counts can refer to different bands after a live review update.
+test "scrolling past a comment preserves its height and moves it when its line changes" {
+    for wide in [1360.0f32,390.0] {
+        let s = reviewed(1,400)
+        s.page = true
+        s.view = FILES
+        s.sides = 1
+        s.rows[0].job.reviews = [Review { round: 1, commit: "0123456789ab", file: "src/file0.blood", line: 4, note: "why?" }]
+        let book = ui.Scene.open<Action>(512,wide,900.0)
+        defer book.close()
+        let shell = ui.FakeShell {}
+        show(mut book,mut s,mut shell)
+        let file = diff_id(s).child("file0")
+        let _ = page_update(mut s,.Jump("src/file0.blood",300),ui.Cmds.new<Action>())
+        show(mut book,mut s,mut shell)
+        let target = file.child(if wide > 900.0 { "row299" } else { "new299" })
+        let (Option.Some(at),Option.Some(note)) = (book.rect_of(target),book.rect_of(file.child("notes4"))) else { assert false; return }
+        assert note.y+note.h < 0.0 && note.h > 0.0
+        s.rows[0].job.reviews[0].line = 390
+        show(mut book,mut s,mut shell)
+        let .Some(moved) = book.rect_of(target) else { assert false; return }
+        assert book.rect_of(file.child("notes4")) is .None && book.rect_of(file.child("notes390")) is .Some(_)
+        assert std.f32.abs(at.y-moved.y-note.h) < 1.0
+    }
+}
+
+test "web diff follows scroll input once even with unread chat growth" {
+    let p = page_open(1360.0,900.0,true)
+    p.desk = reviewed(1,200)
+    p.desk.page = true
+    p.desk.view = FILES
+    p.desk.grown = p.desk.seen+1
+    let shell = ui.FakeShell {}
+    show(mut p.surface.win,mut p.desk,mut shell)
+    assert !follow_page(mut p)
+    p.desk.glide = 180.0
+    assert follow_page(mut p) && p.desk.top == 180.0
+    assert !follow_page(mut p)
+    p.desk.tab = CHAT
+    assert follow_page(mut p)
+}
