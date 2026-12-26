@@ -2,7 +2,7 @@ namespace altar
 
 priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
        altar host DIR [--checks BASE] [--agents]
-       altar panel JOB
+       altar panel JOB [--json]
        altar propose TASK [--base REF] [--repo DIR] [--json] [AGENT...]
        altar reject JOB [--json]
        altar implement JOB --approve [--criteria JSON] [--json] [AGENT...]

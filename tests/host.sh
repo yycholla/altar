@@ -3,6 +3,7 @@
 set -euo pipefail
 bin=$(realpath "${1:-./altar}")
 host=$(realpath tools/altar-host)
+plugin=$(realpath tools/altar_job.lua)
 python3 tests/host_transport.py
 tmp=$(mktemp -d)
 cleanup() {
@@ -97,7 +98,13 @@ test -e "$jobs/live/stop"
 client=("$host" local)
 if command -v rex >/dev/null; then
     addr=unix://$tmp/rex.sock
-    rex server run --listen "$addr" --state-dir "$tmp/rex" --restore=false >"$tmp/rex.log" 2>&1 &
+    touch "$tmp/init.lua"
+    if rex __internal lua-plugin --help >/dev/null 2>&1; then
+        cp "$plugin" "$tmp/altar_job.lua"
+        export ALTAR_BIN="$bin"
+        echo 'rex.plugin{name="altar",module="altar_job"}' > "$tmp/init.lua"
+    fi
+    rex server run --config "$tmp/init.lua" --listen "$addr" --state-dir "$tmp/rex" --restore=false >"$tmp/rex.log" 2>&1 &
     rexpid=$!
     ready "$tmp/rex.sock"
     sid=$(rex -S "$addr" --autostart=false new probe --shell=none -- sleep 300)
@@ -128,13 +135,39 @@ def check(expected):
         assert time.monotonic() < until, (expected, result, rex("capture", "-b", block))
         time.sleep(.15)
 
+native = None
+if pathlib.Path(os.environ["HOME"], "init.lua").stat().st_size:
+    until = time.monotonic() + 10
+    while "com.altar.job" not in rex("block", "types", "--json"):
+        assert time.monotonic() < until, "Altar plugin did not register"
+        time.sleep(.1)
+    native = json.loads(rex("block", "new", "-s", session, "com.altar.job",
+                            '{"job":"live"}', "--json"))["block_ids"][0]
+    assert json.loads(rex("block", "inspect", native, "--json"))["block"]["creator_name"] == "com.altar"
+    rex("block", "call", "-b", native, "resize", '{"columns":95,"rows":20}')
+
+def rendered(label):
+    if native is None:
+        return
+    until = time.monotonic() + 10
+    while True:
+        screen = rex("capture", "-b", native)
+        if label in screen and "live" in screen:
+            return
+        assert time.monotonic() < until, (label, screen)
+        time.sleep(.2)
+
 check("working")
+rendered("running")
 update("committed", "ask")
 check("blocked")
+rendered("Needs approval")
 update("committed", "fail")
 check("error")
+rendered("Failed")
 update("committed", "pass")
 check("done")
+rendered("Passed")
 screen = rex("capture", "-b", block)
 assert "Passed" in screen and "live" in screen, screen
 print(screen.strip())
