@@ -84,6 +84,7 @@ priv fn rule_row(s: Desk, i: u64, r: Rule, width: f32, mut v: ui.View<Action>) {
         fold(mut v, move Fold { state: r.state.clone(), name: r.name.clone(), said: said.clone(), key, out }, width)
         if !out { return }
         inner(mut v, "more") { mut v =>
+            if !r.description.is_empty() { v.text_box("description", r.description, .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
             if !r.said.is_empty() {
                 if bad { block(mut v, "said", r.said, if r.state == "fail" { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(230) }) }
                 else { v.text_box("said", r.said, .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
@@ -123,6 +124,7 @@ priv fn test_more(s: Desk, t: TestRun, width: f32, mut v: ui.View<Action>) {
     let (key, bad, space) = ("test:${t.name}", t.state == "fail", split_name(t.name).0)
     let spot = if t.file.is_empty() { space.clone() } else { "${t.file}:${t.line}" }
     if t.cases > 1 { spot.push(", ran with ${t.cases} inputs") }
+    if !t.description.is_empty() { v.text_box("description", t.description, .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
     label(mut v, "where", spot)
     if t.state == "gone" { v.text_box("gone", "The base has this test and the commit does not.", .Fill, .Hug, ink(mut v, 13.0, grey(214))) }
     if !t.said.is_empty() { block(mut v, "said", t.said, if bad { ui.Color.srgb(244, 170, 180, 1.0) } else { grey(190) }) }

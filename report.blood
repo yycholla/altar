@@ -5,6 +5,7 @@ namespace altar
 /// One rule of the gate. `state` is `wait`, `run`, `pass`, `fail`, `ask` or `skip`.
 @derive(std.Json)
 pub struct Rule {
+    pub description: str = "",
     pub name: str,
     /// What it is for, and the command that answers it, if there is one.
     pub about: str, pub run: str = "",
@@ -16,6 +17,7 @@ pub struct Rule {
 /// One test of the commit, or one that the commit removed.
 @derive(std.Json)
 pub struct TestRun {
+    pub description: str = "",
     pub name: str,
     /// `pass`, `fail` or `gone`.
     pub state: str,
@@ -66,7 +68,7 @@ pub fn own_rules() -> Vec<Rule> {
 pub fn check_rule(c: Check) -> Rule {
     let service = if c.services.contains("postgres") { " Altar starts a private PostgreSQL database for this check and discards it afterward." } else { "" }
     Rule {
-        name: c.name.clone(), run: c.run.clone()
+        name: c.name.clone(), description: c.description.trim(), run: c.run.clone()
         about: "The project's own check, from the base's `altar.json`. ${if c.block { "A failure stops the merge" } else { "After a failure you decide" }}. The check may take ${c.minutes} ${if c.minutes == 1 { "minute" } else { "minutes" }}.$service"
     }
 }
@@ -79,7 +81,16 @@ pub fn start_of(text: str, most: u64) -> str {
 }
 
 /// Where a test is written.
-pub struct Source { pub file: str, pub line: u64, pub text: str }
+pub struct Source { pub description: str, pub file: str, pub line: u64, pub text: str }
+
+/// Only adjacent documentation belongs to the test. Keep it out of the code diff.
+priv fn test_description(lines: Vec<str>, first: u64) -> str {
+    let start = first
+    while start > 0 && lines[start - 1].starts_with("///") { start -= 1 }
+    let parts: Vec<str> = []
+    for i in start..first { parts.push(lines[i][3..lines[i].len()].trim()) }
+    start_of(std.text.join(parts, " ").trim(), 1000)
+}
 
 /// The tests in `files`, by their full names. It goes by the layout that Blood code has, where a
 /// test begins and ends at the start of a line. One that it does not find is only shown without its text.
@@ -104,7 +115,7 @@ pub fn tests_in(files: Vec<(str, str)>) -> Map<str, Source> {
                     if lines[i - 1] == "}" { break }
                 }
             }
-            out.insert("$space.$title", Source { file: path.clone(), line: first + 1, text: body })
+            out.insert("$space.$title", Source { description: test_description(lines, first), file: path.clone(), line: first + 1, text: body })
         }
     }
     out
@@ -130,6 +141,7 @@ pub fn trace_tests(mut tests: Vec<TestRun>, now: Vec<(str, str)>, base: Vec<(str
     for t in mut tests {
         let old = there.get_view(t.name)
         if (if t.state == "gone" { old } else { here.get_view(t.name) }) is .Some(at) {
+            t.description = at.description.clone()
             t.file = at.file.clone()
             t.line = at.line
             t.text = start_of(at.text, 4000)

@@ -184,7 +184,7 @@ pub fn run_gate(repo: str, commit: str, base: str, tools: Tools, notes: str = ""
         } else {
             for c in required.checks {
                 f.fails.push("${c.name} not run because blood check failed")
-                f.rules.push(Rule { name: c.name.clone(), about: "Acceptance", run: c.run.clone(), state: "skip", said: "Blood check failed" })
+                f.rules.push(Rule { name: c.name.clone(), description: c.description.trim(), about: "Acceptance", run: c.run.clone(), state: "skip", said: "Blood check failed" })
             }
         }
         for row in f.rules[start..f.rules.len()] { evidence.push(row.clone()) }

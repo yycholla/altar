@@ -325,7 +325,7 @@ A project can add checks to the gate with a `altar.json` at its top. It can't ta
 {
   "checks": [
     { "name": "fuzz seed 1", "run": "blood build assay.main -o assay; python3 tools/fuzz.py 1" },
-    { "name": "window tests", "run": "desk/build test", "reads": ["~/.local/wgpu-native"] },
+    { "name": "window tests", "description": "Checks that gate details fit on wide and narrow screens.", "run": "desk/build test", "reads": ["~/.local/wgpu-native"] },
     { "name": "speed", "run": "tools/bench", "minutes": 20, "block": false },
     { "name": "live database", "services": ["postgres"], "run": "psql -v ON_ERROR_STOP=1 -f schema.sql && tools/integration" }
   ],
@@ -333,6 +333,7 @@ A project can add checks to the gate with a `altar.json` at its top. It can't ta
 }
 ```
 
+- `description` is optional. Explain what the check protects. The gate and policy inspector show it when you expand the check.
 - `run` is a shell command that starts in the project's top folder and stops at the first error. The check passes when it ends with 0. What it printed last becomes the reason when it fails.
 - `minutes` is its time limit, 10 unless you say otherwise and at most 60.
 - `block` is true unless you say otherwise. With `false`, a failure needs your approval instead of stopping the merge.
@@ -340,6 +341,15 @@ A project can add checks to the gate with a `altar.json` at its top. It can't ta
 - `services` currently accepts `["postgres"]`. The check gets a fresh PostgreSQL cluster on its private loopback interface. Startup failures count as check failures.
 - `skip` takes the place of `run` for a check that the gate can't do. Every verdict then needs your approval and says why.
 - `guard` names files and folders that decide how the project is checked. A change to one needs your approval.
+
+For individual Blood tests, put consecutive `///` lines directly above the test. The gate shows them when you expand the test. Removed tests use the documentation from the base. Changing only the documentation leaves the test marked as unchanged.
+
+```blood
+/// Keeps the retry action reachable on narrow screens.
+test "retry fits on a phone" {
+    assert retry_visible(390)
+}
+```
 
 The gate reads this file from the base, so a commit can't choose how it is judged, and a new check counts after its merge. An unknown key or another mistake in the file is an error. The checks run at the same time, three at once, and only when nothing above has failed. Each has the gate's sandbox to itself, without network. It may write to the project's files, but nothing of that is kept.
 

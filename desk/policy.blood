@@ -6,7 +6,7 @@ priv fn select_scope(mut s: Desk, dir: str) {
 }
 
 @derive(std.Json)
-priv struct PolicyCheck { priv minutes: u64 = 10, priv reads: Vec<str> = [], priv services: Vec<str> = [], priv skip: str = "", priv name: str, priv run: str, priv block: bool }
+priv struct PolicyCheck { priv description: str = "", priv minutes: u64 = 10, priv reads: Vec<str> = [], priv services: Vec<str> = [], priv skip: str = "", priv name: str, priv run: str, priv block: bool }
 @derive(std.Json)
 priv struct Boundary { priv caller: str, priv forbidden: str }
 @derive(std.Json)
@@ -109,6 +109,7 @@ priv fn policy_view(s: Desk, p: PolicyView, width: f32, mut v: ui.View<Action>) 
         }
         v.on_click(.Fold(key))
         if out {
+            if !c.description.trim().is_empty() { prose(mut v,"description$i",c.description.trim(),grey(214)) }
             block(mut v,"run$i",c.run,grey(222))
             for j in 0..c.reads.len() { datum(mut v,"read$i-$j",c.reads[j],"Read access",grey(170)) }
             for j in 0..c.services.len() { datum(mut v,"service$i-$j",c.services[j],"Service",grey(170)) }

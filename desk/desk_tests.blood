@@ -123,11 +123,11 @@ test "the settings send what is clicked, and leaving them leaves the message alo
 test "the gate's page shows every rule and test, and opens what needs a look" {
     let report = GateReport { began: 10, ended: 72, blood: "blood 0", rules: [
         Rule { name: "Lint", state: "pass", said: "nothing to say", run: "blood lint" }
-        Rule { name: "Access", state: "ask", said: "app now needs files" }
+        Rule { name: "Access", description: "Review new permissions.", state: "ask", said: "app now needs files" }
     ], tests: [
         TestRun { name: "t.same", state: "pass", file: "t.blood", line: 3, text: "test \"same\" { assert true }" }
         TestRun { name: "t.edited", state: "pass", change: "edited", file: "t.blood", line: 5, text: "a\nc", before: "a\nb" }
-        TestRun { name: "t.bad", state: "fail", said: "assert failed" }
+        TestRun { name: "t.bad", description: "Reject invalid input.", state: "fail", said: "assert failed" }
     ] }
     for wide in [1360.0f32,390.0] {
         let s = bench("committed","ask")
@@ -147,6 +147,8 @@ test "the gate's page shows every rule and test, and opens what needs a look" {
         let tests = page.child("tests")
         assert book.rect_of(tests.child("group0").child("test0").child("more")) is .Some(_)
         assert book.rect_of(tests.child("group4").child("test0")) is .None
+        assert book.rect_of(access.child("more").child("description")) is .Some(_)
+        assert book.rect_of(tests.child("group0").child("test0").child("more").child("description")) is .Some(_)
         let retry = tests.child("group0").child("test0").child("more").child("actions").child("retest")
         book.input_with(mut s,.Activate { id: retry },draw,page_update)
         assert s.order == Order { verb: "retest", job: "a", text: "t.bad" }
@@ -343,7 +345,7 @@ test "dashboard opens outside settings and drills into a project's quality, poli
         let tabs = main_id().child("context").child("tabs")
         book.input_with(mut s,.Activate { id: tabs.child("policy") },draw,page_update)
         assert s.order == Order { verb: "policy", repo: "/p/thing" }
-        settle(mut s,s.order.clone(),r#"{"base":"abc","root":{"checks":[],"guard":["lock"],"profiles":[]},"project":{"checks":[],"guard":[],"profiles":[]},"effective":{"checks":[{"name":"lint","run":"blood lint","block":true}],"guard":["lock"],"profiles":[]}}"#)
+        settle(mut s,s.order.clone(),r#"{"base":"abc","root":{"checks":[],"guard":["lock"],"profiles":[]},"project":{"checks":[],"guard":[],"profiles":[]},"effective":{"checks":[{"name":"lint","description":"Catch warnings.","run":"blood lint","block":true}],"guard":["lock"],"profiles":[]}}"#)
         book.invalidate()
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
         let policy = main_id().child("boardpolicy:/p/thing")
@@ -351,6 +353,7 @@ test "dashboard opens outside settings and drills into a project's quality, poli
         book.input_with(mut s,.Activate { id: policy.child("check0") },draw,page_update)
         let _ = book.step_with(s,mut shell,ui.OutlineText {},draw)
         assert book.rect_of(policy.child("run0")) is .Some(_)
+        assert book.rect_of(policy.child("description0")) is .Some(_)
         book.input_with(mut s,.Activate { id: tabs.child("compliance") },draw,page_update)
         assert s.order.verb == "compliance"
         settle(mut s,s.order.clone(),"repository unavailable")

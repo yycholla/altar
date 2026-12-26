@@ -13,6 +13,7 @@ pub fn is_gate_file(path: str) -> bool { path == GATE_FILE || path == OLD_GATE_F
 @std.Json(deny_unknown_fields: true)
 pub struct Check {
     pub name: str,
+    pub description: str = "",
     pub run: str = "",
     pub minutes: u64 = 10,
     /// Whether a failure stops the merge. Otherwise a person decides.

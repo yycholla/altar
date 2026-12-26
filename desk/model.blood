@@ -47,9 +47,12 @@ priv struct Prefs { priv instructions: str = "", priv branch: str = "", priv ove
 
 // What the gate wrote down while it judged a job. `altar` says in `report.blood` what it means.
 @derive(std.Json)
-priv struct Rule { priv name: str, priv about: str = "", priv run: str = "", priv state: str = "wait", priv said: str = "", priv out: str = "" }
+priv struct Rule {
+    priv description: str = "",
+    priv name: str, priv about: str = "", priv run: str = "", priv state: str = "wait", priv said: str = "", priv out: str = "" }
 @derive(std.Json)
 priv struct TestRun {
+    priv description: str = "",
     priv name: str, priv state: str, priv change: str = "", priv file: str = "", priv line: u64 = 0, priv cases: u64 = 0,
     priv said: str = "", priv out: str = "", priv text: str = "", priv before: str = "",
     /// The colors of both texts. The report has none, the desk adds them.

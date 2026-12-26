@@ -218,3 +218,26 @@ test "services only run on executable checks" {
     assert !broken(r#"{"checks":[{"name":"db","run":"x","services":["postgres","postgres"]}]}"#).is_empty()
     assert !broken(r#"{"checks":[{"name":"db","skip":"x","services":["postgres"]}]}"#).is_empty()
 }
+
+/// A description supplements the gate's explanation without changing how failures are handled.
+test "check descriptions are optional and preserve rule details" {
+    let p = altar.read_project(r#"{"checks":[{"name":"build","description":"  Build the installer.  ","run":"make"},{"name":"old","run":"true"},{"name":"blank","description":"  ","skip":"offline"}]}"#)?
+    let rule = altar.check_rule(p.checks[0])
+    assert rule.description == "Build the installer."
+    assert rule.about.contains("A failure stops the merge") && rule.run == "make"
+    assert altar.check_rule(p.checks[1]).description.is_empty()
+    assert altar.check_rule(p.checks[2]).description.is_empty()
+    assert !broken(r#"{"checks":[{"name":"build","description":42,"run":"make"}]}"#).is_empty()
+}
+
+test "test descriptions follow the reported revision and leave the code unchanged" {
+    let e = clean()
+    e.tests = answer(0, report(["t.one", "t.two"]))
+    e.base_tests = answer(0, report(["t.one", "t.old"]))
+    let one = "test \"one\" { assert true }"
+    e.sources = [("a.blood", "namespace t\n/// Checks the\n/// current version.\n$one\n/// Detached.\n\n// Ordinary comment\ntest \"two\" { assert true }")]
+    e.base_sources = [("a.blood", "namespace t\n/// Earlier version.\n$one\n/// Removed test.\ntest \"old\" { assert true }")]
+    let f = altar.judge(e)
+    assert [t.description.clone() for t in f.tests] == ["Checks the current version.", "", "Removed test."]
+    assert f.tests[0].change.is_empty() && f.tests[0].line == 4 && f.tests[0].text == one
+}
