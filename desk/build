@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds ../foundry-desk, the window, and ../foundry-web with ../foundry-page, the same desk for a
+# Builds ../altar-desk, the window, and ../altar-web with ../altar-page, the same desk for a
 # browser. `./build window` and `./build page` make only one, `./build watch` makes the page
 # again after every change, and `./build test` runs the tests. The
 # ui package has C sources, so all of it is built as a member of a workspace of its own, the way
@@ -48,11 +48,11 @@ PY
 make() { (cd "$root" && blood build --db "$root/.blood/store-$1" "$1" -o "$2" "${@:3}"); }
 
 page() {
-  local out="$top/foundry-page.new" js="$root/pkg/ui/web/js"
+  local out="$top/altar-page.new" js="$root/pkg/ui/web/js"
   rm -rf "$out"
   mkdir "$out"
   make desk "$out/surface.wasm" --cdylib --target wasm32-unknown-unknown & local wasm=$!
-  make desk.web.main "$top/foundry-web.new" & local web=$!
+  make desk.web.main "$top/altar-web.new" & local web=$!
   cp --no-preserve=mode "$js"/{abi,editor,host,render,trap,window}.js "$here"/web/* "$here"/assets/*.ttf "$out/"
   # The page needs the exports of the module, and to paint each frame itself.
   patch "$out/window.js" '    get dead() { return dead },' '    exports: e, handle,
@@ -72,14 +72,14 @@ page() {
   echo "export const BUILD = '$id'" > "$out/build.js"
   gzip -9n "$out"/*
   echo "$id" > "$out/build"
-  rm -rf "$top/foundry-page"
-  mv "$out" "$top/foundry-page"
-  mv "$top/foundry-web.new" "$top/foundry-web"
+  rm -rf "$top/altar-page"
+  mv "$out" "$top/altar-page"
+  mv "$top/altar-web.new" "$top/altar-web"
 }
 
 window() {
-  make desk.main "$top/foundry-desk.new" "$@"
-  mv "$top/foundry-desk.new" "$top/foundry-desk"
+  make desk.main "$top/altar-desk.new" "$@"
+  mv "$top/altar-desk.new" "$top/altar-desk"
 }
 
 case "${1:-}" in

@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 // The logins of the programs, and what each can do now.
 //
@@ -59,7 +59,7 @@ priv fn stored(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
 /// The login that the user stores once for Claude Code.
 priv fn claude_token() -> str needs { std.sys.Env, std.sys.Fs } fails { Broken, std.sys.IoError, std.Malformed } {
     let .Some(root) = std.sys.config_dir() else { fail Broken { why: "there is no config folder" } }
-    let path = "$root/foundry/claude-token"
+    let path = "${own_folder(root)}/claude-token"
     let there = std.sys.Fs.exists(path)?
     let t = if there { std.sys.Fs.read_text(path)?.trim().clone() } else { "" }
     if t.is_empty() { fail Broken { why: "Claude Code has no login here. Run `claude setup-token` and save the token in $path" } }
@@ -98,7 +98,7 @@ priv fn codex_login(home: str, minutes: u64) -> (str, str, str) needs { std.sys.
     let until = now() + (minutes + SPARE_MINUTES) * 60
     if token_end(deep(v, ["tokens", "access_token"])) < until {
         // Codex renews its login itself, and tells the other Codex programs.
-        let _ = interview([Harness.Codex.program(), "app-server"], [], "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"foundry\",\"version\":\"0.1.0\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":true}}\n") { l => l.starts_with("{\"id\":2,") }?
+        let _ = interview([Harness.Codex.program(), "app-server"], [], "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"altar\",\"version\":\"0.1.0\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":true}}\n") { l => l.starts_with("{\"id\":2,") }?
         v = stored(path) ?? fail Broken { why: missing }
     }
     let token = deep(v, ["tokens", "access_token"])

@@ -1,34 +1,34 @@
-namespace foundry.gate_tests
+namespace altar.gate_tests
 
 priv const MANIFEST: str = "Package {\n    name: \"tiny\"\n    caps: [.Stdio]\n    test_caps: [.Env, .Fs, .Stdio]\n}\n"
 priv const CODE: str = "namespace tiny\n\npub fn double(x: u64) -> u64 { x * 2 }\n"
 priv const TESTS: str = "namespace tiny.lib_tests\n\ntest \"doubles\" { assert tiny.double(2) == 4 }\n\ntest \"zero\" { assert tiny.double(0) == 0 }\n"
 
-priv fn commit(repo: str, path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError } {
-    std.sys.Fs.make_dir_all("$repo/${foundry.folder(path)}")?
+priv fn commit(repo: str, path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, altar.GitError } {
+    std.sys.Fs.make_dir_all("$repo/${altar.folder(path)}")?
     std.sys.write_text("$repo/$path", text)?
-    let _ = foundry.git(repo, ["add", "-f", "--", path.clone()])?
-    let _ = foundry.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
+    let _ = altar.git(repo, ["add", "-f", "--", path.clone()])?
+    let _ = altar.git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "x"])?
 }
 
 /// A project on `main`, with branch `work` checked out.
-priv fn project(repo: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError } {
-    let _ = foundry.git(repo, ["init", "-q", "-b", "main"])?
+priv fn project(repo: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, altar.GitError } {
+    let _ = altar.git(repo, ["init", "-q", "-b", "main"])?
     commit(repo, "package.blood", MANIFEST)?
     commit(repo, "lib.blood", CODE)?
     commit(repo, "lib_tests.blood", TESTS)?
-    let _ = foundry.git(repo, ["checkout", "-q", "-b", "work"])?
+    let _ = altar.git(repo, ["checkout", "-q", "-b", "work"])?
 }
 
-priv fn gate(repo: str) -> foundry.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
-    let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
+priv fn gate(repo: str) -> altar.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, altar.GitError, altar.Broken } {
+    let .Some(tools) = altar.Tools.find() else { fail altar.Broken { why: "no tools" } }
     tools.policy_path = ""
-    foundry.run_gate(repo, "work", "main", tools)?
+    altar.run_gate(repo, "work", "main", tools)?
 }
 
 /// The verdict on one change to the project.
-priv fn after(path: str, text: str) -> foundry.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, foundry.GitError, foundry.Broken } {
-    let t = std.r#test.TempDir.with_prefix("foundry-test")?
+priv fn after(path: str, text: str) -> altar.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, altar.GitError, altar.Broken } {
+    let t = std.r#test.TempDir.with_prefix("altar-test")?
     defer t.close_quiet()
     let repo = t.path()
     project(repo)?
@@ -85,7 +85,7 @@ test "wider caps ask" {
 
 test "tests can't change the source or toolchain, or see other files" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("foundry-secret")?
+        let t = std.r#test.TempDir.with_prefix("altar-secret")?
         defer t.close_quiet()
         let secret = "${t.path()}/secret"
         std.sys.write_text(secret, "x")?
@@ -96,57 +96,57 @@ test "tests can't change the source or toolchain, or see other files" {
 
 test "the gate judges the commit, not the working tree" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        let t = std.r#test.TempDir.with_prefix("altar-test")?
         defer t.close_quiet()
         let repo = t.path()
         project(repo)?
         commit(repo, "lib.blood", "$CODE\n// more\n")?
         std.sys.write_text("$repo/lib.blood", "broken")?
         assert gate(repo)?.outcome == "pass"
-        assert foundry.git(repo, ["status", "--porcelain"])? == " M lib.blood\n"
+        assert altar.git(repo, ["status", "--porcelain"])? == " M lib.blood\n"
     }
 }
 
 test "a verdict stops counting when the base or the commit moves" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        let t = std.r#test.TempDir.with_prefix("altar-test")?
         defer t.close_quiet()
         let (repo, state) = ("${t.path()}/repo", "${t.path()}/state")
         std.sys.Fs.make_dir_all(repo)?
         project(repo)?
         commit(repo, "lib.blood", "$CODE\n// more\n")?
-        let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        let .Some(tools) = altar.Tools.find() else { assert false; return }
         tools.policy_path = ""
-        foundry.save(state, gate(repo)?)?
-        assert foundry.recall(repo, "work", "main", tools, state)? is .Some(_)
-        let _ = foundry.git(repo, ["checkout", "-q", "main"])?
+        altar.save(state, gate(repo)?)?
+        assert altar.recall(repo, "work", "main", tools, state)? is .Some(_)
+        let _ = altar.git(repo, ["checkout", "-q", "main"])?
         commit(repo, "note.txt", "x")?
-        assert foundry.recall(repo, "work", "main", tools, state)? is .None
+        assert altar.recall(repo, "work", "main", tools, state)? is .None
         assert gate(repo)?.fails == ["the commit does not contain the base; rebase it first"]
-        let _ = foundry.git(repo, ["checkout", "-q", "work"])?
+        let _ = altar.git(repo, ["checkout", "-q", "work"])?
         commit(repo, "note.txt", "y")?
-        assert foundry.recall(repo, "work", "main~1", tools, state)? is .None
+        assert altar.recall(repo, "work", "main~1", tools, state)? is .None
     }
 }
 
 test "a project's checks come from the base, and see only the commit" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        let t = std.r#test.TempDir.with_prefix("altar-test")?
         defer t.close_quiet()
         let repo = t.path()
         project(repo)?
         // Without the file nothing more is checked, and a commit that adds it has to be approved.
-        commit(repo, "foundry.json", "{\"guard\":[\"tools\"],\"checks\":[{\"name\":\"writes\",\"run\":\"echo x > new; test ! -e other; blood build tiny.lib -o x || true\"},{\"name\":\"limit\",\"run\":\"touch other; if grep -q triple lib.blood; then echo too many; exit 4; fi\"},{\"name\":\"walls\",\"run\":\"test ! -e $repo; test ! -e /etc/passwd; test -r ~/note\",\"reads\":[\"~/.blood/bin\"]}]}")?
+        commit(repo, "altar.json", "{\"guard\":[\"tools\"],\"checks\":[{\"name\":\"writes\",\"run\":\"echo x > new; test ! -e other; blood build tiny.lib -o x || true\"},{\"name\":\"limit\",\"run\":\"touch other; if grep -q triple lib.blood; then echo too many; exit 4; fi\"},{\"name\":\"walls\",\"run\":\"test ! -e $repo; test ! -e /etc/passwd; test -r ~/note\",\"reads\":[\"~/.blood/bin\"]}]}")?
         let first = gate(repo)?
-        assert first.asks == ["foundry.json changed"] && first.passed.is_empty()
-        let _ = foundry.git(repo, ["checkout", "-q", "main"])?
-        let _ = foundry.git(repo, ["merge", "-q", "--ff-only", "work"])?
-        let _ = foundry.git(repo, ["checkout", "-q", "work"])?
+        assert first.asks == ["altar.json changed"] && first.passed.is_empty()
+        let _ = altar.git(repo, ["checkout", "-q", "main"])?
+        let _ = altar.git(repo, ["merge", "-q", "--ff-only", "work"])?
+        let _ = altar.git(repo, ["checkout", "-q", "work"])?
         // The commit drops the rule that it breaks.
         commit(repo, "lib.blood", "$CODE\npub fn triple(x: u64) -> u64 { x * 3 }\n")?
-        commit(repo, "foundry.json", "{}")?
+        commit(repo, "altar.json", "{}")?
         let v = gate(repo)?
-        assert v.asks == ["foundry.json changed"] && v.passed == ["writes"]
+        assert v.asks == ["altar.json changed"] && v.passed == ["writes"]
         assert v.fails.len() == 2 && v.fails[0] == "limit failed with 4: too many" && v.fails[1].starts_with("walls failed with 1")
     }
 }
@@ -159,22 +159,22 @@ test "root checks and guards apply and a policy change expires verdicts" {
         std.sys.Fs.make_dir_all(repo)?
         project(repo)?
         commit(repo, "lib.blood", "$CODE\n// more\n")?
-        let .Some(tools) = foundry.Tools.find() else { assert false; return }
+        let .Some(tools) = altar.Tools.find() else { assert false; return }
         tools.policy_path = "${t.path()}/policy.json"
         std.sys.write_text(tools.policy_path, r#"{"checks":[{"name":"required","run":"test -f lib.blood"}],"guard":["lib.blood"]}"#)?
-        let v = foundry.run_gate(repo, "work", "main", tools)?
+        let v = altar.run_gate(repo, "work", "main", tools)?
         assert v.outcome == "ask" && v.passed == ["required"] && v.asks == ["lib.blood changed"]
-        foundry.save(t.path(), v)?
+        altar.save(t.path(), v)?
         std.sys.write_text(tools.policy_path, "{}")?
-        assert foundry.recall(repo, "work", "main", tools, t.path())? is .None
+        assert altar.recall(repo, "work", "main", tools, t.path())? is .None
         std.sys.write_text(tools.policy_path, r#"{"checks":[{"name":"bad","skip":"later"}]}"#)?
-        let bad: Option<foundry.Policy> = try foundry.policy(tools)
+        let bad: Option<altar.Policy> = try altar.policy(tools)
         assert bad is .None
     }
 }
 
 test "project settings inherit individual keys, respect ceilings and cannot shadow checks" {
-    let p = foundry.Prefs {}
+    let p = altar.Prefs {}
     p.set_for("/a", "agent", "codex")?
     p.set_for("/a", "codex.model", "small")?
     p.set_for("/a", "branch", "work")?
@@ -184,27 +184,55 @@ test "project settings inherit individual keys, respect ceilings and cannot shad
     assert p.for_repo("/b")?.agent == "claude"
     p.set_for("/a", "agent", "inherit")?
     assert p.for_repo("/a")?.agent == "claude"
-    let root = foundry.Policy { max_minutes: 10, max_budget: 2.0, checks: [foundry.Check { name: "build", run: "make" }] }
+    let root = altar.Policy { max_minutes: 10, max_budget: 2.0, checks: [altar.Check { name: "build", run: "make" }] }
     root.limit(10, 2.0)?
     assert (try root.limit(11, 2.0)) is .Err(_)
     assert (try root.limit(10, 3.0)) is .Err(_)
-    assert (try foundry.combine(root, foundry.Project { checks: root.checks.clone() })) is .Err(_)
+    assert (try altar.combine(root, altar.Project { checks: root.checks.clone() })) is .Err(_)
 }
 
 test "the gate leaves a report, and it ends with the verdict" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("foundry-test")?
+        let t = std.r#test.TempDir.with_prefix("altar-test")?
         defer t.close_quiet()
         let (repo, notes) = ("${t.path()}/repo", "${t.path()}/gate.json")
         std.sys.Fs.make_dir_all(repo)?
         project(repo)?
         commit(repo, "lib_tests.blood", TESTS.replace("(2) == 4", "(3) == 6"))?
-        let .Some(tools) = foundry.Tools.find() else { fail foundry.Broken { why: "no tools" } }
-        assert foundry.run_gate(repo, "work", "main", tools, notes)?.outcome == "pass"
-        let r = std.json.decode<foundry.GateReport>(std.sys.Fs.read_text(notes)?)?
-        assert r.ended >= r.began && r.began > 0 && r.trouble.is_empty() && r.rules.len() == foundry.own_rules().len()
+        let .Some(tools) = altar.Tools.find() else { fail altar.Broken { why: "no tools" } }
+        assert altar.run_gate(repo, "work", "main", tools, notes)?.outcome == "pass"
+        let r = std.json.decode<altar.GateReport>(std.sys.Fs.read_text(notes)?)?
+        assert r.ended >= r.began && r.began > 0 && r.trouble.is_empty() && r.rules.len() == altar.own_rules().len()
         for x in r.rules { assert x.state == "pass" }
-        assert r.rules[0].name == foundry.BUILT_ON
+        assert r.rules[0].name == altar.BUILT_ON
         assert ["${x.name} ${x.change} ${x.file}:${x.line}" for x in r.tests] == ["tiny.lib_tests.doubles edited lib_tests.blood:3", "tiny.lib_tests.zero  lib_tests.blood:5"]
+    }
+}
+
+test "a gate file with its old name still counts, and a new one takes its place" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-test")?
+        defer t.close_quiet()
+        let repo = t.path()
+        let _ = altar.git(repo, ["init", "-q", "-b", "main"])?
+        commit(repo, "a.txt", "1")?
+        assert altar.gate_file(repo, "main")? is .None
+        commit(repo, "foundry.json", "{\"guard\":[\"old\"]}")?
+        assert altar.gate_file(repo, "main")? == Option.Some("{\"guard\":[\"old\"]}")
+        commit(repo, "altar.json", "{}")?
+        assert altar.gate_file(repo, "main")? == Option.Some("{}")
+    }
+}
+
+test "the folder with the old name is used until there is a new one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("altar-test")?
+        defer t.close_quiet()
+        let root = t.path()
+        assert altar.own_folder(root) == "$root/altar"
+        std.sys.Fs.make_dir_all("$root/foundry")?
+        assert altar.own_folder(root) == "$root/foundry"
+        std.sys.Fs.make_dir_all("$root/altar")?
+        assert altar.own_folder(root) == "$root/altar"
     }
 }

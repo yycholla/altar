@@ -181,7 +181,7 @@ priv fn task_defaults(mut s: Desk) {
     s.settings[MINUTES].set(p.minutes)
 }
 
-/// Takes a choice. In the settings it is an order, because `foundry` keeps them.
+/// Takes a choice. In the settings it is an order, because `altar` keeps them.
 priv fn choose(mut s: Desk, i: u64, value: str) -> Option<Order> {
     s.menu = NONE
     s.other.set("")
@@ -285,7 +285,7 @@ priv fn read_branches(listing: str) -> Vec<Choice> {
     let out: Vec<Choice> = [Choice { value: "", title: "checked out" }]
     for l in listing.lines() {
         let parts = l.split("\t")
-        if parts.len() != 3 || parts[1].starts_with("foundry/") { continue }
+        if parts.len() != 3 || parts[1].starts_with("altar/") || parts[1].starts_with("foundry/") { continue }
         if parts[0] == "*" { out[0].note = parts[1].clone() }
         if out.len() < 60 { out.push(Choice { value: parts[1].clone(), title: parts[1].clone(), note: parts[2].clone() }) }
     }
@@ -302,7 +302,7 @@ priv fn find_branches(repo: str) -> Vec<Choice> needs { std.sys.Process } {
 }
 
 test "branches are offered with the checked out one first, and without those of jobs" {
-    let list = read_branches(" \tfix\t2 days ago\n \tfoundry/ab\t1 hour ago\n*\tmain\t3 days ago\n")
+    let list = read_branches(" \tfix\t2 days ago\n \taltar/ab\t1 hour ago\n \tfoundry/cd\t1 hour ago\n*\tmain\t3 days ago\n")
     assert [c.value.clone() for c in list] == ["","fix","main"] && list[0].note == "main" && list[1].note == "2 days ago"
 }
 

@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
-bin=$(realpath "${1:-./foundry}")
+bin=$(realpath "${1:-./altar}")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
 git init -q -b main "$tmp/repo"
 cd "$tmp/repo"
-git config user.name Foundry
+git config user.name Altar
 git config user.email test@example.invalid
 git config commit.gpgsign false
 echo 'Package { name: "tiny", caps: [.Stdio], test_caps: [.Stdio] }' > package.blood
@@ -39,5 +39,5 @@ grep -q 'acceptance: different answer failed' "$tmp/result"
 echo '{"review":["read the answer"]}' > "$spec"
 expect_code 3 gate HEAD --spec "$spec"
 grep -q 'approve  acceptance: read the answer' "$tmp/result"
-expect_code 2 run $'answer\n---foundry---\n{"review":[]}'
+expect_code 2 run $'answer\n---altar---\n{"review":[]}'
 grep -q 'spec needs' "$tmp/result"

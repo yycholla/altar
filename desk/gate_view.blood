@@ -216,7 +216,7 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
                 section(mut v,s.print,"proofs","Assay",width)
                 for i in 0..r.job.claims.len() {
                     let c = r.job.claims[i]
-                    prose(mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { mint() } else { grey(220) })
+                    prose(mut v,"claim$i","${c.function} · ${c.status}\n${c.detail}",if c.status == "proved" { wax() } else { grey(220) })
                 }
             }
             section(mut v, s.print, "where", "Where", width)

@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// PID alone can be reused. Linux stat field 22 is the start tick since boot.
 /// The process name in parentheses may contain spaces or closing parentheses.
@@ -57,7 +57,7 @@ pub fn Job.clear_verdict(mut j: Job) {
 
 test "admission counts only live jobs and recovery refuses a living owner" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("foundry-recover")?
+        let t = std.r#test.TempDir.with_prefix("altar-recover")?
         defer t.close_quiet()
         let state = t.path()
         std.sys.Fs.make_dir_all("$state/jobs/a")?

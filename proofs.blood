@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// The verifier is chosen on the host. A project can name functions, never a program.
 pub fn verifier_copy(path: str, dir: str) -> str needs { std.sys.Process } fails { Broken, std.sys.IoError } {

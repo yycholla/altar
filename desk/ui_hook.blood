@@ -1,6 +1,6 @@
 namespace ui
 
-// Added to foundry's own copy of the ui package by ./build. `Window.run_with` gives an app no way
+// Added to altar's own copy of the ui package by ./build. `Window.run_with` gives an app no way
 // to move a scroll, so this is the same loop with a hook that can.
 
 pub fn Window.run_hooked<S, Msg: std.Clone + std.Storable>(

@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// One task given to the agent once. It is written at every step, so a job that is still
 /// `running` or `judging` after its process has gone was interrupted.
@@ -42,7 +42,7 @@ priv const RULES_FOR_AGENT: str = r#"You are making one change to the Blood proj
 - Add tests for what you change. Do not remove, rename or weaken a test.
 - Leave package.blood, workspace.blood, package.lock and blood-lint.json alone unless the task needs it. A person must approve such a change.
 - Before you finish, `blood test`, `blood check` and `blood lint` must pass.
-- If there is a `foundry.json`, the checks in it judge your result too. Run those that work here. A person must approve a change to that file or to anything under its `guard`.
+- If there is an `altar.json`, the checks in it judge your result too. Run those that work here. A person must approve a change to that file or to anything under its `guard`.
 - There is no network. The blood skill describes the language.
 
 "#
@@ -107,7 +107,7 @@ pub fn diff(state: str, id: str, whole: bool) -> str needs { std.sys.Fs, std.sys
     let j = load_job(state, id)?
     if !j.commit.is_empty() { return patch(j.repo, [], j.base, j.commit, whole)? }
     if !j.working() { return "" }
-    if j.dir.is_empty() { fail Broken { why: "job $id was started by an older foundry, which did not say where its files are" } }
+    if j.dir.is_empty() { fail Broken { why: "job $id was started by an older altar, which did not say where its files are" } }
     // A new index and objects of its own each time: nothing reaches the repository, and nothing
     // that the agent did before is trusted. The agent can't see this folder.
     let own = make_dir_in(j.dir)?
@@ -271,6 +271,9 @@ priv fn stop_report(state: str, id: str, why: str) needs { std.sys.Clock, std.sy
     r.save(path)?
 }
 
+/// Whether a process with this name is an altar, or one from when it was called foundry.
+priv fn is_own(name: str) -> bool { name == "altar" || name == "foundry" }
+
 /// Runs the gate again on the commit of a finished job. The job stays what it is, merged or not,
 /// and only its verdict is replaced.
 pub fn judge_again(state: str, id: str, tools: Tools) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
@@ -282,7 +285,7 @@ pub fn judge_again(state: str, id: str, tools: Tools) -> Verdict needs { std.sys
     bound.spec = j.spec.clone()
     let last = std.json.decode<GateReport>(std.sys.Fs.read_text(report_path(state, id)) ?? "") catch { std.json.Bad { .. } => GateReport {} }
     // Process numbers are reused, so the name counts too.
-    if last.ended == 0 && last.pid > 0 && (std.sys.Fs.read_text("/proc/${last.pid}/comm") ?? "").trim() == "foundry" {
+    if last.ended == 0 && last.pid > 0 && is_own((std.sys.Fs.read_text("/proc/${last.pid}/comm") ?? "").trim()) {
         fail Broken { why: "the gate already judges job $id" }
     }
     let v = run_gate(j.repo, j.commit, j.base, bound, report_path(state, id)) catch {
@@ -341,18 +344,18 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "") -> Job needs
         if commit_id(j.repo, target)? != j.base { fail Broken { why: "${j.into} has moved since job $id started, so its verdict no longer counts" } }
         tools.spec = j.spec.clone()
         let .Some(v) = recall(j.repo, j.commit, j.base, tools, state)? else {
-            fail Broken { why: "no current verdict for job $id; run foundry rejudge $id" }
+            fail Broken { why: "no current verdict for job $id; run altar rejudge $id" }
         }
         if v.outcome == "fail" || !v.fails.is_empty() { fail Broken { why: "the gate failed job $id" } }
         if v.outcome != "pass" && v.outcome != "ask" { fail Broken { why: "unknown gate outcome" } }
         if j.claims != v.claims || j.base_claims != v.base_claims || j.judged_subject != std.json.encode(v.subject) || v.outcome != j.outcome || v.asks != j.asks || v.passed != j.passed || !j.fails.is_empty() || (v.outcome == "ask") != !v.asks.is_empty() {
-            fail Broken { why: "verdict changed; run foundry rejudge $id and review it again" }
+            fail Broken { why: "verdict changed; run altar rejudge $id and review it again" }
         }
         if v.outcome == "ask" {
             if !approved { fail Broken { why: "job $id needs your approval: ${std.text.join(v.asks, "; ")}" } }
             j.approval_reason = if reason.trim().is_empty() { std.text.join(v.asks, "; ") } else { reason.clone() }
         }
-        j.merged_by = std.sys.Env.var("FOUNDRY_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+        j.merged_by = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
         advance(j, target)?
         j.merged_at = now()
         j.status = "merged"
@@ -399,9 +402,9 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
     }
     let who: Vec<str> = [
         "GIT_AUTHOR_NAME=${a.harness.title()}", "GIT_AUTHOR_EMAIL=${a.harness.email()}",
-        "GIT_COMMITTER_NAME=foundry", "GIT_COMMITTER_EMAIL=foundry@localhost",
+        "GIT_COMMITTER_NAME=altar", "GIT_COMMITTER_EMAIL=altar@localhost",
     ]
-    let message = "${title(j.task)}\n\n${j.task.trim()}\n\nFoundry-Job: ${j.id}"
+    let message = "${title(j.task)}\n\n${j.task.trim()}\n\nAltar-Job: ${j.id}"
     let id = git_env(j.repo, who, ["commit-tree", tree, "-p", j.start.clone(), "-m", message])?.trim().clone()
     if acceptance(j.spec)?.independent_review {
         let review = make_dir()?
@@ -424,7 +427,7 @@ priv fn attempt(mut j: Job, prompt: str, tools: Tools, a: Agent, dir: str, home:
             return
         }
     }
-    let branch = "foundry/${j.id}"
+    let branch = "altar/${j.id}"
     // The empty old value makes Git refuse a branch that already exists.
     let _ = git(j.repo, ["update-ref", "refs/heads/$branch", id.clone(), ""])?
     j.commit = id

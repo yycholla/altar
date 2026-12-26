@@ -1,18 +1,18 @@
-namespace foundry.acceptance_tests
+namespace altar.acceptance_tests
 
 test "scope is path-aware and exclusions win, while the agent sees only behavior" {
-    let a = foundry.acceptance(r#"{"allow":["src"],"deny":["src/vendor"],"checks":[{"name":"prints help","run":"private-oracle"}],"review":["wording"]}"#)?
+    let a = altar.acceptance(r#"{"allow":["src"],"deny":["src/vendor"],"checks":[{"name":"prints help","run":"private-oracle"}],"review":["wording"]}"#)?
     assert a.brief().contains("prints help") && !a.brief().contains("private-oracle")
-    let f = foundry.Findings { fails: [], asks: [] }
-    foundry.judge_scope(a, ["src/a", "src/vendor/lib", "src2/a"], mut f)
+    let f = altar.Findings { fails: [], asks: [] }
+    altar.judge_scope(a, ["src/a", "src/vendor/lib", "src2/a"], mut f)
     assert f.fails == ["outside task scope: src/vendor/lib", "outside task scope: src2/a"]
     assert f.asks == ["acceptance: wording"]
-    foundry.judge_checks(foundry.acceptance_checks(a), [foundry.Run { code: .Some(0), out: "", err: "" }], mut f)
+    altar.judge_checks(altar.acceptance_checks(a), [altar.Run { code: .Some(0), out: "", err: "" }], mut f)
     assert f.passed == ["acceptance: prints help"]
 }
 
 test "invalid or privileged acceptance requirements are refused" {
     for text in [r#"{}"#, r#"{"review":["a"],"allow":["../x"]}"#, r#"{"review":["a","a"]}"#, r#"{"checks":[{"name":"a","skip":"no"}]}"#, r#"{"checks":[{"name":"a","run":"true","reads":["/"]}]}"#, r#"{"checks":[{"name":"a","run":"true","block":false}]}"#, r#"{"reviews":["typo"]}"#] {
-        assert (try foundry.acceptance(text)) is .Err(_)
+        assert (try altar.acceptance(text)) is .Err(_)
     }
 }

@@ -1,20 +1,20 @@
-namespace foundry
+namespace altar
 
-priv const USAGE: str = r#"usage: foundry gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
-       foundry run TASK [--spec FILE] [--base REF] [--repo DIR] [--json] [AGENT...]
-       foundry run MESSAGE --after JOB [--json] [AGENT...]
-       foundry tell JOB MESSAGE
-       foundry stop JOB
-       foundry diff JOB [--whole]
-       foundry merge JOB [--approve] [--reason TEXT]
-       foundry recover JOB
-       foundry judge|rejudge JOB [--json]
-       foundry agents [--json]
-       foundry metrics [--repo DIR]
-       foundry settings [--repo DIR]
-       foundry policy [--repo DIR] [--base REF]
-       foundry set NAME VALUE [--repo DIR]
-       foundry add|forget DIR
+priv const USAGE: str = r#"usage: altar gate|status COMMIT [--spec FILE] [--base REF] [--repo DIR] [--json]
+       altar run TASK [--spec FILE] [--base REF] [--repo DIR] [--json] [AGENT...]
+       altar run MESSAGE --after JOB [--json] [AGENT...]
+       altar tell JOB MESSAGE
+       altar stop JOB
+       altar diff JOB [--whole]
+       altar merge JOB [--approve] [--reason TEXT]
+       altar recover JOB
+       altar judge|rejudge JOB [--json]
+       altar agents [--json]
+       altar metrics [--repo DIR]
+       altar settings [--repo DIR]
+       altar policy [--repo DIR] [--base REF]
+       altar set NAME VALUE [--repo DIR]
+       altar add|forget DIR
 
   gate    judge COMMIT as the next state of the base (default: main)
   status  show the stored verdict, if it still counts
@@ -197,15 +197,15 @@ priv fn work(a: Args, tools: Tools, state: str) -> u8 needs { std.sys.Clock, std
 priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { GitError, Broken, std.sys.IoError, std.Malformed } {
     let .Some(tools) = Tools.find() else { fail Broken { why: "HOME is not set" } }
     let .Some(root) = std.sys.state_dir() else { fail Broken { why: "there is no state folder" } }
-    let state = "$root/foundry"
+    let state = own_folder(root)
     let request = a.clone()
     if !a.spec.is_empty() {
         if !a.after.is_empty() || !(a.verb == "run" || a.verb == "gate" || a.verb == "status") { fail Broken { why: "--spec requires a new run, gate or status" } }
         tools.spec = std.sys.Fs.read_text(a.spec)?
         if tools.spec.is_empty() { fail Broken { why: "empty task specification" } }
     }
-    if a.verb == "run" && a.subject.contains("\n---foundry---\n") {
-        let parts = a.subject.split("\n---foundry---\n")
+    if a.verb == "run" && a.subject.contains("\n---altar---\n") {
+        let parts = a.subject.split("\n---altar---\n")
         if !a.after.is_empty() || !a.spec.is_empty() || parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
             fail Broken { why: "give one specification with a new task" }
         }
@@ -277,7 +277,7 @@ priv fn run(a: Args) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         Option.Some(v)
     } else { recall(a.repo, a.subject, a.base, tools, state)? }
     let .Some(v) = found else {
-        std.sys.Stdio.eprintln("no verdict counts for ${a.subject} on ${a.base}; run `foundry gate`")
+        std.sys.Stdio.eprintln("no verdict counts for ${a.subject} on ${a.base}; run `altar gate`")
         return 4
     }
     std.sys.Stdio.write_out(if a.json { "${std.json.encode(v)}\n" } else { describe(v) })?
@@ -288,9 +288,9 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let .Some(a) = parse(std.os.args()) else { std.sys.Stdio.eprintln(USAGE); return 2 }
         try { run(a)? } catch {
-            GitError { why } | Broken { why } => { std.sys.Stdio.eprintln("foundry: $why"); 2 },
-            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("foundry: $path: $kind"); 2 },
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("foundry: a file is not UTF-8 text"); 2 },
+            GitError { why } | Broken { why } => { std.sys.Stdio.eprintln("altar: $why"); 2 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("altar: $path: $kind"); 2 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("altar: a file is not UTF-8 text"); 2 },
         }
     }
 }

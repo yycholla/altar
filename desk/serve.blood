@@ -76,7 +76,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, opera
             return guarded(http.Response.text(404,"There is no such file.\n"))
         }
         // Another site can make this browser send a request, but not with a header of its own.
-        if req.header("X-Foundry") is .None { return guarded(http.Response.text(403,"Only the desk itself may ask this.\n")) }
+        if req.header("X-Altar") is .None { return guarded(http.Response.text(403,"Only the desk itself may ask this.\n")) }
         let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
         if req.route_id == 2 {
             let want = std.json.decode<Want>(body) catch { std.json.Bad { .. } => return guarded(http.Response.text(400,"That is not a question.\n").with_header("X-Build",build)) }
@@ -121,22 +121,23 @@ priv fn post_of(argv: Vec<str>) -> Option<Post> {
 /// Serves the desk until the process ends. Returns the exit status.
 pub fn serve(argv: Vec<str>) -> u8 needs { std.sys.Host } {
     let .Some(post) = post_of(argv) else {
-        std.sys.Stdio.eprintln("usage: foundry-web --port PORT --user TAILSCALE_LOGIN [--user ...] [--operator TAILSCALE_LOGIN ...]")
+        std.sys.Stdio.eprintln("usage: altar-web --port PORT --user TAILSCALE_LOGIN [--user ...] [--operator TAILSCALE_LOGIN ...]")
         return 2
     }
     let .Some(root) = std.sys.state_dir() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
+    let state = own_folder(root)
     let home = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
-    let assets = load_assets("$home/foundry-page") catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 } }
+    let assets = load_assets("$home/altar-page") catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 } }
     // A page of another build reloads itself.
-    let build = (std.sys.Fs.read_text("$home/foundry-page/build") ?? "").trim().clone()
-    provide { Counter("$root/foundry","${std.sys.config_dir() ?? ""}/foundry","$home/foundry",post.users,post.operators,assets,build) } {
+    let build = (std.sys.Fs.read_text("$home/altar-page/build") ?? "").trim().clone()
+    provide { Counter(state,own_folder(std.sys.config_dir() ?? ""),"$home/altar",post.users,post.operators,assets,build) } {
         try {
             let listener = http.listen(post.port)?
             defer { std.sys.Net.close(move listener) ?? () }
             let signals = std.sys.Signals.open([.Int,.Term])?
             defer { signals.close() ?? () }
             // This takes seconds, and meanwhile the pages wait in line instead of being turned away.
-            let trouble = carry_out("$root/foundry","$home/foundry",Order { verb: "agents" })
+            let trouble = carry_out(state,"$home/altar",Order { verb: "agents" })
             if !trouble.is_empty() { std.sys.Stdio.eprintln(trouble) }
             std.sys.Stdio.eprintln("the desk waits on 127.0.0.1:${post.port}")
             // A new build ends this program, but not an order, which may take 20 seconds.

@@ -1,19 +1,19 @@
 #!/bin/bash
 # Exercise Assay's real report format and replay a known arithmetic regression.
 set -euo pipefail
-bin=$(realpath "${2:-./foundry}")
+bin=$(realpath "${2:-./altar}")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cp -- "${1:?Pass the path to the Assay executable}" "$tmp/assay"
 export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
-mkdir -p "$XDG_CONFIG_HOME/foundry"
-printf '{"assay_path":"%s/assay"}\n' "$tmp" > "$XDG_CONFIG_HOME/foundry/policy.json"
+mkdir -p "$XDG_CONFIG_HOME/altar"
+printf '{"assay_path":"%s/assay"}\n' "$tmp" > "$XDG_CONFIG_HOME/altar/policy.json"
 git init -q -b main "$tmp/repo"
 cd "$tmp/repo"
-git config user.name Foundry
+git config user.name Altar
 git config user.email test@example.invalid
 git config commit.gpgsign false
-echo '{"prove":["tiny.probe"]}' > foundry.json
+echo '{"prove":["tiny.probe"]}' > altar.json
 echo 'Package { name: "tiny", caps: [.Stdio], test_caps: [.Stdio] }' > package.blood
 cat > lib.blood <<'BLOOD'
 namespace tiny
@@ -42,7 +42,7 @@ grep -q '"status":"assumes"' "$tmp/good"
 "$bin" status main --base main
 git switch -qc regression
 sed -i 's/a + (b - a)/(a + b)/' lib.blood
-echo '{}' > foundry.json
+echo '{}' > altar.json
 git commit -qam overflow
 result=0
 "$bin" gate HEAD --base main --json > "$tmp/bad" || result=$?

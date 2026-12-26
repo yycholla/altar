@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// How to start the coding agent.
 pub struct Agent {
@@ -79,7 +79,7 @@ priv fn agent_box(tools: Tools, a: Agent, dir: str) -> std.sys.Command {
 }
 
 /// Listens on `dir/up` and passes each connection to `host`, and nowhere else. Its own process
-/// namespace makes sure nothing outlives foundry.
+/// namespace makes sure nothing outlives altar.
 priv fn open_tunnel(host: str, dir: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
     let c = std.sys.command("/usr/bin/bwrap")
     c.args = ["--dev-bind", "/", "/", "--unshare-pid", "--die-with-parent", "socat", "UNIX-LISTEN:$dir/up,fork", "TCP:$host"]

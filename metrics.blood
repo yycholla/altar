@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// A local snapshot for one repository. Missing historical observations stay out of denominators.
 @derive(std.Json)

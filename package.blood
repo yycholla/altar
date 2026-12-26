@@ -1,7 +1,7 @@
 Package {
-    name: "foundry"
+    name: "altar"
     version: "0.1.0"
-    entry: "foundry.main"
+    entry: "altar.main"
     toolchain: "0.0.22"
     test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]

@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 // What the gate did, for a person to read. The verdict never depends on it.
 
@@ -58,7 +58,7 @@ pub fn own_rules() -> Vec<Rule> {
         Rule { name: TESTS_PASS, about: "All tests of the project run from an empty store, in a sandbox without network. No earlier result counts.", run: "blood test --all-reaching" },
         Rule { name: TESTS_STAY, about: "Compares the names of the tests with those of the base. A renamed test counts as removed.", run: "blood test --list --all-reaching" },
         Rule { name: ACCESS, about: "You have to approve when a package's public functions need a service that they did not need before, such as files or the network, or when a program has no `caps` that limit it.", run: "blood map --sig --all" },
-        Rule { name: GUARDED, about: "You have to approve a change to the manifests, the lock file, the lint settings, `.gitattributes`, `foundry.json` and whatever that guards." },
+        Rule { name: GUARDED, about: "You have to approve a change to the manifests, the lock file, the lint settings, `.gitattributes`, `altar.json` and whatever that guards." },
     ]
 }
 
@@ -66,7 +66,7 @@ pub fn own_rules() -> Vec<Rule> {
 pub fn check_rule(c: Check) -> Rule {
     Rule {
         name: c.name.clone(), run: c.run.clone()
-        about: "The project's own check, from the base's `foundry.json`. ${if c.block { "A failure stops the merge" } else { "After a failure you decide" }}. It may take ${c.minutes} ${if c.minutes == 1 { "minute" } else { "minutes" }}."
+        about: "The project's own check, from the base's `altar.json`. ${if c.block { "A failure stops the merge" } else { "After a failure you decide" }}. It may take ${c.minutes} ${if c.minutes == 1 { "minute" } else { "minutes" }}."
     }
 }
 

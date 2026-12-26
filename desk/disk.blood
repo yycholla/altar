@@ -1,5 +1,12 @@
 namespace desk
 
+/// The folder of altar in `root`, found the way `own_folder` of altar does it. It is the one from
+/// when altar was called foundry, as long as only that is there.
+priv fn own_folder(root: str) -> str needs { std.sys.Fs } {
+    let old = "$root/foundry"
+    if !(std.sys.Fs.exists("$root/altar") ?? false) && (std.sys.Fs.exists(old) ?? false) { old } else { "$root/altar" }
+}
+
 /// PID alone can be reused. Linux stat field 22 is the start tick since boot.
 /// The process name in parentheses may contain spaces or closing parentheses.
 priv fn owner(pid: u64) -> str needs { std.sys.Fs } {
@@ -22,7 +29,7 @@ priv fn working_here(j: Job) -> bool needs { std.sys.Fs } {
 @derive(Copy, std.Json)
 priv struct Working { priv pid: u64 = 0, priv ended: u64 = 0 }
 
-/// Looks at the state folder of `foundry` for what `want` does not have yet.
+/// Looks at the state folder of `altar` for what `want` does not have yet.
 priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let out = Look { now: (std.sys.Clock.wall().ns/1_000_000_000).to_u64(), said: std.sys.Fs.read_text("$state/launch.log") ?? "" }
     for entry in std.sys.Fs.list("$state/jobs") ?? [] {
@@ -80,7 +87,7 @@ priv fn look(state: str, config: str, program: str, want: Want) -> Look needs { 
         c.args = ["diff",last.clone(),"--whole"]
         c.timeout_ns = 5_000_000_000
         let shown = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => { out.trouble = "$path: $kind"; break } }
-        if shown.status != .Code(0) { out.trouble = std.text.strip_prefix(shown.stderr.trim(),"foundry: ") ?? shown.stderr.trim(); break }
+        if shown.status != .Code(0) { out.trouble = std.text.strip_prefix(shown.stderr.trim(),"altar: ") ?? shown.stderr.trim(); break }
         out.mark = mark_of(shown.stdout)
         if out.mark != want.mark { out.patch = shown.stdout.clone() }
         break
@@ -97,15 +104,15 @@ priv fn refresh(mut s: Desk) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.P
     seen.said
 }
 
-/// Runs `foundry` for an order and returns its complaint, or nothing.
+/// Runs `altar` for an order and returns its complaint, or nothing.
 priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
-    let .Some(args) = order_args(o) else { return "foundry can't do that" }
+    let .Some(args) = order_args(o) else { return "altar can't do that" }
     let c = std.sys.command(program)
     c.args = args.clone()
     c.timeout_ns = 20_000_000_000
     if o.verb == "merge" && !operator.is_empty() {
         c = std.sys.command("/usr/bin/env")
-        c.args = ["FOUNDRY_OPERATOR=$operator",program.clone()]
+        c.args = ["ALTAR_OPERATOR=$operator",program.clone()]
         for a in args { c.args.push(a.clone()) }
         c.timeout_ns = 20_000_000_000
     }
@@ -129,9 +136,9 @@ priv fn carry_out(state: str, program: str, o: Order, operator: str = "") -> str
     }
     let out = std.sys.Process.run_status(c) catch { std.sys.IoError { path, kind } => return "$path: $kind" }
     if out.status == .Code(0) { return "" }
-    if o.verb == "run" || o.verb == "rejudge" { return "foundry did not start" }
-    let why = std.text.strip_prefix(out.stderr.trim(),"foundry: ") ?? out.stderr.trim()
-    if why.is_empty() { "foundry failed" } else { why.clone() }
+    if o.verb == "run" || o.verb == "rejudge" { return "altar did not start" }
+    let why = std.text.strip_prefix(out.stderr.trim(),"altar: ") ?? out.stderr.trim()
+    if why.is_empty() { "altar failed" } else { why.clone() }
 }
 
 /// Return only complete new lines. Byte offsets remain valid across partial UTF-8 writes.

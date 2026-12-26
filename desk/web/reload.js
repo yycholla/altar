@@ -1,6 +1,6 @@
 // Reloads the page when the server has another build, and brings back what the person was doing.
 
-const KEY = 'foundry-desk'
+const KEY = 'altar-desk'
 
 /// `keep()` returns what to bring back, or nothing if this is a bad moment.
 export function reloader(build, { keep, restore, field }) {

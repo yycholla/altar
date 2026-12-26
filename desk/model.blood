@@ -3,7 +3,7 @@ namespace desk
 @derive(std.Json)
 priv struct Claim { priv function: str, priv status: str, priv detail: str }
 
-/// What `foundry` writes about a job. Older records lack the later fields.
+/// What `altar` writes about a job. Older records lack the later fields.
 @derive(std.Json)
 priv struct Job {
     priv review_report: str = "",
@@ -18,7 +18,7 @@ priv struct Job {
     priv agent: str = "claude", priv model: str = "", priv effort: str = "", priv fast: bool = false, priv tokens: u64 = 0,
 }
 
-// What `foundry agents` and `foundry settings` say.
+// What `altar agents` and `altar settings` say.
 @derive(std.Json)
 priv struct Model { priv id: str, priv title: str, priv efforts: Vec<str> = [], priv fast: bool = false }
 @derive(std.Json)
@@ -38,7 +38,7 @@ priv struct Override { priv repo: str, priv key: str, priv value: str }
 @derive(std.Json)
 priv struct Prefs { priv branch: str = "", priv overrides: Vec<Override> = [], priv agent: str = "claude", priv budget: str = "2", priv minutes: str = "30", priv picks: Vec<Pick> = [], priv projects: Vec<str> = [] }
 
-// What the gate wrote down while it judged a job. `foundry` says in `report.blood` what it means.
+// What the gate wrote down while it judged a job. `altar` says in `report.blood` what it means.
 @derive(std.Json)
 priv struct Rule { priv name: str, priv about: str = "", priv run: str = "", priv state: str = "wait", priv said: str = "", priv out: str = "" }
 @derive(std.Json)
@@ -133,7 +133,7 @@ priv fn add(mut out: Vec<Event>, move e: Event) {
     out.push(move e)
 }
 
-/// Foundry's own first message opens with its rules, and the chat shows the task already.
+/// Altar's own first message opens with its rules, and the chat shows the task already.
 priv fn ours(said: str) -> bool { said.starts_with("You are making one change to the Blood project") }
 
 /// A message to the agent, or one from it.

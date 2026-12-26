@@ -72,7 +72,7 @@ priv struct Part { priv id: str, priv read: u64 = 0, priv events: Vec<Event> = [
 priv struct Kept { priv id: str, priv text: str }
 
 priv struct Desk {
-    /// The state and settings folders of `foundry`, and the program itself.
+    /// The state and settings folders of `altar`, and the program itself.
     priv state: str
     priv config: str = ""
     priv program: str
@@ -127,7 +127,7 @@ priv struct Desk {
     /// Messages sent from here that the agent has not repeated yet.
     priv sent: Vec<str> = []
     priv confirm: bool = false
-    /// Whether `foundry run` was started and its job has not appeared yet.
+    /// Whether `altar run` was started and its job has not appeared yet.
     priv starting: bool = false
     /// Whether this is the page in a browser. Its message field is the browser's own.
     priv page: bool = false
@@ -288,13 +288,13 @@ priv fn arrive(mut s: Desk, before: u64, said: str, mut cmds: ui.Cmds<Action>) {
         caret_to(s,mut cmds,0)
     } else if !said.trim().is_empty() {
         s.starting = false
-        s.note = head(std.text.strip_prefix(said.trim(),"foundry: ") ?? said.trim(),3)
+        s.note = head(std.text.strip_prefix(said.trim(),"altar: ") ?? said.trim(),3)
         // Give the message back.
         if s.sent.len() > 0 { let text = s.sent[s.sent.len()-1].clone(); s.sent.clear(); rewrite(mut s,text,text.len(),mut cmds) }
     }
 }
 
-/// The half of every message that only concerns the desk itself. What `foundry` has to do comes
+/// The half of every message that only concerns the desk itself. What `altar` has to do comes
 /// back as an order, because a window runs it at once and a page sends it to its server.
 priv fn change(mut s: Desk, move msg: Action, mut cmds: ui.Cmds<Action>) -> Option<Order> {
     match move msg {
@@ -431,7 +431,7 @@ priv fn first_project(rows: Vec<Row>, otherwise: str) -> str {
 priv fn prepare() -> Option<Desk> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let root = std.sys.state_dir()?
     let own = std.sys.Process.self_path() ?? return .None
-    let s = Desk { state: "$root/foundry", config: "${std.sys.config_dir() ?? ""}/foundry", settings: blank_settings(""), program: "${std.path.parent(own) ?? "."}/foundry" }
+    let s = Desk { state: own_folder(root), config: own_folder(std.sys.config_dir() ?? ""), settings: blank_settings(""), program: "${std.path.parent(own) ?? "."}/altar" }
     let _ = refresh(mut s)
     let initial = first_project(s.rows,"${std.sys.home_dir() ?? ""}/Projects/")
     let _ = choose(mut s,PROJECT,initial)
@@ -462,7 +462,7 @@ pub fn main() -> u8 {
         let .Some(state) = prepare() else { std.sys.Stdio.eprintln("there is no state folder"); return 2 }
         let args = std.os.args()
         if args.len() > 0 && args[0] != "new" { open_job(mut state,args[0]); let _ = refresh(mut state) }
-        let window = ui.Window.open(1360.0,860.0,"Foundry",.Dark,.Standard { min_w_pt: 960.0, min_h_pt: 580.0 })
+        let window = ui.Window.open(1360.0,860.0,"Altar",.Dark,.Standard { min_w_pt: 960.0, min_h_pt: 580.0 })
         if !window.is_open() { std.sys.Stdio.eprintln("the window did not open"); return 2 }
         defer window.close()
         state.print = print_kit() { move pixels, w, h => window.upload_image(pixels,w,h) }

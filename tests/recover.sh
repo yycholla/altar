@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
-bin=$(realpath "${1:-./foundry}")
+bin=$(realpath "${1:-./altar}")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state"
-jobs="$XDG_STATE_HOME/foundry/jobs"
+jobs="$XDG_STATE_HOME/altar/jobs"
 fixture() {
     mkdir -p "$jobs/$1"
     cat > "$jobs/$1/job.json" <<JSON

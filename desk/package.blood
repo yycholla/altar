@@ -1,4 +1,4 @@
-// foundry's window. It reads the job folder and starts `foundry` for everything that changes
+// altar's window. It reads the job folder and starts `altar` for everything that changes
 // something, so it holds no rules of its own.
 Package {
     name: "desk"

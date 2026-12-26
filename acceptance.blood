@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// An operator supplies this separately from the candidate checkout.
 @derive(std.Json)

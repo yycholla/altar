@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// A root requirement cannot be replaced by a repository setting.
 @derive(std.Json)

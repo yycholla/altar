@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// Local additions to the built-in conventions for one kind of project.
 @derive(std.Json)

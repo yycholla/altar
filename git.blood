@@ -1,4 +1,4 @@
-namespace foundry
+namespace altar
 
 /// A Git command that failed, with what Git said.
 @derive(Show)
