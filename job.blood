@@ -4,6 +4,8 @@ namespace foundry
 /// `running` or `judging` after its process has gone was interrupted.
 @derive(std.Json)
 pub struct Job {
+    pub first_outcome: str = "", pub first_judged_at: u64 = 0,
+    pub last_outcome: str = "", pub changed_verdicts: u64 = 0,
     pub repair: bool = false,
     pub review_report: str = "",
     pub spec: str = "",
@@ -228,6 +230,7 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
         j.pid = std.sys.Process.pid().to_u64()
         j.owner = owner(j.pid)
         j.status = "judging"
+        if j.last_outcome.is_empty() { j.last_outcome = current.outcome.clone() }
         j.clear_verdict()
         j.save(state)?
     }?
@@ -249,7 +252,7 @@ pub fn judge_job(mut j: Job, tools: Tools, state: str) -> Verdict needs { std.sy
     j.claims = v.claims.clone()
     j.base_claims = v.base_claims.clone()
     j.judged_subject = std.json.encode(v.subject)
-    j.outcome = v.outcome.clone()
+    j.record_outcome(v.outcome, j.ended)
     j.fails = v.fails.clone()
     j.asks = v.asks.clone()
     j.passed = v.passed.clone()
@@ -291,7 +294,7 @@ pub fn judge_again(state: str, id: str, tools: Tools) -> Verdict needs { std.sys
     k.claims = v.claims.clone()
     k.base_claims = v.base_claims.clone()
     k.judged_subject = std.json.encode(v.subject)
-    k.outcome = v.outcome.clone()
+    k.record_outcome(v.outcome, now())
     k.fails = v.fails.clone()
     k.asks = v.asks.clone()
     k.passed = v.passed.clone()
@@ -451,4 +454,16 @@ pub fn repairable(previous: Option<Verdict>, current: Verdict) -> bool {
     for ask in current.asks { if !old.asks.contains(ask) { return false } }
     for pass in old.passed { if !current.passed.contains(pass) { return false } }
     true
+}
+
+pub fn Job.record_outcome(mut j: Job, outcome: str, at: u64) {
+    if j.last_outcome.is_empty() { j.last_outcome = j.outcome.clone() }
+    if j.last_outcome.is_empty() && j.status != "merged" {
+        j.first_outcome = outcome.clone()
+        j.first_judged_at = at
+    } else if !j.last_outcome.is_empty() && j.last_outcome != outcome {
+        j.changed_verdicts += 1
+    }
+    j.last_outcome = outcome.clone()
+    j.outcome = outcome.clone()
 }

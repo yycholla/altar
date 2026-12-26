@@ -15,6 +15,8 @@ Work down this list in order. Keep the human merge decision and independent eval
 
 - Optional independent review uses a fresh sandbox and requires human approval in the CLI and desk. Automatic repairs share a time and spending allowance and stop on repeated failures or regression.
 
+- Project metrics cover attempts, first verdicts, repairs, follow-ups, reported spend per merge, approvals, review time, verdict changes and proof counts. Desk summaries, check-level flakiness, reverts and delivery outcomes remain open.
+
 ## Delivery order
 
 1. **Trustworthy merge.** Require the latest valid verdict for the exact commit, base, toolchain and rules. Refuse stale, malformed or failed evidence. Bind approvals to the reviewed findings. Record the operator, time and reason. Test repeated judgments and concurrent decisions.

@@ -1,0 +1,83 @@
+namespace foundry
+
+/// A local snapshot for one repository. Missing historical observations stay out of denominators.
+@derive(std.Json)
+pub struct Metrics {
+    pub repo: str, pub attempts: u64 = 0, pub repairs: u64 = 0, pub follow_ups: u64 = 0,
+    pub initial_judgments: u64 = 0, pub first_passes: u64 = 0,
+    pub merged: u64 = 0, pub approvals: u64 = 0,
+    pub reported_usd: f64 = 0.0, pub unpriced: u64 = 0, pub tokens: u64 = 0,
+    pub reported_usd_per_merge: Option<f64> = .None,
+    pub review_seconds: u64 = 0, pub timed_merges: u64 = 0,
+    pub proved: u64 = 0, pub claims: u64 = 0, pub changed_verdicts: u64 = 0,
+}
+
+priv fn Metrics.include(mut m: Metrics, j: Job) {
+    if j.repo != m.repo || j.working() { return }
+    m.attempts += 1
+    if j.repair { m.repairs += 1 }
+    else if !j.after.is_empty() { m.follow_ups += 1 }
+    else if !j.first_outcome.is_empty() {
+        m.initial_judgments += 1
+        if j.first_outcome == "pass" { m.first_passes += 1 }
+    }
+    if j.cost_usd > 0.0 { m.reported_usd += j.cost_usd } else { m.unpriced += 1 }
+    m.tokens += j.tokens
+    m.changed_verdicts += j.changed_verdicts
+    for c in j.claims {
+        m.claims += 1
+        if c.status == "proved" { m.proved += 1 }
+    }
+    if j.status != "merged" { return }
+    m.merged += 1
+    if !j.approval_reason.is_empty() { m.approvals += 1 }
+    if j.first_judged_at > 0 && j.merged_at >= j.first_judged_at {
+        m.timed_merges += 1
+        m.review_seconds += j.merged_at - j.first_judged_at
+    }
+}
+
+pub fn metrics(state: str, repo: str) -> Metrics needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let m = Metrics { repo: repo.clone() }
+    if std.sys.Fs.exists("$state/jobs")? {
+        for entry in std.sys.Fs.list("$state/jobs")? {
+            if !std.sys.Fs.exists("$state/jobs/${entry.name}/job.json")? { continue }
+            m.include(load_job(state, entry.name)?)
+        }
+    }
+    if m.merged > 0 { m.reported_usd_per_merge = .Some(m.reported_usd / m.merged.to_f64()) }
+    m
+}
+
+test "metrics preserve first judgment and exclude unrelated and unfinished work" {
+    provide { std.sys.MemFs } {
+        let j = Job { id: "a", repo: "/p", base: "base", commit: "c", branch: "b", status: "committed", task: "x", why: "", turns: 1, cost_usd: 0.5 }
+        j.record_outcome("fail", 1)
+        j.clear_verdict()
+        j.record_outcome("pass", 2)
+        std.sys.Fs.make_dir_all("/s/jobs/a")?
+        j.save("/s")?
+        let before = metrics("/s", "/p")?
+        assert before.initial_judgments == 1 && before.first_passes == 0 && before.changed_verdicts == 1
+        assert before.reported_usd_per_merge is .None
+        j.id = "b"
+        j.after = "a"
+        j.repair = true
+        j.changed_verdicts = 0
+        j.first_judged_at = 10
+        j.merged_at = 15
+        j.status = "merged"
+        j.approval_reason = "checked"
+        j.claims = [Claim { function: "x", status: "proved", detail: "" }]
+        std.sys.Fs.make_dir_all("/s/jobs/b")?
+        j.save("/s")?
+        let m = metrics("/s", "/p")?
+        assert m.attempts == 2 && m.repairs == 1 && m.initial_judgments == 1
+        assert m.merged == 1 && m.approvals == 1 && m.review_seconds == 5
+        assert m.proved == 1 && m.claims == 1 && m.reported_usd_per_merge == .Some(1.0)
+        assert metrics("/s", "/other")?.attempts == 0
+        j.status = "running"
+        j.save("/s")?
+        assert metrics("/s", "/p")?.attempts == 1
+    }
+}
