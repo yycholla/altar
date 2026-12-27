@@ -1262,3 +1262,24 @@ test "timing reads stay local and profiling detaches from the desk" {
         assert !std.sys.Fs.exists("${t.path()}/launch.log")?
     }
 }
+
+/// A suggested environment still requires an owner to choose a published version and deploy it.
+test "deployment uses the project default unless the owner enters another environment" {
+    let s = bench("merged","pass")
+    let cmds = ui.Cmds.new<Action>()
+    s.version.set("v1")
+    s.rows[0].job.deploy_environment = "stage"
+    let .Some(build) = change(mut s,.Release,mut cmds) else { assert false; return }
+    settle(mut s,build,"")
+    assert s.publishing && s.version.value == "v1"
+    s.publishing = false
+    assert change(mut s,.Deploy,mut cmds) is .None
+    s.releases = ["v1"]
+    let .Some(o) = change(mut s,.Deploy,mut cmds) else { assert false; return }
+    assert order_args(o) == .Some(["deploy","a","v1","--environment","stage"])
+    s.environment.set("prod")
+    let .Some(p) = change(mut s,.Deploy,mut cmds) else { assert false; return }
+    assert p.key == "prod"
+    s.can_publish = false
+    assert change(mut s,.Deploy,mut cmds) is .None
+}

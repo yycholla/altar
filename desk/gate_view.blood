@@ -248,7 +248,7 @@ priv fn gate(s: Desk, r: Row, main: f32, mut v: ui.View<Action>) {
             if s.asked && !s.gating { label(mut v, "asked", "Starting the gate") }
             if !r.job.forge.repo.is_empty() { github_panel(s,r.job,mut v) }
             else if r.stage == .Merged { remote_panel(s,mut v) }
-            if r.stage == .Merged { release_panel(s, width, mut v) }
+            if r.stage == .Merged { release_panel(s, r.job, width, mut v) }
             if known {
                 section(mut v, s.print, "what", "What was checked", width)
                 v.row("filter",ui.Box {}) { mut v => action(mut v,s.print,"toggle",if s.evidence_only { "Show all checks" } else { "Show failures and approvals" },false,.ToggleEvidence) }
@@ -313,7 +313,11 @@ test "a name comes apart where its title begins" {
     assert split_name("t.one") == ("t", "one") && split_name("plain") == ("", "plain")
 }
 
-priv fn release_panel(s: Desk, width: f32, mut v: ui.View<Action>) {
+priv fn deployment_environment(s: Desk, job: Job) -> str {
+    if s.environment.value.is_empty() { job.deploy_environment.clone() } else { s.environment.value.clone() }
+}
+
+priv fn release_panel(s: Desk, job: Job, width: f32, mut v: ui.View<Action>) {
     section(mut v,s.print,"releaseTitle","Local releases",width)
     if !s.releases.is_empty() { prose(s,mut v,"versions",std.text.join(s.releases," · "),grey(210)) }
     if !s.publication.is_empty() { prose(s,mut v,"publication",s.publication,grey(180)) }
@@ -322,11 +326,16 @@ priv fn release_panel(s: Desk, width: f32, mut v: ui.View<Action>) {
         return
     }
     if !s.publishing {
+        if !job.deploy_environment.is_empty() && !s.releases.contains(s.version.value) {
+            prose(s,mut v,"deploymentHint","After building, you can deploy to ${job.deploy_environment}.",grey(180))
+        }
         v.text_field("version","Version, e.g. 1.2.0",s.version,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.version.value.is_empty()) }) { move change => .Version(move change) }
         if s.releases.contains(s.version.value) {
-            v.text_field("environment","Target environment",s.environment,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.environment.value.is_empty()) }) { move change => .Environment(move change) }
-            if valid_version(s.environment.value) && !s.waiting {
-                v.row("promote",ui.Box {}) { mut v => action(mut v,s.print,"deploy","Deploy ${s.version.value} to ${s.environment.value}",true,.Deploy) }
+            let environment = deployment_environment(s,job)
+            let hint = if job.deploy_environment.is_empty() { "Target environment" } else { "Project default · ${job.deploy_environment}" }
+            v.text_field("environment",hint,s.environment,ui.FieldSpec { h: .Fixed(36.0), style: field_style(mut v,14.0,s.environment.value.is_empty()) }) { move change => .Environment(move change) }
+            if valid_version(environment) && !s.waiting {
+                v.row("promote",ui.Box {}) { mut v => action(mut v,s.print,"deploy","Deploy ${s.version.value} to $environment",true,.Deploy) }
             }
         } else if valid_version(s.version.value) {
             v.row("publish",ui.Box {}) { mut v => action(mut v,s.print,"release","Validate and build",true,.Release) }

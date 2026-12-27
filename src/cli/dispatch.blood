@@ -173,8 +173,8 @@ priv fn dispatch_command(a: CliArguments) -> u8 needs { std.sys.Clock, std.sys.E
         },
         "deploy" => {
             let operator = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
-            deploy(tools,state,a.subject,Target { version: a.text.clone(), environment: a.environment.clone() },operator)?
-            std.sys.Stdio.write_out("Deployed ${a.text} to ${a.environment}\n")?
+            let environment = deploy(tools,state,a.subject,Target { version: a.text.clone(), environment: a.environment.clone() },operator,a.build)?
+            std.sys.Stdio.write_out("Deployed ${a.text} to $environment\n")?
             return 0
         },
         "delivery" => {

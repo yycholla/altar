@@ -65,7 +65,7 @@ pub fn mandatory(checks: Vec<Check>) fails { Broken } {
 }
 
 pub fn combine(root: Policy, local: Project) -> Project fails { Broken } {
-    let p = Project { release: local.release.clone(), prove: local.prove.clone(), checks: root.checks.clone(), guard: root.guard.clone() }
+    let p = Project { deploy: local.deploy.clone(), release: local.release.clone(), prove: local.prove.clone(), checks: root.checks.clone(), guard: root.guard.clone() }
     p.min_proof_percent = std.num.max(root.min_proof_percent,local.min_proof_percent)
     p.prove_changed = root.prove_changed || local.prove_changed
     p.deny_dependencies = root.deny_dependencies.clone()

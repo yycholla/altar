@@ -10,6 +10,7 @@ pub struct Job {
     pub archived: bool = false, pub worktree: bool = false,
     pub changes: Option<Changes> = .None,
     pub merge_verdict: Option<Verdict> = .None,
+    pub deploy_environment: str = "",
     pub deliveries: Vec<Delivery> = [],
     pub observed_subject: str = "", pub observed: Vec<Observation> = [], pub unstable: Vec<str> = [],
     pub first_outcome: str = "", pub first_judged_at: u64 = 0,
@@ -466,6 +467,8 @@ pub fn merge(state: str, id: str, approved: bool, reason: str = "", queued: Opti
             j.approval_reason = if reason.trim().is_empty() { std.text.join(v.asks, "; ") } else { reason.clone() }
         }
         j.merged_by = std.sys.Env.var("ALTAR_OPERATOR") ?? (std.sys.Env.var("USER") ?? "local")
+        // Capture the reviewed revision's suggestion for the post-merge release panel.
+        j.deploy_environment = project_environment(j.repo,j.commit)?
         j.merge_verdict = .Some(v.clone())
         // Persist the authorized decision before Git can move the target.
         j.status = "merging"

@@ -4,17 +4,28 @@ pub struct Target { pub version: str, pub environment: str }
 @derive(std.Json)
 priv struct DeploymentConfig { priv installer: str }
 
+priv fn project_environment(repo: str, commit: str) -> str needs { std.sys.Process } fails { GitError, Broken, std.sys.IoError } {
+    let project = read_project(gate_file(repo,commit)? ?? "{}")?
+    if project.deploy is .Some(d) { d.environment.clone() } else { "" }
+}
+
 /// The installer and environment definitions are controlled by the operator.
-pub fn deploy(tools: Tools, state: str, id: str, target: Target, operator: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
-    let (version,environment) = (target.version.clone(),target.environment.clone())
+pub fn deploy(tools: Tools, state: str, id: str, target: Target, operator: str, build: bool = false) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
     let j = load_job(state,id)?
-    if j.id != id || j.status != "merged" || j.merge_verdict is .None || !version_ok(version) || !version_ok(environment) {
-        fail Broken { why: "expected a merged job, version and --environment NAME" }
+    let version = target.version.clone()
+    let environment = if target.environment.is_empty() { j.deploy_environment.clone() } else { target.environment.clone() }
+    if j.id != id || j.status != "merged" || j.merge_verdict is .None || !version_ok(version) {
+        fail Broken { why: "expected a merged job with approval evidence and a valid version" }
     }
+    if !version_ok(environment) { fail Broken { why: "supply --environment NAME or configure deploy.environment in altar.json before merge" } }
     let path = "${tools.policy_path}.deploy.json"
     let raw = std.sys.Fs.read_text(path)?
     let config = std.json.decode<DeploymentConfig>(raw) catch { std.json.Bad { .. } => fail Broken { why: "invalid deployment configuration" } }
     if !config.installer.starts_with("/") { fail Broken { why: "expected an absolute installer path" } }
+    if build {
+        if policy(tools)?.signing_key.is_empty() { fail Broken { why: "building for deployment requires a signing_key" } }
+        let _ = publish(state,id,version,tools)?
+    }
     let cmd = std.sys.command(config.installer)
     cmd.args = ["--deploy",path,environment.clone(),j.repo.clone(),id.clone(),version.clone(),j.commit.clone(),"--bundle","$state/releases/$id/$version"]
     let out = std.sys.Process.run_status(cmd)?
@@ -22,4 +33,5 @@ pub fn deploy(tools: Tools, state: str, id: str, target: Target, operator: str) 
     let reason = "$environment · $version · ${out.stdout.trim()}"
     delivery(state,id,Delivery { outcome: outcome.clone(), reason: reason.clone(), operator: operator.clone(), at: now() })?
     if outcome != "delivered" { fail Broken { why: "$outcome · $reason ${out.stderr.trim()}" } }
+    environment
 }

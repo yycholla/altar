@@ -26,10 +26,16 @@ pub struct Check {
     pub skip: str = "",
 }
 
+/// The repository can suggest an environment defined by the operator.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Deployment { pub environment: str }
+
 /// What `altar.json` adds to the gate's own rules. It can't take anything away from them.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Project {
+    pub deploy: Option<Deployment> = .None,
     pub release: Option<Artifacts> = .None,
     pub prove: Vec<str> = [],
     pub min_proof_percent: u64 = 0,
@@ -49,6 +55,9 @@ pub fn read_project(text: str) -> Project fails { Broken } {
             let place = if field is .Some(name) { ", in \"$name\"" } else { "" }
             fail Broken { why: "$GATE_FILE, line $line$place: expected $expected" }
         },
+    }
+    if p.deploy is .Some(d) && !version_ok(d.environment) {
+        fail Broken { why: "$GATE_FILE: invalid deploy environment" }
     }
     if p.release is .Some(a) { let _ = a.build(p)? }
     for rule in p.boundaries {
