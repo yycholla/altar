@@ -5,7 +5,7 @@ pub struct Changes { pub files: u64, pub added: u64, pub removed: u64 }
 @derive(std.Json)
 pub struct Job {
     pub id: str, pub title: str, pub repo: str, pub status: str, pub outcome: str, pub alive: bool
-    pub ancestor: bool, pub archived: bool, pub path: str, pub task: str, pub planning: bool, pub working: bool, pub given: bool, pub why: str, pub into: str
+    pub family: str, pub ancestor: bool, pub archived: bool, pub path: str, pub task: str, pub planning: bool, pub working: bool, pub given: bool, pub why: str, pub into: str
     pub fails: Vec<str>, pub asks: Vec<str>, pub changes: Option<Changes> = .None
 }
 /// `kind` is one of the desk's events, or `Note` for a word from this page.
@@ -33,7 +33,7 @@ pub struct State {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Msg { Select(u64), Back, Search, Draft, RemoveImage, Send, Project, Archive, Panel(u64) }
+pub enum Msg { Select(u64), Back, Search, Draft, RemoveImage, Send, Project, Revision, Archive, Panel(u64) }
 
 pub fn State.open(_raw: str) -> State { State {} }
 pub fn init(mut _s: State, mut _cmds: web.Cmds<Msg>) {}
@@ -42,6 +42,7 @@ priv fn draft(s: State) -> str { s.drafts.lookup(s.data.id) ?? "" }
 
 pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
     match msg {
+        .Revision => if s.data.jobs.any({ j => j.id == ev.value }) { cmds.port("app",ev.value) },
         .Project => s.project = ev.value.clone(),
         .Archive => s.archived = !s.archived,
         .Panel(i) => cmds.port("actions",PANELS[i]),
@@ -333,7 +334,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 let count: u64 = 0
                 for i in 0..s.data.jobs.len() {
                     let j = s.data.jobs[i]
-                    if j.ancestor || j.archived != s.archived || !s.project.is_empty() && j.path != s.project { continue }
+                    if j.ancestor && s.query.is_empty() || j.archived != s.archived || !s.project.is_empty() && j.path != s.project { continue }
                     if !"${j.repo} ${j.title} ${j.status} ${j.outcome} ${stage(j).name()} ${j.id}".lower().contains(s.query.lower()) { continue }
                     count += 1
                     entry(mut v,j,i,s.data.id == j.id)
@@ -363,6 +364,21 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 }
                 v.div { v =>
                     v.class("tools tabs")
+                    if s.data.jobs.any({ other => other.id != j.id && other.family == j.family }) {
+                        v.el("select") { v =>
+                            v.aria_label("Chat revision")
+                            v.on_input(.Revision)
+                            for other in s.data.jobs {
+                                if other.family != j.family { continue }
+                                v.el("option") { v =>
+                                    v.key(other.id)
+                                    v.attr("value",other.id)
+                                    v.text("${other.id} · ${other.title}")
+                                }
+                            }
+                            v.value_prop(j.id)
+                        }
+                    }
                     control(mut v,4,"Pull request")
                     control(mut v,5,"Changes")
                     control(mut v,6,"Gate")

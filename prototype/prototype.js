@@ -561,6 +561,17 @@ async function poll() {
         given: !!j.given, started: j.started, planning: j.planning,
         working: alive && j.status === 'running' && !j.planning
       }))
+    const byId = new Map(jobs.map(j => [j.id,j]))
+    for (const j of jobs) {
+      const path = new Set()
+      let root = j
+      while (!root.family && byId.has(root.after || root.proposal) && !path.has(root.id)) {
+        path.add(root.id)
+        root = byId.get(root.after || root.proposal)
+      }
+      j.family = root.family || root.id
+      for (const key of path) byId.get(key).family = j.family
+    }
     spent = data.jobs.reduce((sum, { job }) => sum + job.cost_usd, 0)
     if (resumeJob) {
       const next = resumeJob
