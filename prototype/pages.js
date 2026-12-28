@@ -5,6 +5,7 @@ export function createPages({ root, show, classic, resume, build, investigation 
   const editor = document.querySelector('#edit')
   const form = editor.querySelector('form')
   const queue = new Map()
+  const rebases = new Map()
   const seen = new Set(), layout = {split:false}
   const money = n => '$' + Number(n || 0).toFixed(2)
   const heading = { dashboard:'Dashboard', settings:'Settings', review:'Pull request', files:'Changes', gate:'Gate' }
@@ -86,6 +87,7 @@ export function createPages({ root, show, classic, resume, build, investigation 
     function group(title,rows = [],actions = [],note = '',folded = false) {
       page.groups.push({title,rows,actions,note,folded})
     }
+    let snapshot
     function action(title, order, fields = [], note = '') {
       return button(title,() => ask(title,fields, async values => {
         let result
@@ -95,6 +97,9 @@ export function createPages({ root, show, classic, resume, build, investigation 
           throw err
         }
         if (result) throw Error(result)
+        if (order.verb === 'rebase' || order.verb === 'sync') {
+          rebases.set(job,{before:new Set(snapshot.jobs.map(s => s.job.id)),until:Date.now()+60000})
+        }
         if (order.verb === 'queue') queue.clear()
         ctx.reload()
       },note || [order.repo,order.key,order.job,order.text].filter(Boolean).join(' · ')))
@@ -121,23 +126,38 @@ export function createPages({ root, show, classic, resume, build, investigation 
       else if (mode === 'settings') settings(environment,await read('look',{}),scope)
       else {
         const data = await read('look',{gate:job,profile:mode === 'gate' ? job : '',parts:mode === 'files' ? [{id:job,read:Number.MAX_SAFE_INTEGER}] : [],live:mode === 'files'})
+        if (current !== ctx) return
+        snapshot = data
         const j = data.jobs.find(s => s.job.id === job)?.job
         if (!j) throw Error('This job is no longer available.')
+        const pending = rebases.get(job)
+        if (pending) {
+          const next = data.jobs.find(({job:n}) => n.repo === j.repo && n.rebased === job && !pending.before.has(n.id))
+          if (next) {
+            rebases.delete(job)
+            return open(mode,next.job.id)
+          }
+          if (data.said.trim() || Date.now() >= pending.until) {
+            rebases.delete(job)
+            page.error = data.said.trim() || 'No new revision yet. Check the job before retrying.'
+          } else group('Rebasing',[],[],'Waiting for the new revision…')
+        }
+        const rebasing = rebases.has(job)
         page.subtitle = (j.title || j.task.split('\n')[0]) + ' · ' + j.id
         for (const [key,label] of [['review','Overview'],['files','Files'],['gate','Gate']])
           page.tabs.push(button(label,go(key,job),mode === key))
         const newest = !data.jobs.some(s => s.job.after === job)
-        const reviewable = data.can_publish && newest && !data.gating && j.status === 'committed' && j.commit && j.review_round > 0
-        const env = {...environment,data,j,newest,reviewable,layout}
-        if (current === ctx && (data.gating || data.publishing || data.profile.state === 'run' || data.retry.state === 'run' || ['running','judging','merging'].includes(j.status))) {
+        const reviewable = data.can_publish && newest && !data.gating && !rebasing && j.status === 'committed' && j.commit && j.review_round > 0
+        const env = {...environment,data,j,newest,reviewable,layout,rebasing}
+        if (current === ctx && (rebasing || data.gating || data.publishing || data.profile.state === 'run' || data.retry.state === 'run' || ['running','judging','merging'].includes(j.status))) {
           const tick = () => {
             if (current !== ctx) return
             if (document.hidden || editor.open || busy) { liveTimer = setTimeout(tick,2000); return }
             open(mode,job,scope,report,file,offset,true)
           }
-          liveTimer = setTimeout(tick,4000)
+          liveTimer = setTimeout(tick,rebasing ? 1000 : 4000)
         }
-        if (data.can_publish && !data.gating && j.commit && ['merged','committed'].includes(j.status) && !j.forge.repo) {
+        if (!rebasing && data.can_publish && !data.gating && j.commit && ['merged','committed'].includes(j.status) && !j.forge.repo) {
           const merged = j.status === 'merged'
           page.tabs.push(button(merged ? 'Check remote' : 'Check upstream',async () => {
             try {
@@ -259,7 +279,7 @@ function settings({page,group,row,button,action,go},data,repo) {
   ])),admin ? [action('Add project',{verb:'add'},[['text','Absolute folder path']])] : [])
 }
 
-function overview({page,group,row,button,action,go,data,j,newest,reviewable,queue}) {
+function overview({page,group,row,button,action,go,data,j,newest,reviewable,queue,rebasing}) {
   const job = j.id, round = j.review_round
   const reviews = j.reviews.filter(r => r.commit === j.commit && r.round === round)
   const decision = reviews.findLast(r => ['approval','changes'].includes(r.kind))?.kind
@@ -293,7 +313,7 @@ function overview({page,group,row,button,action,go,data,j,newest,reviewable,queu
       'Round '+r.round+' · '+r.commit+'\n'+r.note)]
   }))
   forgeDetails(group,row,j.forge)
-  const mayMerge = data.can_publish && newest && !data.gating && !j.queued && j.status === 'committed' &&
+  const mayMerge = !rebasing && data.can_publish && newest && !data.gating && !j.queued && j.status === 'committed' &&
     j.commit && !j.fails.length && ['pass','ask'].includes(j.outcome) && !outstanding.length &&
     decision !== 'changes' && (!j.forge.repo || j.forge.status === 'open')
   if (mayMerge) {
@@ -350,10 +370,10 @@ function forgeDetails(group,row,forge) {
   ],[],forge.summary)
 }
 
-function gate({group,row,action,button,go,layout,data,j}) {
+function gate({group,row,action,button,go,layout,data,j,rebasing}) {
   const job = j.id
   const report = data.report ? JSON.parse(data.report) : {}
-  const busy = data.gating || ['running','judging','merging'].includes(j.status)
+  const busy = rebasing || data.gating || ['running','judging','merging'].includes(j.status)
   const commands = []
   if (!busy && j.commit && j.status === 'committed') {
     commands.push(action('Run the gate again',{verb:'judge',job}))

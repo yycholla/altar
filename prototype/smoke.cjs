@@ -127,17 +127,20 @@ async function smoke() {
       await panel('Pull request',{open:'a',tab:1,view:0})
       // Exercise native pages without sending a review or changing a real project.
       const orders = []
-      let admin = true
+      let admin = true, rebase = 0, reads = 0
       const mockLook = async route => {
         const request = route.request().postDataJSON()
         if (!request.gate && Object.hasOwn(request,'parts')) return route.continue()
         const response = await route.fetch({headers:{...route.request().headers(),'if-none-match':''}})
         const data = await response.json()
-        if (request.gate === 'a') {
+        if (request.gate === 'a' || request.gate === 'successor') {
           const a = data.jobs.find(s => s.job.id === 'a')
           Object.assign(a.job,{status:'committed',commit:'123abc',review_round:3,outcome:'pass',into:'main'})
           data.patch = 'diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-let café = 1\n+let café = 2\n'
+          data.patch += 'diff --git a/deleted.txt b/deleted.txt\n--- a/deleted.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n'
           data.shades = [{key:'test.txt',old:['b4a8f1'],new:['b4a8f1']}]
+          if (rebase === 1) data.said = 'Rebase failed in fixture'
+          if (rebase === 2 && ++reads > 1) data.jobs.push({job:{...a.job,id:'successor',title:'Rebased draft',rebased:'a',after:'a',commit:'newsha'}})
           a.job.claims = [{function:'parse',status:'proved',detail:'Verified'}]
           data.test_shades = [{key:'broken case',old:[],new:['b4']}]
           data.report = JSON.stringify({ended:20,rules:[{name:'Compiler check',state:'pass'}],
@@ -153,6 +156,7 @@ async function smoke() {
         if (order.verb === 'runtimes') return route.fulfill({json:['b','other'].map((id,i) => ({
           id,title:id,report:{wall_ms:900,timings:[{name:'Build',ms:i ? 100 : 500}]}
         }))})
+        if (order.verb === 'rebase') rebase++
         orders.push(order)
         await route.fulfill({status:200,body:''})
       }
@@ -175,6 +179,12 @@ async function smoke() {
       await p.locator('#edit textarea').fill('Explain this')
       await confirm()
       assert.deepEqual(orders.at(-1),{verb:'comment',job:'a',round:3,key:'test.txt',line:1,text:'Explain this'})
+      const deleted = p.locator('#page .datum').filter({hasText:'deleted.txt'})
+      await deleted.getByText('+0 −1').waitFor()
+      await deleted.getByRole('button',{name:'Open'}).click()
+      await p.getByText('-gone',{exact:true}).waitFor()
+      assert.deepEqual(await p.locator('.source.split.change code').allTextContents(),['-gone',''])
+      assert.equal(await p.getByRole('button',{name:'Comment'}).count(),0)
       await click('Gate')
       await p.getByText('Compiler check',{exact:true}).waitFor()
       await click('Show failures and approvals')
@@ -185,7 +195,16 @@ async function smoke() {
       await click('Rerun failed test')
       await confirm()
       assert.equal(orders.at(-1).verb,'retest')
+      await click('Rebase')
+      await confirm()
+      await p.getByText('Rebase failed in fixture').waitFor()
+      await click('Rebase')
+      await confirm()
+      await p.getByText('Waiting for the new revision…').waitFor()
+      await p.getByText('newsha',{exact:true}).waitFor()
+      await click('‹ Chats')
       admin = false
+      await click('Gate')
       await click('Overview')
       await p.getByText('123abc',{exact:true}).waitFor()
       assert.equal(await p.getByRole('button',{name:'Approve PR'}).count(),0)
