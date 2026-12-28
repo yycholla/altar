@@ -137,3 +137,25 @@ export function runtimeSummary(jobs) {
   })
   return {runs,averages:[...totals].map(([name,t]) => ({name,ms:Math.floor(t.sum/t.count),count:t.count})).sort((a,b) => b.ms-a.ms)}
 }
+
+// The gate writes its rule list in batches. Count only resolved rules from
+// this revision. Individual tests already belong to the test rule.
+export function ritualState({job,alive},gating,report) {
+  const {id,status,outcome,commit} = job
+  const current = !report.commit || report.commit === commit
+  const rules = current ? report.rules || [] : []
+  const completed = rules.filter(r => ['pass','fail','ask','skip'].includes(r.state)).length
+  let ritual = 'idle'
+  if (status === 'merged') ritual = 'merged'
+  else if (gating && current) ritual = 'checking'
+  else if (['running','judging','merging'].includes(status)) {
+    if (!alive) ritual = 'failed'
+    else ritual = status === 'judging' ? 'checking' : 'working'
+  } else if (status === 'committed') {
+    if (outcome === 'pass') ritual = 'passed'
+    if (outcome === 'ask') ritual = 'approval'
+    if (outcome === 'fail') ritual = 'failed'
+  } else if (status === 'proposed') ritual = 'approval'
+  else if (['failed','rejected'].includes(status)) ritual = 'failed'
+  return {job:id,ritual,completed,total:rules.length}
+}

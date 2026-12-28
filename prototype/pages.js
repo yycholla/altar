@@ -128,8 +128,15 @@ export function createPages({ root, show, classic, resume, build, investigation 
         const data = await read('look',{gate:job,profile:mode === 'gate' ? job : '',parts:mode === 'files' ? [{id:job,read:Number.MAX_SAFE_INTEGER}] : [],live:mode === 'files'})
         if (current !== ctx) return
         snapshot = data
-        const j = data.jobs.find(s => s.job.id === job)?.job
+        const entry = data.jobs.find(s => s.job.id === job)
+        const j = entry?.job
         if (!j) throw Error('This job is no longer available.')
+        let gateReport = {}
+        if (data.report && (mode === 'gate' || data.gating)) {
+          try { gateReport = JSON.parse(data.report) }
+          catch { if (mode === 'gate') page.error = 'Gate report unavailable. Refresh to retry.' }
+        }
+        Object.assign(page,ritualState(entry,data.gating,gateReport))
         const pending = rebases.get(job)
         if (pending) {
           const next = data.jobs.find(({job:n}) => n.repo === j.repo && n.rebased === job && !pending.before.has(n.id))
@@ -155,7 +162,7 @@ export function createPages({ root, show, classic, resume, build, investigation 
             if (document.hidden || editor.open || busy) { liveTimer = setTimeout(tick,2000); return }
             open(mode,job,scope,report,file,offset,true)
           }
-          liveTimer = setTimeout(tick,rebasing ? 1000 : 4000)
+          liveTimer = setTimeout(tick,rebasing || (mode === 'gate' && data.gating) ? 1000 : 4000)
         }
         if (!rebasing && data.can_publish && !data.gating && j.commit && ['merged','committed'].includes(j.status) && !j.forge.repo) {
           const merged = j.status === 'merged'
@@ -172,7 +179,7 @@ export function createPages({ root, show, classic, resume, build, investigation 
           }))
         }
         if (mode === 'files') changes(env,file,offset)
-        if (mode === 'gate') gate(env)
+        if (mode === 'gate') gate(env,gateReport)
         if (mode === 'review') overview(env)
       }
     } catch (e) { page.error = e.message }
@@ -370,9 +377,8 @@ function forgeDetails(group,row,forge) {
   ],[],forge.summary)
 }
 
-function gate({group,row,action,button,go,layout,data,j,rebasing}) {
+function gate({group,row,action,button,go,layout,data,j,rebasing},report) {
   const job = j.id
-  const report = data.report ? JSON.parse(data.report) : {}
   const busy = rebasing || data.gating || ['running','judging','merging'].includes(j.status)
   const commands = []
   if (!busy && j.commit && j.status === 'committed') {

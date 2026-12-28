@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {diffRows,highlight,runtimeSummary} from './parity.js'
+import {diffRows,highlight,runtimeSummary,ritualState} from './parity.js'
 
 const context = Array.from({length:299},(_,i) => ({text:' context',number:i+1,tone:''}))
 const changes = [
@@ -44,4 +44,25 @@ test('review comments stay visible inside folded context',() => {
   const rows = diffRows(context,null,true,false,new Set([150]))
   assert.equal(rows.filter(r => r.gap).length,2)
   assert.ok(rows.some(r => r.number === 150))
+})
+
+test('active gate supersedes an earlier verdict and counts resolved rules only',() => {
+  const entry = {job:{id:'a',status:'committed',outcome:'pass',commit:'abc'}}
+  const report = {commit:'abc',rules:['pass','skip','ask','fail','run','wait'].map(state => ({state}))}
+  assert.deepEqual(ritualState(entry,true,report),{job:'a',ritual:'checking',completed:4,total:6})
+  assert.equal(ritualState(entry,false,report).ritual,'passed')
+  report.commit = 'old'
+  assert.deepEqual(ritualState(entry,true,report),{job:'a',ritual:'passed',completed:0,total:0})
+})
+
+test('illustrations distinguish idle, interrupted, approval and merged jobs',() => {
+  const state = (status,outcome='',alive=true) => ritualState({job:{status,outcome},alive},false,{}).ritual
+  assert.equal(state('unchanged'),'idle')
+  assert.equal(state('running'),'working')
+  assert.equal(state('running','',false),'failed')
+  assert.equal(state('judging'),'checking')
+  assert.equal(state('committed','ask'),'approval')
+  assert.equal(state('proposed'),'approval')
+  assert.equal(state('committed','fail'),'failed')
+  assert.equal(state('merged','pass'),'merged')
 })
