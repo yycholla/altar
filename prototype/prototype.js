@@ -228,7 +228,13 @@ function closeDesk() {
   else saved.delete(route)
   if (state && (route.startsWith('chat/') || route.startsWith('new/'))) {
     if (state.open !== initialJob) drafts.delete(initialJob)
-    else if (drafts.has(initialJob)) drafts.get(initialJob).text = state.draft
+    else if (drafts.has(initialJob)) {
+      const draft = drafts.get(initialJob)
+      draft.text = state.draft
+      const keys = ['repo','base','budget','minutes','model','agent','effort','speed']
+      state.settings.slice(0,keys.length).forEach((value,i) => { draft[keys[i]] = value })
+      draft.speed ||= 'normal'
+    }
   }
   workspace.close()
   pane.remove()

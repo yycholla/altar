@@ -68,11 +68,31 @@ async function smoke() {
         await p.waitForFunction(() => !!document.querySelector('iframe').keepDesk())
         const state = await p.evaluate(() => JSON.parse(document.querySelector('iframe').keepDesk()))
         for (const [key,value] of Object.entries(expected)) assert.equal(state[key],value,label + ' ' + key)
+        if (expected.open === '') {
+          await p.evaluate(() => {
+            const pane = document.querySelector('iframe')
+            const state = JSON.parse(pane.keepDesk())
+            state.draft = 'Draft after the build changed'
+            state.settings[1] = 'next-branch'
+            state.settings[2] = '7'
+            sessionStorage.setItem('altar-workspace',JSON.stringify({kept:JSON.stringify(state),caret:[0,0]}))
+            pane.contentWindow.location.reload()
+          })
+          await p.waitForFunction(() => {
+            try { return JSON.parse(document.querySelector('iframe').keepDesk()).draft === 'Draft after the build changed' }
+            catch { return false }
+          })
+        }
         await p.locator('#return').click()
         await p.locator('iframe').waitFor({state:'detached'})
       }
       await p.getByRole('button',{name:'+ New'}).click()
       await panel('Advanced',{open:'',list:false})
+      await p.getByRole('button',{name:'+ New'}).click()
+      assert.equal(await p.locator('[name=base]').inputValue(),'next-branch')
+      assert.equal(await p.locator('[name=budget]').inputValue(),'7')
+      assert.equal(await p.locator('#task textarea').inputValue(),'Draft after the build changed')
+      await p.locator('#cancel').click()
       await panel('Dashboard',{list:false})
       await panel('Settings',{setup:true})
       await panel('Changes',{open:'a',tab:1,view:1})

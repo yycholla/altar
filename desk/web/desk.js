@@ -271,7 +271,7 @@ try {
       // A same-origin Blood Web workspace opens a view, never a pending action.
       const pane = location.pathname === '/workspace.html' && window.frameElement
       if (pane?.deskState) {
-        if (!give('desk_restore', pane.deskState)) throw Error('Could not restore workspace')
+        if (!newer.restore() && !give('desk_restore', pane.deskState)) throw Error('Could not restore workspace')
         pane.keepDesk = () => paste || composing || broken ? '' : text('desk_keep')
       } else newer.restore()
     },

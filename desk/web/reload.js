@@ -38,10 +38,11 @@ export function reloader(build, { keep, restore, field }) {
       return true
     },
     restore() {
-      if (!was?.kept || !restore(was.kept)) return
+      if (!was?.kept || !restore(was.kept)) return false
       const [from, to] = was.caret
       // The text is there after the first frame.
       setTimeout(() => { try { field.setSelectionRange(from, to) } catch {} }, 100)
+      return true
     },
     /// Waits for a build that does start.
     rescue() {
