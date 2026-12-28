@@ -158,6 +158,7 @@ button,select{font-family:inherit}
 .tools{padding:0 10px 8px;justify-content:space-between}
 .tools select{flex:1;min-width:0;background:var(--g17);border:0;height:34px;padding:0 6px;color:var(--g214)}
 .tabs{padding:6px var(--side);justify-content:flex-start;flex-wrap:wrap;border-bottom:1px solid var(--g28)}
+.tabs select{flex:1 1 125px;max-width:310px}
 .tabs button:last-child{margin-left:auto}
 .action{background:var(--g20)}
 .brand button,.workspace-bar button{color:var(--wax)}
@@ -186,6 +187,55 @@ iframe{flex:1;min-height:0;width:100%;border:0}
 #task button[value=run]{background:var(--blood);color:var(--g5)}
 #task [hidden]{display:none}
 @media(max-width:599px){#task input,#task select{font-size:16px}#task fieldset{padding:12px}}
+#page{min-height:0;overflow:auto;scrollbar-width:thin}
+.sheet{width:min(100%,1080px);margin:auto;padding:18px var(--side) 56px}
+.commands{display:flex;flex-wrap:wrap;gap:6px}
+.commands .current{color:var(--wax);box-shadow:inset 0 -2px var(--blood)}
+.group{margin:26px 0}
+.group h2,.group summary{font:18px Cond,monospace;color:var(--wax);padding:10px 0;border-bottom:1px solid var(--g42)}
+.group p,.group>.commands{margin:12px 0}
+.datum{display:grid;grid-template-columns:minmax(120px,32%) minmax(0,1fr) auto;gap:12px;padding:9px 0;align-items:center;border-bottom:1px solid var(--g28);white-space:pre-wrap}
+.datum .commands{justify-content:end}
+.source{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;min-height:24px;font-size:13px}
+.source code{white-space:pre-wrap;font:inherit}
+.source>span{text-align:right;padding-right:10px;color:var(--g170)}
+.source.added{background:#112416;color:#b6e6be}
+.source.removed{background:#321117;color:#ffbabe}
+.source .action{min-height:24px;padding:3px 6px;text-transform:none}
+.evidence{max-height:45vh;overflow:auto;padding:12px}
+.sheet>.classic{margin-top:24px}
+#edit{width:min(520px,96vw);height:fit-content;margin:auto;max-height:90dvh;padding:20px;background:var(--g13);border:1px solid var(--g42)}
+#edit::backdrop{background:#000b}
+#edit fieldset{padding:0;border:none;min-width:0}
+#edit label{display:grid;gap:8px;margin:12px 0}
+#edit p{white-space:pre-wrap;overflow-wrap:anywhere;padding:14px 0;color:var(--wax)}
+#edit textarea,#edit input,#edit select{background:var(--g28);margin:0;color:var(--g249);padding:8px;width:100%;font:inherit}
+#edit textarea{min-height:100px}
+#edit footer{display:flex;justify-content:end;gap:10px}
+#edit [type=submit]{color:var(--wax)}
+@media(max-width:650px){
+.datum{grid-template-columns:minmax(0,1fr);gap:6px}
+.datum .commands{justify-content:start}
+.source{grid-template-columns:34px minmax(0,1fr)}
+.source .commands{grid-column:2}
+.source .action{min-height:38px}
+#edit textarea,#edit input,#edit select{font-size:16px}
+}
+#requirements{margin-top:14px}
+#criteria>div{display:grid;grid-template-columns:minmax(0,1fr) 100px auto;gap:6px;margin-bottom:8px}
+#criteria .argument{grid-column:1/-1}
+#task-title{overflow-wrap:anywhere}
+.source.split{grid-template-columns:minmax(0,1fr) 38px minmax(0,1fr) auto}
+.source.split code{align-self:stretch;padding:3px 6px}
+.source.change code:first-child{background:#321117;color:#ffbabe}
+.source.change code:last-of-type{background:#112416;color:#b6e6be}
+@media(max-width:650px){
+.source.split{grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr)}
+.source.split .commands{grid-column:3}
+}
+#task-photo:not([hidden]){display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}
+#task-photo input{max-width:260px}
+#task-photo canvas{max-height:110px;width:auto}
 </style>
 <div id="app"></div>
 <dialog id="task" aria-labelledby="task-title">
@@ -208,13 +258,28 @@ iframe{flex:1;min-height:0;width:100%;border:0}
         <label>Budget ($)<input name="budget" required inputmode="decimal"></label>
         <label>Minutes<input name="minutes" required inputmode="numeric"></label>
       </div>
+      <div id="task-photo"><input type="file" accept="image/png" aria-label="Attach task PNG"><button type="button" class="action" hidden>Remove image</button><chat-photo role="img" aria-label="Task attachment"></chat-photo></div>
+      <div id="requirements">
+        <div id="criteria"></div>
+        <button type="button" class="action" id="criterion">+ Criterion</button>
+        <label id="reviewer-label" hidden>Reviewer<select id="reviewer"><option value="">Same agent</option><option>claude</option><option>pi</option></select></label>
+      </div>
       <p class="notice" role="alert"></p>
       <footer>
-        <button type="button" class="action" id="advanced">Advanced</button>
+        <button type="button" class="action" id="reject" hidden>Reject proposal</button>
+        <button type="button" class="action" id="advanced">Classic editor</button>
         <button type="submit" class="action" value="propose">Propose criteria</button>
         <button type="submit" class="action" value="run">Start task</button>
       </footer>
     </fieldset>
+  </form>
+</dialog>
+<dialog id="edit" aria-labelledby="edit-title">
+  <form>
+    <h2 id="edit-title"></h2>
+    <p role="alert"></p>
+    <fieldset></fieldset>
+    <footer><button type="button" class="action">Cancel</button><button type="submit" class="action">Confirm</button></footer>
   </form>
 </dialog>
 <dialog id="workspace" aria-labelledby="panel-title">
