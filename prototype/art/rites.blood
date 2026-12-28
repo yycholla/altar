@@ -1,167 +1,393 @@
 namespace desk
 
 // Scenes that only the Blood Web page shows. They stand on the solids of `src/art`, so they share
-// the dot screen, the lights and the people of the classic desk. `art.mjs` puts them in the page.
+// the dot screen, the lights and the people of the classic desk.
+//
+// The page carries this module and asks for each part of a scene on its own: the ground, the moon,
+// each person, the doors. `rites.js` lays the parts over each other and moves them. A part is always
+// drawn in the place it has in the whole scene, so nothing has to be aligned there.
 
-priv const RITES: u64 = 16
+@derive(Copy, Eq)
+priv enum Scene { Procession, Vigil, Altar, Relics, Gate, Scripture, Offering, Shrine, Plea, Gateway, Moonrise, Broken, Snuffed, Slab, Tapers, Seal, Skull }
 
-/// The size of scene `n`, as width and height. `art.mjs` repeats the order.
-priv fn rite_box(n: u64) -> (u64,u64) {
+/// In the order of `SCENES` in rites.js.
+priv const SCENES: [Scene; 17] = [.Procession, .Vigil, .Altar, .Relics, .Gate, .Scripture, .Offering, .Shrine, .Plea, .Gateway, .Moonrise, .Broken, .Snuffed, .Slab, .Tapers, .Seal, .Skull]
+
+/// What a scene is made of. The rest are its people, from `FOLK` on.
+priv const BASE: u64 = 0
+priv const MOON: u64 = 1
+priv const DOORS: u64 = 2
+priv const DAGGER: u64 = 3
+priv const STAR: u64 = 4
+priv const RING: u64 = 5
+priv const FOLK: u64 = 10
+
+/// Someone in a robe: where they stand, how large, which way they look and how their cloth falls.
+@derive(Copy)
+priv struct Soul { priv x: f32, priv y: f32 = 0.0, priv d: f32, priv z: f32, priv face: f32, priv seed: u64 }
+
+@derive(Copy)
+priv struct Wick { priv x: f32, priv y: f32, priv d: f32, priv tall: f32 }
+
+priv fn box_of(n: Scene) -> (u64,u64) {
     match n {
-        0 => (640,150)
-        1 => (1200,620)
-        2 | 3 | 4 | 5 | 6 | 7 => (1240,240)
-        8 => (900,58)
-        9 | 10 => (120,92)
-        11 => (640,46)
-        12 => (300,300)
-        13 => (150,130)
-        14 => (900,190)
-        _ => (260,34)
+        .Procession => (640,150), .Vigil => (1200,620), .Altar | .Relics | .Gate | .Scripture => (1240,240), .Offering => (900,190), .Shrine => (630,300)
+        .Plea | .Gateway | .Moonrise | .Broken | .Snuffed => (224,160), .Slab => (900,58), .Tapers => (120,92), .Seal => (240,240), .Skull => (150,130)
     }
 }
 
-priv fn rite_pixels(n: u64) -> Vec<u8> {
+priv fn eye_of(n: Scene) -> Eye {
     match n {
-        0 => procession()
-        1 => vigil()
-        2 => congregation()
-        3 => relics()
-        4 => threshold(0.45,false)
-        5 => scripture()
-        6 => threshold(0.0,false)
-        7 => threshold(1.0,true)
-        8 => slab()
-        9 => tapers(true)
-        10 => tapers(false)
-        11 => gush(640,46,3)
-        12 => circle()
-        13 => skull()
-        14 => offering()
-        _ => gush(260,34,11)
+        .Procession => Eye { x: 320.0, y: 126.0, zoom: 1.0, pitch: 0.16, away: 900.0 }
+        .Vigil => Eye { x: 560.0, y: 520.0, zoom: 1.3, pitch: 0.14, away: 760.0 }
+        .Altar => Eye { x: 620.0, y: 184.0, zoom: 1.12 }
+        .Relics => Eye { x: 620.0, y: 186.0, zoom: 1.26, pitch: 0.24, away: 700.0 }
+        .Gate => Eye { x: 620.0, y: 192.0, zoom: 1.27, pitch: 0.22 }
+        .Scripture => Eye { x: 620.0, y: 178.0, zoom: 1.4, pitch: 0.34, away: 700.0 }
+        .Offering => Eye { x: 450.0, y: 158.0, zoom: 1.12 }
+        .Shrine => shrine_eye(300.0)
+        .Plea => Eye { x: 118.0, y: 136.0, zoom: 0.9 }
+        .Gateway => Eye { x: 112.0, y: 146.0, zoom: 1.0, pitch: 0.2 }
+        .Moonrise => plate_eye(.Moonrise)
+        .Broken => plate_eye(.Broken)
+        .Snuffed => plate_eye(.Snuffed)
+        .Slab => Eye { x: 450.0, y: 10.0, zoom: 1.0, pitch: 0.12, away: 4000.0 }
+        .Tapers => Eye { x: 60.0, y: 88.0, zoom: 1.32, pitch: 0.1, away: 900.0 }
+        .Seal => Eye { x: 120.0, y: 120.0, zoom: 1.0, pitch: 1.5707963, away: 100000.0 }
+        .Skull => Eye { x: 75.0, y: 118.0, zoom: 1.36, pitch: 0.0 }
     }
 }
+
+priv fn dusk(power: f32) -> Lamp { Lamp { at: spot(-420.0,300.0,-120.0), power, reach: 4000.0 } }
+
+priv fn lamps_of(n: Scene, open: f32) -> Vec<Lamp> {
+    match n {
+        .Procession => {
+            let lamps: Vec<Lamp> = [dusk(0.3)]
+            for i in 0..5 { lamps.push(Lamp { at: spot(-262.0+122.0*i.to_f32(),50.0,-34.0), power: 1.0, reach: 34.0 }) }
+            move lamps
+        }
+        .Vigil => [dusk(0.34),Lamp { at: spot(250.0,220.0,260.0), power: 1.5, reach: 210.0, red: true },Lamp { at: spot(-90.0,40.0,-70.0), power: 0.9, reach: 50.0 },Lamp { at: spot(330.0,40.0,-70.0), power: 0.9, reach: 50.0 }]
+        .Relics => [dusk(0.45),Lamp { at: spot(-250.0,96.0,-60.0), power: 1.1, reach: 80.0 },Lamp { at: spot(60.0,110.0,-70.0), power: 0.9, reach: 80.0 },Lamp { at: spot(300.0,96.0,-60.0), power: 1.0, reach: 80.0 },Lamp { at: spot(20.0,160.0,90.0), power: 1.1, reach: 110.0, red: true }]
+        .Scripture => [dusk(0.4),Lamp { at: spot(-120.0,90.0,-60.0), power: 1.1, reach: 70.0 },Lamp { at: spot(120.0,90.0,-60.0), power: 0.9, reach: 70.0 },Lamp { at: spot(0.0,130.0,70.0), power: 1.0, reach: 90.0, red: true }]
+        .Gate => {
+            let lamps = gate_lamps(open)
+            lamps.push(Lamp { at: spot(-230.0,60.0,-70.0), power: 0.8, reach: 60.0 })
+            lamps.push(Lamp { at: spot(230.0,60.0,-70.0), power: 0.7, reach: 60.0 })
+            move lamps
+        }
+        .Gateway => gate_lamps(open)
+        .Slab => [dusk(0.42),Lamp { at: spot(-395.0,50.0,-70.0), power: 1.0, reach: 70.0 },Lamp { at: spot(395.0,50.0,-70.0), power: 0.9, reach: 70.0 },Lamp { at: spot(0.0,30.0,-90.0), power: 0.7, reach: 90.0 }]
+        .Tapers => [dusk(0.5),Lamp { at: spot(0.0,58.0,-34.0), power: 0.5, reach: 40.0 }]
+        .Seal => []
+        .Skull => [Lamp { at: spot(-260.0,300.0,-240.0), power: 0.85, reach: 4000.0 }]
+        _ => altar_lamps()
+    }
+}
+
+/// How far from its sides a scene fades out.
+priv fn fade_of(n: Scene) -> f32 {
+    match n { .Vigil | .Relics | .Gate | .Scripture => 150.0, .Altar => 130.0, .Offering => 90.0, .Shrine => 44.0, .Procession => 36.0, _ => 0.0 }
+}
+
+/// Where the moon hangs, and how large it is.
+priv fn moon_of(n: Scene) -> (f32,f32,f32) {
+    match n {
+        .Vigil => (850.0,230.0,205.0), .Altar => (620.0,92.0,88.0), .Offering => (450.0,82.0,80.0), .Shrine => (315.0,108.0,100.0)
+        .Plea => (118.0,62.0,52.0), .Moonrise => (112.0,66.0,54.0), _ => (0.0,0.0,0.0)
+    }
+}
+
+priv fn folk(n: Scene) -> Vec<Soul> {
+    let out: Vec<Soul> = []
+    match n {
+        .Procession => for i in 0..9 { out.push(Soul { x: -280.0+61.0*i.to_f32()+7.0*chance(i,2,9), d: 6.0*chance(i,5,3), z: 1.25+0.13*chance(i,1,6), face: 1.0, seed: i+2 }) }
+        .Vigil => for (x,d,z,face,seed) in [(-120.0f32,30.0f32,1.5f32,1.0f32,2u64),(-60.0,70.0,1.4,1.0,5),(0.0,96.0,1.3,1.0,3),(180.0,100.0,1.3,-1.0,8),(240.0,74.0,1.4,-1.0,9),(306.0,32.0,1.55,-1.0,4)] { out.push(Soul { x, d, z, face, seed }) }
+        .Altar | .Offering => for i in 0..(if n == .Altar { 6u64 } else { 5 }) {
+            let f = i.to_f32()
+            out.push(Soul { x: -132.0-44.0*f, d: 26.0-22.0*(i%2).to_f32()-6.0*f, z: 1.22+0.08*chance(i,4,2), face: 1.0, seed: i+2 })
+            out.push(Soul { x: 134.0+45.0*f, d: 24.0-20.0*(i%2).to_f32()-6.0*f, z: 1.22+0.08*chance(i,9,2), face: -1.0, seed: i+21 })
+        }
+        .Gate => for i in 0..4 {
+            let f = i.to_f32()
+            out.push(Soul { x: -124.0-46.0*f, d: -10.0-14.0*(i%2).to_f32(), z: 1.24+0.07*chance(i,3,4), face: 1.0, seed: i+2 })
+            out.push(Soul { x: 126.0+45.0*f, d: -12.0-14.0*(i%2).to_f32(), z: 1.24+0.07*chance(i,6,4), face: -1.0, seed: i+31 })
+        }
+        .Scripture => for (x,face,z,seed) in [(-235.0f32,1.0f32,2.0f32,2u64),(238.0,-1.0,2.0,3),(-300.0,1.0,1.85,5),(304.0,-1.0,1.9,8)] { out.push(Soul { x, y: -46.0, d: 20.0, z, face, seed }) }
+        .Shrine => for (x,d,z,face,seed) in [(-128.0f32,20.0f32,1.25f32,1.0f32,2u64),(132.0,22.0,1.2,-1.0,3),(-168.0,-26.0,1.35,1.0,5),(171.0,-24.0,1.4,-1.0,8)] { out.push(Soul { x, d, z, face, seed }) }
+        .Moonrise => for (x,d,face,seed) in [(-26.0f32,-4.0f32,1.0f32,2u64),(27.0,-4.0,-1.0,3),(0.0,-14.0,0.2,5)] { out.push(Soul { x, d, z: 1.1, face, seed }) }
+        _ => {}
+    }
+    move out
+}
+
+priv fn wicks(n: Scene) -> Vec<Wick> {
+    let out: Vec<Wick> = []
+    match n {
+        .Vigil => for (x,d,tall) in [(-96.0f32,-60.0f32,22.0f32),(-82.0,-76.0,14.0),(322.0,-62.0,26.0),(338.0,-74.0,15.0)] { out.push(Wick { x, y: 0.0, d, tall }) }
+        .Altar | .Offering | .Shrine => for (x,y,d,tall) in CANDLES { out.push(Wick { x, y, d, tall }) }
+        .Plea => for i in 0..9 { if i != 6 { let (x,y,d,tall) = CANDLES[i]; out.push(Wick { x, y, d, tall }) } }
+        .Relics => for (x,d,tall) in [(-292.0f32,2.0f32,46.0f32),(-276.0,-14.0,26.0),(-308.0,-14.0,18.0),(-142.0,8.0,34.0),(-28.0,10.0,22.0),(78.0,6.0,40.0),(92.0,-10.0,20.0),(262.0,4.0,50.0),(280.0,-10.0,30.0),(298.0,2.0,16.0)] { out.push(Wick { x, y: 0.0, d, tall }) }
+        .Gate => for (x,d,tall) in [(-78.0f32,-40.0f32,20.0f32),(-88.0,-28.0,12.0),(-69.0,-50.0,10.0),(78.0,-40.0,16.0),(89.0,-30.0,22.0),(68.0,-52.0,9.0),(-226.0,-40.0,24.0),(-238.0,-52.0,13.0),(228.0,-42.0,20.0)] { out.push(Wick { x, y: 0.0, d, tall }) }
+        .Gateway => for (x,d,tall) in [(-88.0f32,-20.0f32,24.0f32),(-97.0,-32.0,13.0),(88.0,-20.0,17.0),(97.0,-30.0,28.0)] { out.push(Wick { x, y: 0.0, d, tall }) }
+        .Scripture => for (x,d,tall) in [(-150.0f32,0.0f32,44.0f32),(-134.0,-16.0,24.0),(-166.0,-18.0,15.0),(148.0,2.0,36.0),(164.0,-14.0,50.0),(134.0,-20.0,16.0)] { out.push(Wick { x, y: 0.0, d, tall }) }
+        .Snuffed => for (x,d,tall) in [(-40.0f32,2.0f32,30.0f32),(-20.0,-8.0,18.0),(0.0,4.0,46.0),(22.0,-9.0,25.0),(42.0,1.0,13.0)] { out.push(Wick { x, y: 17.0, d, tall }) }
+        .Tapers => for (x,d,tall) in [(-31.0f32,0.0f32,14.0f32),(-19.0,-6.0,27.0),(-6.0,2.0,42.0),(6.0,-9.0,18.0),(17.0,1.0,32.0),(29.0,-5.0,10.0)] { out.push(Wick { x, y: 0.0, d, tall }) }
+        _ => {}
+    }
+    move out
+}
+
+/// A candle without its flame, which `rites.js` draws.
+priv fn stick(mut s: Slate, w: Wick, r: f32) {
+    lathe(mut s,spot(w.x,w.y,w.d),[(0.0,r*1.7),(1.5,r*1.1),(w.tall*0.7,r),(w.tall,r*0.9)],6,Shape { rough: 0.25, seed: w.tall.to_u64()+3 },Stuff { tone: 0.85, glow: 0.14 })
+}
+
+/// A person of the classic desk who can move. They bow by `bow`, sway to the side by `sway` and
+/// raise their hands by `lift`, each up to 1.
+priv fn acolyte(mut s: Slate, who: Soul, bow: f32, sway: f32, lift: f32) {
+    let (z,face,seed) = (who.z,who.face,who.seed)
+    let at = spot(who.x,who.y,who.d)
+    let cloth = Stuff { tone: 0.62 }
+    let tip = face*0.03+face*bow*0.2+sway*0.07
+    lathe(mut s,at,[(0.0,12.0*z),(12.0*z,9.4*z),(30.0*z,7.8*z),((39.0-3.0*bow)*z,8.2*z),((44.0-5.0*bow)*z,3.6*z)],7,Shape { rough: 1.1*z, seed, lean: tip },cloth)
+    let hx = at.x+face*(6.0+5.0*bow+3.0*lift)*z+sway*2.0*z
+    lathe(mut s,spot(hx,at.y+(25.0-6.0*bow+13.0*lift)*z,at.z-3.0*z),[(0.0,3.4*z),(4.0*z,4.4*z),((9.0+5.0*lift)*z,3.0*z)],5,Shape { rough: 0.5*z, seed: seed+3, wide: 1.5 },cloth)
+    // The head follows the shoulders, and sinks as they bow.
+    let (dx,dy) = ((face*12.0*bow+sway*3.2)*z,0.0-13.0*bow*z+1.5*lift*z)
+    if std.f32.abs(face) > 0.5 {
+        let (fx,fy,fz) = (at.x+dx+face*5.4*z,at.y+dy+49.0*z,at.z-7.2*z)
+        fan(mut s,[spot(fx-face*3.4*z,fy-4.5*z,fz-0.6*z),spot(fx-face*4.4*z,fy+2.0*z,fz-0.6*z),spot(fx-face*2.0*z,fy+6.5*z,fz),spot(fx+face*1.4*z,fy+3.0*z,fz+2.0*z),spot(fx+face*1.0*z,fy-4.0*z,fz+2.0*z)],Stuff { tone: 0.0 })
+        if bow < 0.6 { fan(mut s,[spot(fx-face*2.6*z,fy+0.2*z,fz-1.4*z),spot(fx-face*2.4*z,fy+1.9*z,fz-1.4*z),spot(fx,fy+0.9*z,fz-1.4*z),spot(fx-face*0.4*z,fy-0.6*z,fz-1.4*z)],Stuff { tone: 0.0, glow: 1.0, red: true }) }
+    }
+    lathe(mut s,spot(at.x+dx+face*1.5*z,at.y+dy+41.0*z,at.z),[(0.0,5.4*z),(6.0*z,7.0*z),(12.0*z,5.6*z),(18.0*z,0.6*z)],6,Shape { rough: 0.6*z, seed: seed+5, lean: face*(0.5*bow-0.12)+sway*0.06 },cloth)
+}
+
+/// Still, swaying left and right, hands raised, and three steps of a bow.
+priv fn pose(mut s: Slate, who: Soul, n: u64) {
+    let (bow,sway,lift): (f32,f32,f32) = match n { 1 => (0.0,-1.0,0.25), 2 => (0.0,1.0,0.25), 3 => (0.0,0.0,1.0), 4 => (0.35,0.0,0.0), 5 => (0.7,0.0,0.0), 6 => (1.0,0.0,0.0), _ => (0.0,0.0,0.0) }
+    acolyte(mut s,who,bow,sway,lift)
+}
+
+priv fn stones(mut s: Slate, all: Vec<(f32,f32,f32,f32,f32,u64)>) { for (x,d,wide,tall,lean,seed) in all { monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed) } }
+
+/// The ground of a scene and what never moves on it.
+priv fn base(mut s: Slate, n: Scene) {
+    match n {
+        .Procession => ground(mut s,760.0,-70.0,70.0,12)
+        .Vigil => {
+            ground(mut s,1040.0,-160.0,240.0,5)
+            stones(mut s,[(-400.0,120.0,56.0,210.0,0.05,2),(-300.0,190.0,46.0,170.0,-0.04,3),(-205.0,215.0,40.0,190.0,0.03,7),(70.0,190.0,46.0,205.0,-0.03,4),(390.0,150.0,54.0,235.0,-0.05,6),(480.0,70.0,60.0,180.0,0.05,8)])
+            brick(mut s,spot(-252.0,170.0,200.0),150.0,24.0,40.0,0.96,Shape { rough: 3.0, seed: 19 },stone())
+        }
+        .Altar | .Offering | .Shrine => {
+            if n == .Offering { ground(mut s,760.0,-120.0,150.0,3) } else { ground(mut s,if n == .Altar { 980.0 } else { 640.0 },-150.0,190.0,3) }
+            sigil(mut s,-4.0,116.0)
+            if n != .Offering { stones(mut s,[(-208.0,130.0,30.0,112.0,0.04,2),(-128.0,165.0,26.0,92.0,-0.03,3),(134.0,165.0,28.0,98.0,0.05,4),(212.0,130.0,31.0,118.0,-0.05,6)]) }
+            if n == .Altar { stones(mut s,[(-318.0,150.0,36.0,130.0,-0.04,9),(-402.0,90.0,34.0,96.0,0.06,12),(322.0,150.0,34.0,122.0,0.05,14),(410.0,96.0,36.0,104.0,-0.06,16)]) }
+            altar(mut s,spot(0.0,0.0,0.0),true)
+        }
+        .Plea => altar(mut s,spot(0.0,0.0,0.0),true)
+        .Relics => {
+            bench(mut s,-400.0,16,50.0,-46.0,0.0,46.0,31)
+            skeleton(mut s,spot(-205.0,2.0,-4.0),1.15)
+            chalice(mut s,spot(-88.0,0.0,-4.0),1.45)
+            dagger(mut s,spot(24.0,-4.0,0.0),2.3)
+            book(mut s,spot(166.0,0.0,-4.0),1.0)
+        }
+        .Scripture => { bench(mut s,-190.0,8,47.5,-50.0,0.0,46.0,77); book(mut s,spot(0.0,0.0,-6.0),1.9) }
+        .Gate => {
+            ground(mut s,940.0,-120.0,170.0,8)
+            stones(mut s,[(-140.0,96.0,30.0,116.0,-0.04,7),(-212.0,60.0,36.0,100.0,0.05,2),(-296.0,110.0,38.0,132.0,-0.05,9),(146.0,92.0,32.0,108.0,0.05,4),(222.0,54.0,36.0,92.0,-0.06,6),(306.0,104.0,38.0,126.0,0.05,12)])
+        }
+        .Moonrise => {
+            lathe(mut s,spot(0.0,-4.0,14.0),[(0.0,102.0),(4.0,99.0)],9,Shape { deep: 0.48, rough: 1.4, seed: 5 },Stuff { tone: 0.6 })
+            for (x,d,wide,tall,lean,seed) in [(-88.0f32,10.0f32,24.0f32,58.0f32,0.05f32,2u64),(-50.0,44.0,20.0,70.0,-0.03,3),(52.0,44.0,21.0,66.0,0.05,4),(90.0,8.0,25.0,50.0,-0.07,6)] { monolith(mut s,spot(x,0.0,d),wide,tall,lean,seed) }
+        }
+        .Snuffed => lathe(mut s,spot(0.0,0.0,0.0),[(0.0,70.0),(5.0,74.0),(14.0,74.0),(17.0,70.0)],8,Shape { turn: 0.3927, deep: 0.46, rough: 0.8, seed: 21 },stone())
+        .Slab => slab(mut s)
+        .Skull => { skeleton(mut s,spot(0.0,0.0,0.0),1.0); drip(mut s,-3.0,3.0,-22.0,2.4,3.0) }
+        _ => {}
+    }
+    for w in wicks(n) { stick(mut s,w,match n { .Tapers => 3.6, .Snuffed => 5.4, .Relics | .Scripture => 2.8, _ => 2.5 }) }
+}
+
+/// The front of the altar, below the message. It is as wide as the widest chat, and a narrower one
+/// shows its middle.
+priv fn slab(mut s: Slate) {
+    for i in 0..15 {
+        let x = -450.0+60.0*(i.to_f32()+0.5)
+        brick(mut s,spot(x,-22.0,0.0),60.0,20.0,40.0,1.0,Shape { rough: 1.3, seed: 5+i*7 },Stuff { tone: 0.95 })
+    }
+    for i in 0..13 {
+        let x = -402.0+62.0*(i.to_f32()+0.5)
+        brick(mut s,spot(x,-60.0,8.0),62.0,38.0,38.0,1.03,Shape { rough: 1.6, seed: 9+i*5 },Stuff { tone: 0.55 })
+    }
+    for (x,wide,low) in [(-262.0f32,5.0f32,17.0f32),(-250.0,8.0,30.0),(-236.0,4.0,9.0),(-62.0,4.0,12.0),(-49.0,9.0,33.0),(-36.0,5.0,20.0),(-28.0,3.0,7.0),(124.0,7.0,25.0),(136.0,4.0,12.0),(300.0,5.0,14.0),(311.0,8.0,32.0),(322.0,3.6,18.0)] { drip(mut s,x,0.0,-24.0,wide,low) }
+}
+
+/// The moon as the shadow crosses it, from `gone` 0 to 1. What is left is a thin ring of fire.
+priv fn eclipse(mut s: Slate, x: f32, y: f32, r: f32, gone: f32) {
+    moon(mut s,x,y,r)
+    if gone <= 0.0 { return }
+    let (cx,cy) = (x+r*2.1*(1.0-gone),y-r*0.5*(1.0-gone))
+    let wide = r*(0.93+0.03*(1.0-gone))
+    for j in 0..s.h {
+        for i in 0..s.w {
+            let at = j*s.w+i
+            let (u,v) = (i.to_f32()-x,j.to_f32()-y)
+            let (p,q) = (i.to_f32()-cx,j.to_f32()-cy)
+            let far = std.f32.sqrt(u*u+v*v)/r
+            if s.light[at] >= 0.0 && p*p+q*q < wide*wide { s.light[at] = 0.0 }
+            // The fire around it grows as the light goes, and reaches out in uneven tongues.
+            if gone > 0.6 && far > 0.94 && far < 1.3 {
+                let turn = std.f32.atan2(v,u)
+                let reach = 0.05+0.05*std.f32.sin(turn*7.0+1.0)*std.f32.sin(turn*3.0)
+                let fire = (gone-0.6)*2.5*(if far < 1.0 { 1.0f32 } else { std.f32.exp((1.0-far)/reach) })
+                if fire > 0.05 { s.light[at] = std.num.max(s.light[at],fire*0.95); s.red[at] = true; s.depth[at] = 90000.0 }
+            }
+        }
+    }
+}
+
+/// The star of the circle with its seven signs, turned by `turn` of a seventh. After a seventh it
+/// looks the same again, so a few pictures are enough for a whole turn.
+priv fn star(mut s: Slate, turn: f32) {
+    let line = gore(0.85)
+    let off = turn/7.0
+    for i in 0..63 { strip(mut s,clock(i.to_f32()/63.0,90.0),clock((i+1).to_f32()/63.0,90.0),2.6,line) }
+    for i in 0..28 { strip(mut s,clock(i.to_f32()/28.0,36.0),clock((i+1).to_f32()/28.0,36.0),1.8,line) }
+    for i in 0..7 { strip(mut s,clock(off+i.to_f32()/7.0,90.0),clock(off+(i+3).to_f32()/7.0,90.0),2.8,line) }
+}
+
+/// The band around the star: a part for each of `total` checks, bright once it is done. Without a
+/// total it is whole, and has the signs of the circle in it.
+priv fn band(mut s: Slate, turn: f32, done: u64, total: u64) {
+    if total == 0 {
+        let line = gore(0.85)
+        for i in 0..63 { strip(mut s,clock(i.to_f32()/63.0,116.0),clock((i+1).to_f32()/63.0,116.0),4.0,line) }
+        for i in 0..21 {
+            let p = (i.to_f32()+0.5)/21.0-turn/7.0
+            strip(mut s,clock(p,97.0),clock(p,110.0),2.4,line)
+            if i%3 != 1 { strip(mut s,clock(p-0.013,108.0),clock(p+0.013,101.0),2.2,line) }
+            if i%3 != 0 { strip(mut s,clock(p-0.013,98.5),clock(p+0.013,98.5),2.2,line) }
+        }
+        return
+    }
+    let gap = std.num.min(0.006,0.2/total.to_f32())
+    for i in 0..total {
+        let (a,b) = (i.to_f32()/total.to_f32()+gap,(i+1).to_f32()/total.to_f32()-gap)
+        let n = std.num.max(1u64,126/total)
+        for k in 0..n {
+            let (p,q) = (a+(b-a)*k.to_f32()/n.to_f32(),a+(b-a)*(k+1).to_f32()/n.to_f32())
+            if i < done { strip(mut s,clock(p,106.0),clock(q,106.0),16.0,gore(1.0)) }
+            else { strip(mut s,clock(p,113.0),clock(q,113.0),2.0,gore(0.34)); strip(mut s,clock(p,99.0),clock(q,99.0),2.0,gore(0.34)) }
+        }
+    }
+}
+
+/// Part `part` of a scene, in the state `state`. The band also takes what is done and of how many.
+priv fn part_pixels(n: Scene, part: u64, state: u64, done: u64, total: u64) -> Vec<u8> {
+    let (w,h) = box_of(n)
+    let open = if part == DOORS { state.to_f32()/8.0 } else { 0.0f32 }
+    if n == .Broken && part == BASE { return plate_pixels(.Broken) }
+    let s = slate(w,h,eye_of(n),lamps_of(n,open))
+    let people = folk(n)
+    let (mx,my,mr) = moon_of(n)
+    if part == BASE { base(mut s,n) }
+    else if part == MOON && mr > 0.0 { eclipse(mut s,mx,my,mr,state.to_f32()/12.0) }
+    else if part == DOORS && (n == .Gate || n == .Gateway) { gate_stones(mut s,spot(0.0,0.0,if n == .Gate { 10.0 } else { 0.0 }),open) }
+    else if part == DAGGER && mr > 0.0 && n != .Vigil && n != .Moonrise { dagger(mut s,spot(1.0,66.0,-1.0),1.25) }
+    else if part == STAR && n == .Seal { star(mut s,state.to_f32()/12.0) }
+    else if part == RING && n == .Seal { band(mut s,state.to_f32()/12.0,done,total) }
+    else if part >= FOLK && part-FOLK < people.len() { pose(mut s,people[part-FOLK],state) }
+    // Whoever walks past an edge must not fade where they came from.
+    let pixels = develop(s,if part == BASE && w > 300 { 61 } else { 0 },if n == .Procession && part != BASE { 0.0 } else { fade_of(n) },n != .Seal)
+    // The moon stands before the stars, though it is laid under the ground.
+    if part == BASE && mr > 0.0 {
+        for y in 0..h {
+            for x in 0..w {
+                let (u,v) = (x.to_f32()-mx,y.to_f32()-my)
+                if s.light[y*w+x] < 0.0 && u*u+v*v < (mr+8.0)*(mr+8.0) { pixels[(y*w+x)*4+3] = 0; pixels[(y*w+x)*4] = 0; pixels[(y*w+x)*4+1] = 0; pixels[(y*w+x)*4+2] = 0 }
+            }
+        }
+    }
+    if part != BASE && n != .Seal && part != MOON { outline(mut pixels,s) }
+    move pixels
+}
+
+/// A dark rim outside of a part, so that it stands apart from what is behind it.
+priv fn outline(mut pixels: Vec<u8>, s: Slate) {
+    for y in 1..s.h-1 {
+        for x in 1..s.w-1 {
+            let at = y*s.w+x
+            if s.light[at] >= 0.0 { continue }
+            if s.light[at-1] >= 0.0 || s.light[at+1] >= 0.0 || s.light[at-s.w] >= 0.0 || s.light[at+s.w] >= 0.0 { put(mut pixels,at,9,false) }
+        }
+    }
+}
+
+priv fn scene_at(n: u32) -> Option<Scene> { if n.to_u64() < SCENES.len() { .Some(SCENES[n.to_u64()]) } else { .None } }
 
 @export("rite_size")
 pub fn rite_size(n: u32) -> u32 {
-    if n.to_u64() >= RITES { return 0 }
-    let (w,h) = rite_box(n.to_u64())
+    let .Some(scene) = scene_at(n) else { return 0 }
+    let (w,h) = box_of(scene)
     (w*65536+h).to_u32()
 }
 
 @export("rite")
-pub fn rite(n: u32, mut out: [u8]) -> u32 {
-    if n.to_u64() >= RITES { return 0 }
-    let pixels = rite_pixels(n.to_u64())
+pub fn rite(n: u32, part: u32, state: u32, done: u32, total: u32, mut out: [u8]) -> u32 {
+    let .Some(scene) = scene_at(n) else { return 0 }
+    let pixels = part_pixels(scene,part.to_u64(),state.to_u64(),done.to_u64(),total.to_u64())
     if out.len() < pixels.len() { return 0 }
     for i in 0..pixels.len() { out[i] = pixels[i] }
     pixels.len().to_u32()
 }
 
+/// Where something is in a picture: the top of candle `i` (0), the head (1) or foot (2) of person
+/// `i`, the place the blood runs to (3), the eye of the gate (4), the point of the dagger (5), or
+/// the middle of the moon (6). The answer holds x, y and the size of a point there, or is 0.
+@export("rite_mark")
+pub fn rite_mark(n: u32, kind: u32, i: u32) -> u32 {
+    let .Some(scene) = scene_at(n) else { return 0 }
+    let e = eye_of(scene)
+    let k = i.to_u64()
+    if kind == 0 {
+        let all = wicks(scene)
+        if k >= all.len() { return 0 }
+        return mark(e,spot(all[k].x,all[k].y+all[k].tall+0.8,all[k].d))
+    }
+    if kind < 3 {
+        let all = folk(scene)
+        if k >= all.len() { return 0 }
+        let p = all[k]
+        return mark(e,if kind == 1 { spot(p.x+p.face*3.0,p.y+57.0*p.z,p.d) } else { spot(p.x+p.face*10.0,p.y,p.d-10.0) })
+    }
+    if k > 0 { return 0 }
+    let (x,y,r) = moon_of(scene)
+    match kind {
+        3 => match scene { .Altar | .Offering | .Shrine | .Plea => mark(e,spot(0.0,1.0,-58.0)), .Gate => mark(e,spot(0.0,1.0,-54.0)), _ => 0 }
+        4 => match scene { .Gate => mark(e,spot(0.0,103.5,-12.0)), .Gateway => mark(e,spot(0.0,103.5,-22.0)), _ => 0 }
+        5 => match scene { .Altar | .Offering | .Shrine | .Plea => mark(e,spot(1.0,66.0,-1.0)), _ => 0 }
+        6 => if r > 0.0 { pack(x,y,r/4.0) } else { 0 }
+        _ => 0
+    }
+}
+
+priv fn mark(e: Eye, p: Spot) -> u32 {
+    let at = seen(e,p)
+    pack(at.x,at.y,20.0*e.zoom*e.away/(e.away+at.z))
+}
+
+priv fn pack(x: f32, y: f32, size: f32) -> u32 {
+    (1u32 << 31)+whole(x,8191.0)*262144+whole(y,4095.0)*64+whole(size,63.0)
+}
+
+priv fn whole(n: f32, top: f32) -> u32 { std.num.clamp(n+0.5,0.0,top).to_u32() }
+
 @export("rites_root")
 pub fn root(flag: u32) -> u32 { if flag == 1 { rite_size(0) } else { 0 } }
-
-priv fn dusk(power: f32) -> Lamp { Lamp { at: spot(-420.0,300.0,-120.0), power, reach: 4000.0 } }
-
-/// Hooded people on their way to the altar, each second one with a light.
-priv fn procession() -> Vec<u8> {
-    let lamps: Vec<Lamp> = [dusk(0.3)]
-    for i in 0..5 { lamps.push(Lamp { at: spot(-262.0+122.0*i.to_f32(),50.0,-34.0), power: 1.0, reach: 34.0 }) }
-    let s = slate(640,150,Eye { x: 320.0, y: 126.0, zoom: 1.0, pitch: 0.16, away: 900.0 },lamps)
-    ground(mut s,760.0,-70.0,70.0,12)
-    for i in 0..9 {
-        let x = -280.0+61.0*i.to_f32()+7.0*chance(i,2,9)
-        let z = 6.0*chance(i,5,3)
-        let size = 1.25+0.13*chance(i,1,6)
-        cultist(mut s,spot(x,0.0,z),size,1.0,i+2)
-        if i%2 == 0 { candle(mut s,spot(x+13.0*size,30.0*size,z-9.0),15.0,true) }
-    }
-    develop(s,83,36.0)
-}
-
-/// The night over the chat: the blood moon between standing stones, and people who watch.
-priv fn vigil() -> Vec<u8> {
-    let lamps: Vec<Lamp> = [dusk(0.34),Lamp { at: spot(250.0,220.0,260.0), power: 1.5, reach: 210.0, red: true },Lamp { at: spot(-90.0,40.0,-70.0), power: 0.9, reach: 50.0 },Lamp { at: spot(330.0,40.0,-70.0), power: 0.9, reach: 50.0 }]
-    let s = slate(1200,620,Eye { x: 560.0, y: 520.0, zoom: 1.3, pitch: 0.14, away: 760.0 },lamps)
-    moon(mut s,850.0,230.0,205.0)
-    ground(mut s,1040.0,-160.0,240.0,5)
-    for (x,d,wide,tall,lean,seed) in [(-400.0f32,120.0f32,56.0f32,210.0f32,0.05f32,2u64),(-300.0,190.0,46.0,170.0,-0.04,3),(-205.0,215.0,40.0,190.0,0.03,7),(70.0,190.0,46.0,205.0,-0.03,4),(390.0,150.0,54.0,235.0,-0.05,6),(480.0,70.0,60.0,180.0,0.05,8)] {
-        monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed)
-    }
-    // Stones that lie across two others.
-    brick(mut s,spot(-252.0,170.0,200.0),150.0,24.0,40.0,0.96,Shape { rough: 3.0, seed: 19 },stone())
-    for (x,d,size,face,seed) in [(-120.0f32,30.0f32,1.5f32,1.0f32,2u64),(-60.0,70.0,1.4,1.0,5),(0.0,96.0,1.3,1.0,3),(180.0,100.0,1.3,-1.0,8),(240.0,74.0,1.4,-1.0,9),(306.0,32.0,1.55,-1.0,4)] { cultist(mut s,spot(x,0.0,d),size,face,seed) }
-    for (x,d,tall) in [(-96.0f32,-60.0f32,22.0f32),(-82.0,-76.0,14.0),(322.0,-62.0,26.0),(338.0,-74.0,15.0)] { candle(mut s,spot(x,0.0,d),tall,true) }
-    develop(s,61,150.0)
-}
-
-/// The shrine from further away, with a full congregation.
-priv fn congregation() -> Vec<u8> {
-    let s = slate(1240,240,Eye { x: 620.0, y: 184.0, zoom: 1.12 },altar_lamps())
-    moon(mut s,620.0,92.0,88.0)
-    ground(mut s,980.0,-150.0,190.0,3)
-    sigil(mut s,-4.0,116.0)
-    for (x,d,wide,tall,lean,seed) in [(-208.0f32,130.0f32,30.0f32,112.0f32,0.04f32,2u64),(-128.0,165.0,26.0,92.0,-0.03,3),(134.0,165.0,28.0,98.0,0.05,4),(212.0,130.0,31.0,118.0,-0.05,6),(-318.0,150.0,36.0,130.0,-0.04,9),(-402.0,90.0,34.0,96.0,0.06,12),(322.0,150.0,34.0,122.0,0.05,14),(410.0,96.0,36.0,104.0,-0.06,16)] {
-        monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed)
-    }
-    altar(mut s,spot(0.0,0.0,0.0),true)
-    dagger(mut s,spot(1.0,66.0,-1.0),1.25)
-    for (x,y,d,tall) in CANDLES { candle(mut s,spot(x,y,d),tall,true) }
-    for i in 0..6 {
-        let f = i.to_f32()
-        cultist(mut s,spot(-132.0-44.0*f,0.0,26.0-22.0*(i%2).to_f32()-6.0*f),1.22+0.08*chance(i,4,2),1.0,i+2)
-        cultist(mut s,spot(134.0+45.0*f,0.0,24.0-20.0*(i%2).to_f32()-6.0*f),1.22+0.08*chance(i,9,2),-1.0,i+21)
-    }
-    develop(s,97,130.0)
-}
-
-/// What the rite needs, laid out on one long stone.
-priv fn relics() -> Vec<u8> {
-    let lamps: Vec<Lamp> = [dusk(0.45),Lamp { at: spot(-250.0,96.0,-60.0), power: 1.1, reach: 80.0 },Lamp { at: spot(60.0,110.0,-70.0), power: 0.9, reach: 80.0 },Lamp { at: spot(300.0,96.0,-60.0), power: 1.0, reach: 80.0 },Lamp { at: spot(20.0,160.0,90.0), power: 1.1, reach: 110.0, red: true }]
-    let s = slate(1240,240,Eye { x: 620.0, y: 186.0, zoom: 1.26, pitch: 0.24, away: 700.0 },lamps)
-    bench(mut s,-400.0,16,50.0,-46.0,0.0,46.0,31)
-    skeleton(mut s,spot(-205.0,2.0,-4.0),1.15)
-    chalice(mut s,spot(-88.0,0.0,-4.0),1.45)
-    dagger(mut s,spot(24.0,-4.0,0.0),2.3)
-    book(mut s,spot(166.0,0.0,-4.0),1.0)
-    for (x,d,tall) in [(-292.0f32,2.0f32,46.0f32),(-276.0,-14.0,26.0),(-308.0,-14.0,18.0),(-142.0,8.0,34.0),(-28.0,10.0,22.0),(78.0,6.0,40.0),(92.0,-10.0,20.0),(262.0,4.0,50.0),(280.0,-10.0,30.0),(298.0,2.0,16.0)] { candle(mut s,spot(x,0.0,d),tall,true) }
-    develop(s,41,150.0)
-}
-
-/// The open book on its stone, with those who read from it.
-priv fn scripture() -> Vec<u8> {
-    let lamps: Vec<Lamp> = [dusk(0.4),Lamp { at: spot(-120.0,90.0,-60.0), power: 1.1, reach: 70.0 },Lamp { at: spot(120.0,90.0,-60.0), power: 0.9, reach: 70.0 },Lamp { at: spot(0.0,130.0,70.0), power: 1.0, reach: 90.0, red: true }]
-    let s = slate(1240,240,Eye { x: 620.0, y: 178.0, zoom: 1.4, pitch: 0.34, away: 700.0 },lamps)
-    bench(mut s,-190.0,8,47.5,-50.0,0.0,46.0,77)
-    book(mut s,spot(0.0,0.0,-6.0),1.9)
-    for (x,d,tall) in [(-150.0f32,0.0f32,44.0f32),(-134.0,-16.0,24.0),(-166.0,-18.0,15.0),(148.0,2.0,36.0),(164.0,-14.0,50.0),(134.0,-20.0,16.0)] { candle(mut s,spot(x,0.0,d),tall,true) }
-    for (x,face,size,seed) in [(-235.0f32,1.0f32,2.0f32,2u64),(-300.0,1.0,1.85,5),(238.0,-1.0,2.0,3),(304.0,-1.0,1.9,8)] { cultist(mut s,spot(x,-46.0,20.0),size,face,seed) }
-    develop(s,29,150.0)
-}
-
-/// The gate from further away. Its verdict decides how far it stands open.
-priv fn threshold(open: f32, calm: bool) -> Vec<u8> {
-    let lamps = gate_lamps(open)
-    lamps.push(Lamp { at: spot(-230.0,60.0,-70.0), power: 0.8, reach: 60.0 })
-    lamps.push(Lamp { at: spot(230.0,60.0,-70.0), power: 0.7, reach: 60.0 })
-    let s = slate(1240,240,Eye { x: 620.0, y: 192.0, zoom: 1.27, pitch: 0.22 },lamps)
-    ground(mut s,940.0,-120.0,170.0,8)
-    for (x,d,wide,tall,lean,seed) in [(-140.0f32,96.0f32,30.0f32,116.0f32,-0.04f32,7u64),(-212.0,60.0,36.0,100.0,0.05,2),(-296.0,110.0,38.0,132.0,-0.05,9),(146.0,92.0,32.0,108.0,0.05,4),(222.0,54.0,36.0,92.0,-0.06,6),(306.0,104.0,38.0,126.0,0.05,12)] {
-        monolith(mut s,spot(x,-2.0,d),wide,tall,lean,seed)
-    }
-    gate_stones(mut s,spot(0.0,0.0,10.0),open)
-    for (x,d,tall) in [(-78.0f32,-40.0f32,20.0f32),(-88.0,-28.0,12.0),(-69.0,-50.0,10.0),(78.0,-40.0,16.0),(89.0,-30.0,22.0),(68.0,-52.0,9.0),(-226.0,-40.0,24.0),(-238.0,-52.0,13.0),(228.0,-42.0,20.0)] { candle(mut s,spot(x,0.0,d),tall,true) }
-    for i in 0..4 {
-        let f = i.to_f32()
-        cultist(mut s,spot(-124.0-46.0*f,0.0,-10.0-14.0*(i%2).to_f32()),1.24+0.07*chance(i,3,4),1.0,i+2)
-        cultist(mut s,spot(126.0+45.0*f,0.0,-12.0-14.0*(i%2).to_f32()),1.24+0.07*chance(i,6,4),-1.0,i+31)
-    }
-    if !calm {
-        brick(mut s,spot(0.0,0.0,-66.0),34.0,15.0,22.0,0.86,Shape { rough: 0.6, seed: 61 },stone())
-        chalice(mut s,spot(0.0,15.0,-66.0),0.5)
-    }
-    develop(s,89,150.0)
-}
 
 /// Blocks in a row, whose front shows below `top`. Each is chipped in its own way.
 priv fn bench(mut s: Slate, from: f32, n: u64, wide: f32, near: f32, top: f32, tall: f32, seed: u64) {
@@ -225,114 +451,4 @@ priv fn skeleton(mut s: Slate, at: Spot, z: f32) {
 /// A spot of a solid that stands at `at`, `z` times as large.
 priv fn near(at: Spot, z: f32, x: f32, y: f32, d: f32) -> Spot { spot(at.x+x*z,at.y+y*z,at.z+d*z) }
 
-priv fn skull() -> Vec<u8> {
-    let s = slate(150,130,Eye { x: 75.0, y: 118.0, zoom: 1.36, pitch: 0.0 },[Lamp { at: spot(-260.0,300.0,-240.0), power: 0.85, reach: 4000.0 }])
-    skeleton(mut s,spot(0.0,0.0,0.0),1.0)
-    for (x,y,wide,low) in [(-3.0f32,3.0f32,2.4f32,3.0f32)] { drip(mut s,x,y,-22.0,wide,low) }
-    develop(s,0,0.0)
-}
-
-/// The front of the altar, below the message. It is as wide as the widest chat, and a narrower one
-/// shows its middle.
-priv fn slab() -> Vec<u8> {
-    let lamps: Vec<Lamp> = [dusk(0.42),Lamp { at: spot(-395.0,50.0,-70.0), power: 1.0, reach: 70.0 },Lamp { at: spot(395.0,50.0,-70.0), power: 0.9, reach: 70.0 },Lamp { at: spot(0.0,30.0,-90.0), power: 0.7, reach: 90.0 }]
-    let s = slate(900,58,Eye { x: 450.0, y: 10.0, zoom: 1.0, pitch: 0.12, away: 4000.0 },lamps)
-    for i in 0..15 {
-        let x = -450.0+60.0*(i.to_f32()+0.5)
-        brick(mut s,spot(x,-22.0,0.0),60.0,20.0,40.0,1.0,Shape { rough: 1.3, seed: 5+i*7 },Stuff { tone: 0.95 })
-    }
-    for i in 0..13 {
-        let x = -402.0+62.0*(i.to_f32()+0.5)
-        brick(mut s,spot(x,-60.0,8.0),62.0,38.0,38.0,1.03,Shape { rough: 1.6, seed: 9+i*5 },Stuff { tone: 0.55 })
-    }
-    for (x,wide,low) in [(-262.0f32,5.0f32,17.0f32),(-250.0,8.0,30.0),(-236.0,4.0,9.0),(-62.0,4.0,12.0),(-49.0,9.0,33.0),(-36.0,5.0,20.0),(-28.0,3.0,7.0),(124.0,7.0,25.0),(136.0,4.0,12.0),(300.0,5.0,14.0),(311.0,8.0,32.0),(322.0,3.6,18.0)] { drip(mut s,x,0.0,-24.0,wide,low) }
-    develop(s,0,0.0)
-}
-
-/// Candles for the ends of the altar, burning while an agent works.
-priv fn tapers(lit: bool) -> Vec<u8> {
-    let s = slate(120,92,Eye { x: 60.0, y: 88.0, zoom: 1.32, pitch: 0.1, away: 900.0 },[dusk(0.5),Lamp { at: spot(0.0,58.0,-34.0), power: if lit { 0.7 } else { 0.0 }, reach: 40.0 }])
-    for (x,d,tall,fat) in [(-31.0f32,0.0f32,14.0f32,3.4f32),(-19.0,-6.0,27.0,3.0),(-6.0,2.0,42.0,3.2),(6.0,-9.0,18.0,3.8),(17.0,1.0,32.0,2.9),(29.0,-5.0,10.0,3.6)] {
-        lathe(mut s,spot(x,0.0,d),[(0.0,fat*1.9),(1.6,fat*1.2),(tall*0.7,fat*1.05),(tall,fat*0.95)],7,Shape { rough: 0.45, seed: tall.to_u64() },Stuff { tone: 0.95, glow: if lit { 0.1 } else { 0.03 } })
-        let top = spot(x,tall,d)
-        if lit { lathe(mut s,top,[(0.6,0.2),(4.0,2.4),(12.0,0.05)],5,Shape { lean: 0.05 },Stuff { glow: 1.0 }); lathe(mut s,spot(x,tall,d+3.0),[(0.0,0.3),(4.6,3.7),(15.5,0.05)],5,Shape { lean: 0.05 },gore(0.7)) }
-        else { lathe(mut s,top,[(0.0,0.5),(3.4,0.4)],4,Shape { lean: 0.3 },Stuff { glow: 0.4 }); smoke(mut s,spot(x+1.0,tall+5.0,d),22.0,tall) }
-    }
-    develop(s,0,0.0)
-}
-
-/// An offering on the altar, with everyone bent toward it. It heads the form for a new task.
-priv fn offering() -> Vec<u8> {
-    let s = slate(900,190,Eye { x: 450.0, y: 158.0, zoom: 1.12 },altar_lamps())
-    moon(mut s,450.0,82.0,84.0)
-    ground(mut s,760.0,-120.0,150.0,3)
-    sigil(mut s,-4.0,116.0)
-    altar(mut s,spot(0.0,0.0,0.0),true)
-    dagger(mut s,spot(1.0,66.0,-1.0),1.2)
-    for (x,y,d,tall) in CANDLES { candle(mut s,spot(x,y,d),tall,true) }
-    for i in 0..5 {
-        let f = i.to_f32()
-        cultist(mut s,spot(-128.0-42.0*f,0.0,20.0-18.0*(i%2).to_f32()),1.25+0.09*chance(i,4,2),1.0,i+2)
-        cultist(mut s,spot(130.0+43.0*f,0.0,18.0-18.0*(i%2).to_f32()),1.25+0.09*chance(i,9,2),-1.0,i+21)
-    }
-    develop(s,97,90.0)
-}
-
-/// The circle from above, with its seven signs. It turns while the page waits.
-priv fn circle() -> Vec<u8> {
-    let s = slate(300,300,Eye { x: 150.0, y: 150.0, zoom: 1.0, pitch: 1.5707963, away: 100000.0 },[])
-    let line = gore(1.0)
-    for i in 0..84 {
-        let (p,q) = (i.to_f32()/84.0,(i+1).to_f32()/84.0)
-        strip(mut s,clock(p,144.0),clock(q,144.0),5.0,line)
-        strip(mut s,clock(p,112.0),clock(q,112.0),3.0,line)
-        if i%2 == 0 { strip(mut s,clock(p,44.0),clock(p+1.0/42.0,44.0),2.4,line) }
-    }
-    for i in 0..7 { strip(mut s,clock(i.to_f32()/7.0,112.0),clock((i+3).to_f32()/7.0,112.0),3.4,line) }
-    // Signs between the rings: a stem, and strokes that differ for each.
-    for i in 0..21 {
-        let p = (i.to_f32()+0.5)/21.0
-        let k = print_noise(i,3,17)%6
-        strip(mut s,clock(p,119.0),clock(p,137.0),2.8,line)
-        if k%2 == 0 { strip(mut s,clock(p-0.012,134.0),clock(p+0.012,126.0),2.6,line) }
-        if k > 2 { strip(mut s,clock(p-0.012,121.0),clock(p+0.012,121.0),2.6,line) }
-        if k == 1 || k == 5 { strip(mut s,clock(p,137.0),clock(p+0.014,129.0),2.6,line) }
-    }
-    develop(s,0,0.0,false)
-}
-
 priv fn clock(part: f32, r: f32) -> Spot { let a = part*6.2831853-1.5707963; spot(r*std.f32.cos(a),0.0,0.0-r*std.f32.sin(a)) }
-
-/// Blood that came over an edge and runs down, in the ink of the stamp.
-priv fn gush(w: u64, h: u64, seed: u64) -> Vec<u8> {
-    let deep = Vec.filled<f32>(w,3.0)
-    let tall = h.to_f32()
-    let n = w/15
-    for i in 0..n {
-        let roll = std.f32.abs(chance(i,3,seed))
-        let x = (i.to_f32()+0.5+0.35*chance(i,8,seed))*15.0
-        let wide = 2.2+2.2*std.f32.abs(chance(i,5,seed))
-        let low = 4.0+(tall-7.0)*roll*roll*roll
-        for k in 0..w {
-            let d = std.f32.abs(k.to_f32()-x)
-            // A drop has a neck: wide where it leaves the edge, then even down to its round end.
-            let neck = (5.0-3.0*smooth_unit((d-wide)/6.0))*std.f32.exp(-(d-wide)*(d-wide)/16.0)
-            if d < wide { deep[k] = std.num.max(deep[k],low-wide+wide*std.f32.sqrt(1.0-d*d/(wide*wide))) } else { deep[k] = std.num.max(deep[k],neck) }
-        }
-    }
-    let pixels = Vec.filled<u8>(w*h*4,0)
-    for y in 0..h {
-        for x in 0..w {
-            let cover = std.num.clamp(deep[x]-y.to_f32(),0.0,1.0)
-            if cover <= 0.0 { continue }
-            let at = (y*w+x)*4
-            let grain = print_noise(x,y,seed)
-            let shade = 1.0-0.42*smooth_unit(y.to_f32()/tall)
-            pixels[at] = ((214.0+(grain%16).to_f32())*shade).to_u8()
-            pixels[at+1] = ((14.0+(grain%12).to_f32())*shade).to_u8()
-            pixels[at+2] = ((46.0+(grain%12).to_f32())*shade).to_u8()
-            pixels[at+3] = (cover*255.0).to_u8()
-        }
-    }
-    move pixels
-}

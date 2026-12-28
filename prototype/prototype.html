@@ -70,9 +70,10 @@ nav>input{flex:none;margin:0 10px 8px}
 /* The open chat is marked with a ribbon, as a page in a book. */
 .job:before{content:"";position:absolute;inset:0;z-index:-1;clip-path:polygon(0 0,100% 0,calc(100% - 11px) 50%,100% 100%,0 100%)}
 .job{isolation:isolate}
-.job:hover:before{background:#22100f}
+.job:before{background:linear-gradient(#22100f,#22100f) no-repeat 0/0 100%;transition:background-size .2s steps(9)}
+.job:hover:before{background-size:100% 100%}
 .job.selected{color:var(--g249)}
-.job.selected:before{background:linear-gradient(90deg,#6b1022,#3b0d17)}
+.job.selected:before{background-image:linear-gradient(90deg,#6b1022,#3b0d17);background-size:100% 100%}
 .selected .about,.selected .project{color:#e0b9b5}
 .selected .blood{color:#ff98a6}
 .title,h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -87,16 +88,20 @@ nav>input{flex:none;margin:0 10px 8px}
 .total{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px 10px 16px;font-size:12px;border-top:1px solid #2b1316}
 
 /* Buttons */
-.action{display:inline-flex;align-items:center;flex:none;min-height:30px;padding:7px 11px;background:#211615;color:var(--g214);font-size:12px;text-transform:uppercase;text-decoration:none;clip-path:var(--cut)}
-.action:hover:enabled,a.action:hover{background:var(--vein);color:var(--g249)}
-.action:active:enabled{background:var(--fresh)}
-.brand .action{background:var(--fresh);color:#fff}
-.brand .action:hover{background:var(--pressed);color:#fff}
+.action{display:inline-flex;align-items:center;flex:none;min-height:30px;padding:7px 11px;background:#211615;color:var(--g214);font-size:12px;text-transform:uppercase;text-decoration:none;clip-path:var(--cut);
+--soak:var(--vein);background-image:linear-gradient(var(--soak),var(--soak));background-size:100% 0;background-position:0 100%;background-repeat:no-repeat;transition:background-size .18s steps(6),color .12s}
+/* Blood rises in what is pointed at. */
+.action:hover:enabled,a.action:hover{background-size:100% 100%;color:var(--g249)}
+.action:active:enabled{--soak:var(--fresh)}
+.brand .action{background-color:var(--fresh);--soak:var(--pressed);color:#fff}
+.brand .action:hover{color:#fff}
 button:disabled{opacity:.5;cursor:default}
 .send{position:relative;flex:none;height:32px;padding:0 14px;color:var(--g5);font-size:12px;text-transform:uppercase}
 .send span{position:relative}
 .stamp{position:absolute;inset:0}
-.send:enabled:hover .stamp{filter:brightness(1.15)}
+.stamp{transition:transform .1s steps(2)}
+.send:enabled:hover .stamp{filter:brightness(1.15);transform:scale(1.04)}
+.send:enabled:active .stamp{transform:scale(.95)}
 .send:focus-visible{outline-offset:2px}
 
 /* Headings */
@@ -158,12 +163,14 @@ summary:before{content:"+";color:var(--blood)}
 /* The circle turns only while something is under way. */
 .summoning{position:relative;flex:none;display:block;width:76px;height:76px}
 .summoning desk-art{position:absolute}
-.summoning .circle{inset:0;animation:turn 24s linear infinite}
-.summoning .beacon{inset:21px;width:34px;height:34px;animation:burn 1.7s ease-in-out infinite}
+.summoning .circle{inset:0}
+.summoning .beacon{inset:21px;width:34px;height:34px}
+.beacon{animation:burn 1.9s steps(7) infinite}
+.job:nth-child(3n) .beacon{animation-delay:-.7s}
+.job:nth-child(3n+1) .beacon{animation-duration:2.3s}
 .busy,.loading{display:flex;align-items:center;gap:16px;color:var(--g214)}
 .busy{margin-left:-20px}
-@keyframes turn{to{transform:rotate(1turn)}}
-@keyframes burn{50%{transform:scale(1.12) translateY(-1px);filter:brightness(1.25)}}
+@keyframes burn{30%{transform:scale(1.03,1.13) translateY(-1px)}55%{transform:scale(.97,.96)}75%{transform:scale(1.02,1.08) translateY(-1px)}}
 .loading{flex-direction:column;justify-content:center;gap:20px;min-height:260px}
 .loading .summoning{width:170px;height:170px}
 .loading .summoning .beacon{inset:62px;width:46px;height:46px}
@@ -177,16 +184,16 @@ summary:before{content:"+";color:var(--blood)}
 .card .stage.blood{color:var(--blood)}
 .detail{color:var(--g214)}
 .size{font-size:13px;color:var(--g170)}
-[name^=plate]{width:224px;height:160px}
+.plate desk-art{width:224px;height:160px}
 
 /* The altar */
 .foot{position:relative;flex:none;display:flex;flex-direction:column;justify-content:end;width:100%;min-height:150px;max-width:calc(900px + 2*var(--side));margin:0 auto;padding:0 calc(var(--side) + 112px) 48px;text-align:center}
-.foot>.action{align-self:center;min-width:180px;justify-content:center;min-height:38px;margin-bottom:26px;background:var(--fresh);color:#fff}
+.foot>.action{align-self:center;min-width:180px;justify-content:center;min-height:38px;margin-bottom:26px;background-color:var(--fresh);--soak:var(--pressed);color:#fff}
 .foot>.action:hover{background:var(--pressed);color:#fff}
 .altar{position:absolute;inset:auto var(--side) 0;height:58px;z-index:-1;pointer-events:none}
 .altar .slab{position:absolute;inset:0 auto auto 50%;width:900px;height:58px;margin-left:-450px}
 .altar{overflow-x:clip;overflow-y:visible}
-.altar .lit,.altar .out{position:absolute;bottom:44px;left:0;width:120px;height:92px}
+.altar .tapers{position:absolute;bottom:44px;left:0;width:120px;height:92px}
 .altar desk-art:last-child{left:auto;right:0;transform:scaleX(-1)}
 .notice{color:var(--pale)}
 .notice:not(:empty){padding:8px 12px;margin:0 0 8px;background:#2a0b12;border-left:3px solid var(--blood);text-align:left}
@@ -207,10 +214,11 @@ chat-photo canvas{max-width:100%;height:auto}
 .banner{position:relative;height:236px;overflow:hidden;margin-bottom:-26px;border-top:1px solid #2b1316;background:radial-gradient(48% 90% at 50% 88%,#4a0b1a77,transparent)}
 .banner desk-art{position:absolute;left:50%;bottom:0;width:1240px;height:240px;margin-left:-620px}
 .banner.files{height:176px}
+.tally{position:absolute;z-index:1;left:0;right:0;bottom:30px;text-align:center;font:16px/1 Cond,monospace;color:var(--wax);text-shadow:0 0 6px var(--g5),0 0 3px var(--g5)}
 .banner:after{content:"";position:absolute;inset:auto 0 0;height:60px;background:linear-gradient(transparent,var(--g8))}
 .sheet{position:relative;width:min(100%,1080px);margin:auto;padding:0 var(--side) 56px}
 .commands{display:flex;flex-wrap:wrap;gap:6px}
-.commands .current{background:var(--vein);color:var(--g249)}
+.commands .current{background-color:var(--vein);color:var(--g249)}
 .group{margin:30px 0}
 .group h2,.group summary{position:relative;font:19px/1.3 Cond,monospace;color:var(--g249);padding:0 0 10px;border-bottom:1px solid var(--g42);white-space:normal}
 /* A verdict is spoken aloud. */
@@ -271,7 +279,7 @@ meter+meter::-moz-meter-bar{background:var(--g130)}
 .syntax-function{color:#f6f0c8}
 .source .commands{position:absolute;right:0;top:0;opacity:0}
 .source:hover .commands,.source .commands:focus-within{opacity:1}
-.source .action{min-height:23px;padding:3px 9px;text-transform:none;clip-path:none;background:var(--vein);color:var(--g249)}
+.source .action{min-height:23px;padding:3px 9px;text-transform:none;clip-path:none;background-color:var(--vein);--soak:var(--fresh);color:var(--g249)}
 .source+.datum,.datum:has(+.source){padding:8px 12px 8px 56px;border:0;background:#17110f;color:var(--wax)}
 
 /* Dialogs */
@@ -303,9 +311,9 @@ fieldset{border:0;margin:0;min-width:0}
 .agent-note{color:var(--wax);font-size:12px;line-height:1.35;overflow-wrap:anywhere}
 #task footer{position:sticky;bottom:0;padding:12px 0;background:linear-gradient(transparent,#0c0909 12px)}
 #task footer,#edit footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:22px}
-#task button[value=run],#edit [type=submit]{background:var(--fresh);color:#fff}
+#task button[value=run],#edit [type=submit]{background-color:var(--fresh);--soak:var(--pressed);color:#fff}
 #task button[value=run]{min-height:38px;padding:7px 18px}
-#task button[value=run]:enabled:hover,#edit [type=submit]:hover{background:var(--pressed);color:#fff}
+#task button[value=run]:enabled:hover,#edit [type=submit]:hover{color:#fff}
 #reject{margin-right:auto;color:var(--pale)}
 #reject:hover{color:var(--g249)}
 #task [hidden]{display:none}
@@ -343,12 +351,12 @@ textarea{min-height:40px;padding:9px 4px}
 }
 @media(min-width:900px) and (max-width:1100px){
 .foot{padding-inline:calc(var(--side) + 82px)}
-.altar .lit,.altar .out{width:88px;height:68px}
+.altar .tapers{width:88px;height:68px}
 }
 @media(max-width:700px){
 .foot{min-height:0;padding:10px var(--side) 48px}
 .altar{inset-inline:0;height:48px}
-.altar .lit,.altar .out{display:none}
+.altar .tapers{display:none}
 .foot>.action{width:100%;margin-bottom:12px}
 }
 @media(max-width:650px){
@@ -382,7 +390,7 @@ textarea{min-height:40px;padding:9px 4px}
 .tabs{gap:5px;padding:0 var(--side) 8px}
 .tabs .action{padding:6px 9px;font-size:11px}
 .card{flex-direction:column-reverse;gap:0;padding:12px 16px 0;background:#0e0a0a}
-.card [name^=plate]{width:168px;height:120px}
+.plate desk-art{width:168px;height:120px}
 .copy{align-self:stretch;padding:8px 0 20px}
 .banner{height:186px}
 .banner desk-art{width:930px;height:180px;margin-left:-465px}
@@ -396,7 +404,14 @@ h1.rite{font-size:21px}
 #edit{padding:16px}
 #task footer{position:static}
 }
-@media(prefers-reduced-motion:reduce){.summoning desk-art{animation:none!important}}
+/* What enters the page comes out of the dark. Keys keep an element between polls, so each does it once. */
+@keyframes emerge{from{opacity:0;transform:translateY(9px)}}
+@keyframes loom{from{opacity:0}}
+.column>*,.sheet{animation:emerge .3s steps(7)}
+.banner,.night,.empty{animation:loom .5s steps(8)}
+dialog[open]{animation:emerge .26s steps(6)}
+dialog[open]::backdrop{animation:loom .26s steps(6)}
+@media(prefers-reduced-motion:reduce){*,::before,::after,::backdrop{animation:none!important;transition:none!important}}
 </style>
 <div id="app"></div>
 <dialog id="task" aria-labelledby="task-title">

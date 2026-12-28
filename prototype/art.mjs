@@ -1,5 +1,5 @@
-// Puts the classic desk's pictures, the scenes of art/rites.blood and the face of the titles in the
-// page's script: node art.mjs surface.wasm rites.wasm prototype.js
+// Puts the classic desk's small pictures, the module of art/rites.blood that draws the scenes, and the
+// face of the titles in the page's script: node art.mjs surface.wasm rites.wasm prototype.js
 // The server lists the files it serves and allows no data URLs, so all of it travels in the script.
 import fs from 'node:fs'
 import zlib from 'node:zlib'
@@ -10,11 +10,8 @@ const load = file => new WebAssembly.Instance(new WebAssembly.Module(fs.readFile
 // Numbers follow `print_kit` in desk/desk.blood. A wrong size means that its order changed.
 const pictures = {
   logo: [2, 80, 64], word: [3, 204, 58], beacon: [4, 33, 33], stamp: [8, 108, 28],
-  faint: [12, 21, 21], point: [13, 21, 21], face: [14, 44, 44], shrine: [22, 630, 300],
+  faint: [12, 21, 21], point: [13, 21, 21], face: [14, 44, 44],
 }
-for (let i = 0; i < 7; i++) pictures[`plate${i}`] = [15 + i, 224, 160]
-// In the order of `rite_box` in art/rites.blood.
-const scenes = ['procession', 'vigil', 'dashboard', 'settings', 'review', 'files', 'shut', 'wide', 'slab', 'lit', 'out', 'gush', 'circle', 'skull', 'offering', 'drip']
 
 function chunk(type, data) {
   const body = Buffer.concat([Buffer.from(type), data])
@@ -62,18 +59,11 @@ for (const [name, [id, w, h]] of Object.entries(pictures)) {
   if (size !== w * 65536 + h) throw Error(`art.mjs: picture ${id} is no longer the ${name}`)
   take(classic, name, w, h, 4, (at, room) => classic.desk_art(desk, id, at, room))
 }
-const own = load(rites)
-scenes.forEach((name, i) => {
-  const size = own.rite_size(i) >>> 0
-  if (!size) throw Error(`art.mjs: art/rites.blood has no ${name}`)
-  take(own, name, size >>> 16, size & 65535, 16, (at, room) => own.rite(i, at, room))
-})
-if (own.rite_size(scenes.length)) throw Error('art.mjs: a scene of art/rites.blood has no name here')
-
 const js = fs.readFileSync(script, 'utf8')
-if (!js.includes('/*art*/')) throw Error('art.mjs: the script has no place for the pictures')
+for (const place of ['/*art*/', '/*rites*/']) if (!js.includes(place)) throw Error(`art.mjs: the script has no ${place}`)
 const face = fs.readFileSync(new URL('art/cut.ttf', import.meta.url)).toString('base64')
-fs.writeFileSync(script, js.replace('/*art*/', Object.entries(data).map(([name, text]) => `${name}:'${text}'`).join(',')) + `
+fs.writeFileSync(script, js.replace('/*art*/', Object.entries(data).map(([name, text]) => `${name}:'${text}'`).join(','))
+  .replace('/*rites*/', fs.readFileSync(rites).toString('base64')) + `
 // The face of the titles, from art/cut.py.
 document.fonts.add(new FontFace('Cut', Uint8Array.from(atob('${face}'), c => c.charCodeAt(0))))
 `)

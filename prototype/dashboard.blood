@@ -26,6 +26,8 @@ pub struct State {
     pub drafts: Map<str,str> = Map.new()
     pub request: u32 = 0u32
     pub pending: str = ""
+    /// How many messages reached an agent. The altar answers each new one.
+    pub offered: u64 = 0
     /// How long the open job has been at work, in seconds.
     pub age: u64 = 0
     pub notice: str = "Connecting…"
@@ -92,7 +94,7 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
             s.notice = ""
         }
         .FetchOk(id,reply) if id == s.request && !s.pending.is_empty() => {
-            if reply.status == 200 && reply.body.is_empty() { let _ = s.drafts.remove(s.pending); let _ = s.images.remove(s.pending) }
+            if reply.status == 200 && reply.body.is_empty() { let _ = s.drafts.remove(s.pending); let _ = s.images.remove(s.pending); s.offered += 1 }
             else { s.errors.insert(s.pending.clone(),"Send failed · ${reply.status} ${reply.body}") }
             s.pending = ""
         }
@@ -113,8 +115,28 @@ priv fn tone(s: Stage) -> str {
     if s == .Merged || s == .Ready { "wax" } else if s.busy() || s.halted() || s == .Ask { "blood" } else { "dim" }
 }
 
-/// One of the desk's pictures, painted by `desk-art` in prototype.js.
+/// One of the desk's pictures, painted by `desk-art` in rites.js.
 priv fn art(mut v: web.View<Msg>, name: str) { v.custom("desk-art") { v => v.class(name); v.attr("name",name); v.aria_hidden() } }
+
+/// A picture that shows how far `job` has come. `ritual` is one of the states in parity.js.
+priv fn scene(mut v: web.View<Msg>, name: str, ritual: str, job: str, done: u64 = 0, total: u64 = 0) {
+    v.custom("desk-art") { v =>
+        v.class(name)
+        v.attr("name",name)
+        v.attr("ritual",ritual)
+        v.attr("job",job)
+        if total > 0 { v.attr("done","$done"); v.attr("total","$total") }
+        v.aria_hidden()
+    }
+}
+
+/// The state of the ritual for a stage of a job.
+priv fn ritual_of(s: Stage) -> str {
+    match s {
+        .Working => "working", .Judging => "checking", .Proposed | .Ask => "approval", .Ready => "passed"
+        .Refused | .Failed => "failed", .Merged => "merged", _ => "idle"
+    }
+}
 
 priv fn table_row(mut v: web.View<Msg>, fields: Vec<str>, align: Vec<str>, head: bool) {
     v.tr { v =>
@@ -200,6 +222,11 @@ priv fn steps(mut v: web.View<Msg>, lines: Vec<Line>, from: u64, to: u64) {
     }
 }
 
+/// What the card of a result shows.
+priv fn plate(s: Stage) -> str {
+    match s { .Proposed | .Ask => "plea", .Refused | .Failed => "broken", .Merged => "moonrise", .Rejected | .Stopped | .Lost | .Unchanged => "snuffed", _ => "gateway" }
+}
+
 /// How a job ended, in the words of the desk.
 priv fn result_card(mut v: web.View<Msg>, j: Job, s: Stage) {
     let detail = match s {
@@ -222,8 +249,8 @@ priv fn result_card(mut v: web.View<Msg>, j: Job, s: Stage) {
             v.div { v => v.class("detail"); prose(mut v,detail) }
             if j.changes is .Some(c) { v.div { v => v.class("size"); v.text("${file_count(c.files)} · +${c.added} −${c.removed}") } }
         }
-        art(mut v,"plate${plate_index(plate_of(s))}")
-        if s.waiting() { art(mut v,"gush") }
+        v.span { v => v.class("plate"); scene(mut v,plate(s),ritual_of(s),j.id) }
+        if s.waiting() { scene(mut v,"gush",ritual_of(s),j.id) }
     }
 }
 
@@ -231,9 +258,14 @@ priv fn result_card(mut v: web.View<Msg>, j: Job, s: Stage) {
 priv fn summoning(mut v: web.View<Msg>) { v.span { v => v.class("summoning"); v.aria_hidden(); art(mut v,"circle"); art(mut v,"beacon") } }
 
 /// The altar that a message is laid on. Its candles burn as long as somebody works.
-priv fn altar_front(mut v: web.View<Msg>, lit: bool) {
-    let candles = if lit { "lit" } else { "out" }
-    v.div { v => v.class("altar"); v.aria_hidden(); art(mut v,"slab"); art(mut v,candles); art(mut v,candles) }
+priv fn altar_front(mut v: web.View<Msg>, ritual: str, job: str, offered: u64) {
+    v.div { v =>
+        v.class("altar")
+        v.aria_hidden()
+        v.custom("desk-art") { v => v.class("slab"); v.attr("name","slab"); v.attr("ritual",ritual); v.attr("job",job); v.attr("pulse","$offered") }
+        scene(mut v,"tapers",ritual,job)
+        scene(mut v,"tapers",ritual,job)
+    }
 }
 
 priv fn busy_line(mut v: web.View<Msg>, text: str) {
@@ -294,6 +326,9 @@ priv fn entry(mut v: web.View<Msg>, j: Job, i: u64, picked: bool) {
     }
 }
 
+/// The state of the places that belong to no job: somebody is at work, or nobody is.
+priv fn chorus(s: State) -> str { if s.data.jobs.any({ j => stage(j).busy() }) { "working" } else { "idle" } }
+
 priv const PANELS: [str; 13] = ["new","dashboard","settings","chat","review","files","gate","stop","recover","archive","restore","earlier","attach"]
 
 priv fn control(mut v: web.View<Msg>, i: u64, label: str) {
@@ -351,7 +386,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 if count == 0 { v.div { v => v.class("none"); art(mut v,"skull"); v.text(if s.query.is_empty() { "No jobs" } else { "No matches" }) } }
             }
             v.div { v => v.class("notice"); v.text(s.notice) }
-            v.div { v => v.class("walk"); art(mut v,"procession") }
+            v.div { v => v.class("walk"); scene(mut v,"procession",chorus(s),"") }
             v.div { v =>
                 v.class("total")
                 v.span { v => v.text("about ${dollars(s.data.spent)} spent") }
@@ -359,11 +394,11 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
             }
         }
         v.main_el { v =>
-            if !s.page.mode.is_empty() { page_view(mut v,s.page); return }
+            if !s.page.mode.is_empty() { page_view(mut v,s.page,chorus(s)); return }
             for j in s.data.jobs {
                 if j.id != s.data.id { continue }
                 let at = stage(j)
-                v.div { v => v.class("night"); v.aria_hidden(); art(mut v,"vigil") }
+                v.div { v => v.class("night"); v.aria_hidden(); scene(mut v,"vigil",ritual_of(at),j.id) }
                 v.div { v =>
                     v.class("heading")
                     v.button { v => v.class("action back"); v.on_click(.Back); v.text("‹ All") }
@@ -427,10 +462,10 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                         }
                     } else if j.planning { control(mut v,3,"Review criteria") }
                     else if !at.busy() && at != .Lost { control(mut v,3,"Follow up") }
-                    altar_front(mut v,at.busy())
+                    altar_front(mut v,ritual_of(at),j.id,s.offered)
                 }
             }
-            if s.data.id.is_empty() { v.div { v => v.class("empty"); art(mut v,"shrine"); v.div { v => v.text(if s.data.jobs.is_empty() { "No jobs yet" } else { "Select a job to read its chat" }) } } }
+            if s.data.id.is_empty() { v.div { v => v.class("empty"); scene(mut v,"shrine",chorus(s),""); v.div { v => v.text(if s.data.jobs.is_empty() { "No jobs yet" } else { "Select a job to read its chat" }) } } }
         }
     }
 }

@@ -1,26 +1,6 @@
 import { mountWasm } from './blood-dom.js'
 import { BUILD } from './build.js'
 
-// The server allows images only from files that it lists, so the pictures are painted, as in the classic desk.
-const pictures = Object.fromEntries(await Promise.all(Object.entries({/*art*/}).map(async ([name, data]) =>
-  [name, await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]))])))
-customElements.define('desk-art', class extends HTMLElement {
-  static observedAttributes = ['name']
-  canvas = document.createElement('canvas')
-  constructor() {
-    super()
-    this.canvas.style.cssText = 'display:block;width:100%;height:100%'
-    this.attachShadow({ mode: 'open' }).append(this.canvas)
-  }
-  attributeChangedCallback(_, was, name) {
-    const picture = pictures[name]
-    if (!picture || was === name) return
-    this.canvas.width = picture.width
-    this.canvas.height = picture.height
-    this.canvas.getContext('2d').drawImage(picture, 0, 0)
-  }
-})
-
 const root = document.getElementById('app')
 const app = await mountWasm('./prototype.wasm', root)
 // HOST_CUSTOM in the pinned blood-dom runtime decodes as a Broadcast.

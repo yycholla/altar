@@ -128,7 +128,7 @@ async function smoke() {
       await panel('Pull request',{open:'a',tab:1,view:0})
       // Exercise native pages without sending a review or changing a real project.
       const orders = []
-      let admin = true, rebase = 0, reads = 0
+      let admin = true, rebase = 0, reads = 0, checking = false
       const mockLook = async route => {
         const request = route.request().postDataJSON()
         if (!request.gate && Object.hasOwn(request,'parts')) return route.continue()
@@ -146,6 +146,10 @@ async function smoke() {
           data.test_shades = [{key:'broken case',old:[],new:['b4']}]
           data.report = JSON.stringify({ended:20,rules:[{name:'Compiler check',state:'pass'}],
             tests:[{name:'broken case',state:'fail',said:'Expected true',text:'test broken'}]})
+        }
+        if (checking && request.gate === 'a') {
+          data.gating = true
+          data.report = JSON.stringify({commit:'123abc',rules:[{name:'Build',state:'pass'},{name:'Lint',state:'run'}]})
         }
         data.can_publish = admin
         await route.fulfill({response,json:data})
@@ -186,7 +190,24 @@ async function smoke() {
       await p.getByText('-gone',{exact:true}).waitFor()
       assert.deepEqual(await p.locator('.source.split.change code').allTextContents(),['-gone',''])
       assert.equal(await p.getByRole('button',{name:'Comment'}).count(),0)
+      checking = true
       await click('Gate')
+      await p.getByText('1 of 2 checks',{exact:true}).waitFor()
+      const scene = p.locator('.banner desk-art')
+      assert.equal(await scene.getAttribute('ritual'),'checking')
+      assert.equal(await scene.getAttribute('done'),'1')
+      assert.equal(await scene.getAttribute('total'),'2')
+      const frame = () => scene.evaluate(el => el.canvas.toDataURL())
+      const initial = await frame()
+      await p.waitForFunction(old => document.querySelector('.banner desk-art').canvas.toDataURL() !== old,initial)
+      await p.emulateMedia({reducedMotion:'reduce'})
+      checking = false
+      await p.locator('.banner desk-art[ritual=passed]').waitFor()
+      await p.waitForFunction(() => !document.querySelector('.banner desk-art').moving)
+      const still = await frame()
+      await p.waitForTimeout(350)
+      assert.ok(still === await frame(),'Reduced motion should keep the final frame still')
+      await p.emulateMedia({reducedMotion:'no-preference'})
       await p.getByText('Compiler check',{exact:true}).waitFor()
       await click('Show failures and approvals')
       await p.locator('#page .syntax-keyword').waitFor()

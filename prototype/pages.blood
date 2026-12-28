@@ -5,6 +5,8 @@ namespace dashboard
 pub struct Page {
     pub mode: str = "", pub title: str = "", pub subtitle: str = "", pub loading: bool = false
     pub groups: Vec<Group> = [], pub tabs: Vec<Button> = [], pub error: str = ""
+    /// How far the job of this page has come, by `ritualState` in parity.js.
+    pub ritual: str = "", pub completed: u64 = 0, pub total: u64 = 0, pub job: str = ""
 }
 @derive(std.Json)
 pub struct Button { pub label: str, pub command: str, pub active: bool = false }
@@ -92,16 +94,18 @@ priv fn section_content(mut v: web.View<Msg>, g: Group) {
     buttons(mut v,g.actions)
 }
 
-/// The scene over a page. The gate stands as far open as its verdict allows.
-priv fn banner(p: Page) -> str {
-    match p.mode {
-        "gate" => match if p.groups.is_empty() { "" } else { p.groups[0].title } { "pass" => "wide", "ask" => "review", _ => "shut" }
-        "dashboard" | "settings" | "review" | "files" => p.mode.clone()
-        _ => "shut"
+/// The scene over a page. Pages without a job show whether anybody works.
+priv fn banner(mut v: web.View<Msg>, p: Page, chorus: str) {
+    let name = match p.mode { "dashboard" | "settings" | "review" | "files" => p.mode.clone(), _ => "gate" }
+    let own = p.mode != "dashboard" && p.mode != "settings"
+    v.div { v =>
+        v.class("banner ${p.mode}")
+        v.div { v => v.class("view"); v.aria_hidden(); scene(mut v,name,if own { p.ritual } else { chorus },p.job,p.completed,p.total) }
+        if own && p.ritual == "checking" && p.total > 0 { v.p { v => v.class("tally"); v.text("${p.completed} of ${p.total} checks") } }
     }
 }
 
-priv fn page_view(mut v: web.View<Msg>, p: Page) {
+priv fn page_view(mut v: web.View<Msg>, p: Page, chorus: str) {
     v.div { v =>
         v.class("heading")
         v.button { v => v.class("action"); v.attr("data-command","close"); v.text("‹ Chats") }
@@ -115,7 +119,7 @@ priv fn page_view(mut v: web.View<Msg>, p: Page) {
     v.div { v =>
         v.id("page")
         v.key(p.mode)
-        v.div { v => v.class("banner ${p.mode}"); v.aria_hidden(); art(mut v,banner(p)) }
+        banner(mut v,p,chorus)
         v.div { v =>
             v.class("sheet")
             buttons(mut v,p.tabs)
