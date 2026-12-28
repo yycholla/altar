@@ -1,19 +1,59 @@
 import { mountWasm } from './blood-dom.js'
 import { BUILD } from './build.js'
 
+// The server allows images only from files that it lists, so the pictures are painted, as in the classic desk.
+const pictures = Object.fromEntries(await Promise.all(Object.entries({/*art*/}).map(async ([name, data]) =>
+  [name, await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]))])))
+customElements.define('desk-art', class extends HTMLElement {
+  static observedAttributes = ['name']
+  canvas = document.createElement('canvas')
+  constructor() {
+    super()
+    this.canvas.style.cssText = 'display:block;width:100%;height:100%'
+    this.attachShadow({ mode: 'open' }).append(this.canvas)
+  }
+  attributeChangedCallback(_, was, name) {
+    const picture = pictures[name]
+    if (!picture || was === name) return
+    this.canvas.width = picture.width
+    this.canvas.height = picture.height
+    this.canvas.getContext('2d').drawImage(picture, 0, 0)
+  }
+})
+
 const root = document.getElementById('app')
 const app = await mountWasm('./prototype.wasm', root)
 // HOST_CUSTOM in the pinned blood-dom runtime decodes as a Broadcast.
 const post = (topic, data) => app.notify(15, 0, topic + '\n' + data)
 let id = '', read = 0, lines = [], jobs = [], tag, timer, request
-let first = true, offline = false
+let first = true, offline = false, spent = 0, count = 0
 
 function render() {
   const thread = document.getElementById('thread')
   const follow = !thread || !read || thread.scrollHeight - thread.scrollTop - thread.clientHeight < 48
-  post('snapshot', JSON.stringify({ jobs, id, lines }))
+  post('snapshot', JSON.stringify({ jobs, id, lines, spent }))
   const next = document.getElementById('thread')
   if (next && follow) next.scrollTop = next.scrollHeight
+}
+
+/// The desk counts from when the job started, by the clock of the server.
+function age(response) {
+  const job = jobs.find(j => j.id === id)
+  const now = Number(response.headers.get('X-Now'))
+  if (job?.working || job?.planning) post('age', String(Math.max(0, now - job.started)))
+}
+
+/// The desk shows a result in place of the same last words of the agent.
+function add(event) {
+  const last = lines.at(-1)
+  if (event.kind === 'Answer' && last?.kind === 'Say' && last.plain === event.text) lines.pop()
+  const line = {
+    n: ++count, kind: event.kind === 'Image' ? 'Note' : event.kind, label: event.label,
+    text: event.kind === 'Image' ? `${event.label} · Image in classic desk` : event.markdown || event.text
+  }
+  // Keep comparison text out of the WASM payload, especially inline images.
+  if (event.kind === 'Say') Object.defineProperty(line, 'plain', { value: event.text })
+  lines.push(line)
 }
 
 function select(next) {
@@ -53,6 +93,7 @@ async function poll() {
     if (response.status === 304) {
       if (offline) post('notice', '')
       offline = false
+      age(response)
       return
     }
     if (!response.ok) throw Error()
@@ -62,11 +103,13 @@ async function poll() {
       .sort((a, b) => b.job.started - a.job.started)
       .map(({ job: j, alive }) => ({
         id: j.id, title: j.title || j.task.trim().split('\n')[0] || j.id,
-        task: j.task, agent: j.agent, repo: j.repo.split('/').pop(),
-        status: j.status === 'running' && !alive ? 'interrupted' : j.outcome || j.status,
+        task: j.task, repo: j.repo.split('/').pop(), status: j.status, outcome: j.outcome, alive,
+        why: j.why, into: j.into, fails: j.fails, asks: j.asks, changes: j.changes,
+        given: !!j.given, started: j.started, planning: j.planning,
         working: alive && j.status === 'running' && !j.planning
       }))
-    if (first && jobs.length && matchMedia('(min-width: 761px)').matches) {
+    spent = data.jobs.reduce((sum, { job }) => sum + job.cost_usd, 0)
+    if (first && jobs.length && matchMedia('(min-width: 900px)').matches) {
       first = false
       select(jobs[0].id)
       return
@@ -75,18 +118,17 @@ async function poll() {
     if (id && !jobs.some(j => j.id === id)) { select(''); return }
     for (const part of data.parts) {
       if (part.id !== id || part.read <= read) continue
-      for (const event of part.events) {
-        lines.push({ label: event.label || String(event.kind), text: event.kind === 'Image' ? '[Image in classic desk]' : event.text })
-      }
+      for (const event of part.events) add(event)
       if (lines.length > 300) {
         lines = lines.slice(-299)
-        lines.unshift({ label: "History", text: "Showing the latest 299 events. Open the classic desk for earlier messages." })
+        lines.unshift({ n: 0, kind: 'Note', label: '', text: "Showing the latest 299 events. Open the classic desk for earlier messages." })
       }
       read = part.read
     }
     tag = { body, value: response.headers.get('ETag') }
     offline = false
     render()
+    age(response)
     if (data.note) post('notice', data.note)
   } catch {
     if (current !== request) return

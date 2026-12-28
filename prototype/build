@@ -15,7 +15,29 @@ git -C "$root/upstream" archive "$rev" pkg/web examples/crud/crud.blood js/blood
 cp prototype.js prototype.html "$out/"
 cp "$root/js/blood-dom.min.js" "$out/blood-dom.js"
 cp "$root/LICENSE" "$out/blood-web-license.txt"
+node art.mjs "$out/surface.wasm" "$out/prototype.js"
 cp ./*.blood "$root/app/"
+# Stages, their pictures and the reading of Markdown are the desk's own.
+lift() {
+  local file=$1 name; shift
+  for name in "$@"; do
+    awk -v name="$name" '
+      !on && $0 ~ "^(pub |priv )?(fn|enum) " name "[(<: ]" { on = 1; found = 1; first = 1 }
+      on { print; if (/^}/ || first && /}$/) on = 0; first = 0 }
+      END { if (!found) { print "build: " FILENAME " no longer has " name > "/dev/stderr"; exit 1 } }' "$file"
+  done
+}
+{
+  echo 'namespace dashboard'
+  echo '@derive(Copy, Eq)'
+  lift ../src/art/scenes.blood Stage stage_from
+  echo '@derive(Copy)'
+  lift ../src/art/scenes.blood Plate plate_of plate_index
+  lift ../desk/model.blood Stage.name Stage.busy Stage.halted Stage.waiting span dollars
+  lift ../desk/view.blood listed file_count
+  lift ../desk/markdown.blood cells inline_text
+  lift ../desk/markdown.blood alignments | sed 's/ui\.TextAlign/str/;s/\.Center/"center"/;s/\.Right/"right"/;s/\.Left/"left"/'
+} > "$root/app/desk.blood"
 cd "$root"
 # Reuse the upstream SPA's WASM entry points under our namespace.
 sed -n '/^namespace crud/,$p' examples/crud/crud.blood | sed 's/^namespace crud/namespace dashboard/' >app/entry.blood

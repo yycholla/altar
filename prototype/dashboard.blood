@@ -1,25 +1,31 @@
 namespace dashboard
 
+@derive(Copy, std.Json)
+pub struct Changes { pub files: u64, pub added: u64, pub removed: u64 }
 @derive(std.Json)
 pub struct Job {
-    pub id: str, pub title: str, pub repo: str, pub status: str, pub agent: str
-    pub task: str, pub working: bool
+    pub id: str, pub title: str, pub repo: str, pub status: str, pub outcome: str, pub alive: bool
+    pub task: str, pub working: bool, pub given: bool, pub why: str, pub into: str
+    pub fails: Vec<str>, pub asks: Vec<str>, pub changes: Option<Changes> = .None
 }
+/// `kind` is one of the desk's events, or `Note` for a word from this page.
 @derive(std.Json)
-pub struct Line { pub label: str, pub text: str }
+pub struct Line { pub n: u64, pub kind: str, pub label: str, pub text: str }
 @derive(std.Json)
-pub struct Snapshot { pub jobs: Vec<Job>, pub id: str, pub lines: Vec<Line> }
+pub struct Snapshot { pub jobs: Vec<Job>, pub id: str, pub lines: Vec<Line>, pub spent: f64 }
 @derive(std.Json)
 pub struct Order { pub job: str, pub text: str, pub verb: str = "tell" }
 
 pub struct State {
-    pub data: Snapshot = Snapshot { jobs: [], id: "", lines: [] }
+    pub data: Snapshot = Snapshot { jobs: [], id: "", lines: [], spent: 0.0 }
     pub query: str = ""
     pub drafts: Map<str,str> = Map.new()
     pub request: u32 = 0u32
     pub pending: str = ""
+    /// How long the open job has been at work, in seconds.
+    pub age: u64 = 0
     pub notice: str = "Connecting…"
-    pub error: str = ""
+    pub errors: Map<str,str> = Map.new()
 }
 
 @derive(Copy, Eq, Show)
@@ -40,7 +46,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             let text = draft(s).trim()
             if text.is_empty() || !s.pending.is_empty() || !s.data.jobs.any({ j => j.id == s.data.id && j.working }) { return false }
             s.pending = s.data.id.clone()
-            s.error = ""
+            let _ = s.errors.remove(s.pending)
             let req = web.FetchReq.new("POST","/api/do")
             req.header("X-Altar","1")
             req.body = std.json.encode(Order { job: s.pending.clone(), text })
@@ -56,6 +62,7 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
     match ev {
         .Broadcast(m) => {
             if m.topic == "notice" { s.notice = m.data.clone(); return true }
+            if m.topic == "age" { s.age = std.num.parse_u64(m.data) ?? 0; return true }
             if m.topic != "snapshot" { return false }
             let .Ok(data) = try std.json.decode<Snapshot>(m.data) else { s.notice = "Invalid dashboard response"; return true }
             s.data = data
@@ -63,29 +70,205 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
         }
         .FetchOk(id,reply) if id == s.request && !s.pending.is_empty() => {
             if reply.status == 200 && reply.body.is_empty() { let _ = s.drafts.remove(s.pending) }
-            else { s.error = "Send failed · ${reply.status} ${reply.body}" }
+            else { s.errors.insert(s.pending.clone(),"Send failed · ${reply.status} ${reply.body}") }
             s.pending = ""
         }
         .Timeout(id) if id == s.request && !s.pending.is_empty() => {
             cmds.fetch_abort(id)
-            s.error = "Delivery unknown. Check the chat before retrying."
+            s.errors.insert(s.pending.clone(),"Delivery unknown. Check the chat before retrying.")
             s.pending = ""
         }
-        .FetchErr(id,_) if id == s.request && !s.pending.is_empty() => { s.error = "Delivery unknown. Check the chat before retrying."; s.pending = "" }
+        .FetchErr(id,_) if id == s.request && !s.pending.is_empty() => { s.errors.insert(s.pending.clone(),"Delivery unknown. Check the chat before retrying."); s.pending = "" }
         _ => return false
     }
     true
+}
+
+priv fn stage(j: Job) -> Stage { stage_from(j.status,j.outcome,j.alive) }
+
+priv fn tone(s: Stage) -> str {
+    if s == .Merged || s == .Ready { "wax" } else if s.busy() || s.halted() || s == .Ask { "blood" } else { "dim" }
+}
+
+/// One of the desk's pictures, painted by `desk-art` in prototype.js.
+priv fn art(mut v: web.View<Msg>, name: str) { v.custom("desk-art") { v => v.class(name); v.attr("name",name); v.aria_hidden() } }
+
+priv fn table_row(mut v: web.View<Msg>, fields: Vec<str>, align: Vec<str>, head: bool) {
+    v.tr { v =>
+        for j in 0..fields.len() {
+            v.el(if head { "th" } else { "td" }) { v => v.class(align[j]); v.text(inline_text(fields[j])) }
+        }
+    }
+}
+
+/// The Markdown that `prose` of the desk shows, as real elements.
+priv fn prose(mut v: web.View<Msg>, text: str) {
+    let lines = text.lines()
+    let i = 0u64
+    while i < lines.len() {
+        let l = lines[i]
+        i += 1
+        if l.trim().starts_with("```") {
+            let code: Vec<str> = []
+            while i < lines.len() && !lines[i].trim().starts_with("```") { code.push(lines[i].clone()); i += 1 }
+            i += 1
+            v.pre { v => v.text(std.text.join(code,"\n")) }
+            continue
+        }
+        if i < lines.len() && l.contains("|") && lines[i].contains("-") {
+            let (align,header) = (alignments(lines[i]),cells(l))
+            if !align.is_empty() && header.len() == align.len() {
+                i += 1
+                v.table { v =>
+                    v.thead { v => table_row(mut v,header,align,true) }
+                    v.tbody { v =>
+                        while i < lines.len() && lines[i].contains("|") && !lines[i].trim().starts_with("```") {
+                            let fields = cells(lines[i])
+                            if fields.len() != align.len() { break }
+                            table_row(mut v,fields,align,false)
+                            i += 1
+                        }
+                    }
+                }
+                continue
+            }
+        }
+        if l.trim().is_empty() { v.div { v => v.class("gap") }; continue }
+        let hashes = 0u64
+        while hashes < l.len() && l.byte(hashes) == '#' { hashes += 1 }
+        if hashes > 0 && hashes <= 6 && hashes < l.len() && l.byte(hashes) == ' ' {
+            v.h2 { v => v.class(if hashes == 1 { "big" } else { "" }); v.text(inline_text(l[hashes..l.len()].trim())) }
+        } else if l.starts_with("- ") || l.starts_with("* ") || l.starts_with("+ ") {
+            v.ul { v => v.li { v => v.text(inline_text(l[2..l.len()])) } }
+        } else if l.starts_with("> ") {
+            v.blockquote { v => v.text(inline_text(l[2..l.len()])) }
+        } else {
+            let strong = l.starts_with("**") && l.ends_with("**") && l.len() > 4
+            v.p { v => v.class(if strong { "strong" } else { "" }); v.text(inline_text(l)) }
+        }
+    }
+}
+
+priv fn bubble(mut v: web.View<Msg>, key: str, text: str) { v.div { v => v.key(key); v.class("bubble"); prose(mut v,text) } }
+
+priv fn is_step(l: Line) -> bool { l.kind == "Tool" || l.kind == "Trouble" }
+
+/// Steps in a row take one line until someone wants to see them.
+priv fn steps(mut v: web.View<Msg>, lines: Vec<Line>, from: u64, to: u64) {
+    let failed: u64 = 0
+    for i in from..to { if lines[i].kind == "Trouble" { failed += 1 } }
+    let n = to-from-failed
+    let last = lines[to-1]
+    let said = last.text.lines()
+    v.details { v =>
+        v.key("line${lines[from].n}")
+        v.class("steps")
+        v.summary { v =>
+            v.span { v => v.class("count"); v.text("$n ${if n == 1 { "step" } else { "steps" }}") }
+            v.span { v => v.class("last"); v.text("${last.label}  ${if said.is_empty() { "" } else { said[0] }}") }
+        }
+        for i in from..to {
+            v.div { v =>
+                v.class(if lines[i].kind == "Trouble" { "step bad" } else { "step" })
+                v.span { v => v.text(lines[i].label) }
+                v.div { v => v.text(lines[i].text) }
+            }
+        }
+    }
+}
+
+/// How a job ended, in the words of the desk.
+priv fn result_card(mut v: web.View<Msg>, j: Job, s: Stage) {
+    let detail = match s {
+        .Ready => "It passed every rule of the gate."
+        .Ask => "The gate asks about:\n${listed(j.asks)}"
+        .Refused => "The gate refused the commit:\n${listed(j.fails)}"
+        .Merged => "${j.into} has this change now."
+        .Unchanged => "The agent left the files as they were."
+        .Lost => "This job was interrupted."
+        .Unjudged => "There is no verdict, so it can't merge."
+        .Stopped => "You stopped the agent. Its changes are gone."
+        _ => j.why.clone()
+    }
+    v.div { v =>
+        v.key("result")
+        v.class(if s.waiting() { "card waiting" } else { "card" })
+        v.div { v =>
+            v.class("copy")
+            v.div { v => v.class("stage ${tone(s)}"); v.text(s.name()) }
+            v.div { v => v.class("detail"); prose(mut v,detail) }
+            if j.changes is .Some(c) { v.div { v => v.class("size"); v.text("${file_count(c.files)} · +${c.added} −${c.removed}") } }
+        }
+        art(mut v,"plate${plate_index(plate_of(s))}")
+    }
+}
+
+priv fn busy_line(mut v: web.View<Msg>, text: str) {
+    v.div { v =>
+        v.key("busy")
+        v.class("busy")
+        art(mut v,"face")
+        v.span { v => v.class("embers"); v.aria_hidden(); for _ in 0..3 { v.span { _ => {} } } }
+        v.text(text)
+    }
+}
+
+priv fn thread(mut v: web.View<Msg>, s: State, j: Job) {
+    let at = stage(j)
+    let lines = s.data.lines
+    bubble(mut v,"task",j.task.trim())
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        let key = "line${l.n}"
+        if is_step(l) {
+            let to = i
+            while to < lines.len() && is_step(lines[to]) { to += 1 }
+            steps(mut v,lines,i,to)
+            i = to
+            continue
+        }
+        if l.kind == "You" { bubble(mut v,key,l.text) }
+        else if l.kind == "Say" || l.kind == "Answer" { v.div { v => v.key(key); v.class("speech"); art(mut v,"face"); v.div { v => v.class("words"); prose(mut v,l.text) } } }
+        else { v.div { v => v.key(key); v.class("note"); v.text(l.text) } }
+        i += 1
+    }
+    if at == .Working { busy_line(mut v,"${if j.given { "Resolving conflicts" } else { "Working" }}, ${span(s.age)}") }
+    else if at == .Judging { busy_line(mut v,"The gate is testing the commit") }
+    else { result_card(mut v,j,at) }
+}
+
+priv fn entry(mut v: web.View<Msg>, j: Job, i: u64, picked: bool) {
+    let at = stage(j)
+    v.button { v =>
+        v.key(j.id)
+        v.class(if picked { "job selected" } else { "job" })
+        if picked { v.aria("current","true") }
+        v.on_click(.Select(i))
+        v.span { v => v.class("star"); art(mut v,if at.busy() { "beacon" } else if at.waiting() { "point" } else { "faint" }) }
+        v.span { v => v.class("title"); v.text(j.title) }
+        v.span { v => v.class("about"); v.span { v => v.class(tone(at)); v.text(at.name()) }; v.text(" "); v.span { v => v.class("project"); v.text(j.repo) } }
+        if j.changes is .Some(c) {
+            v.span { v =>
+                v.class("about")
+                v.text("${file_count(c.files)} ")
+                v.span { v => v.class("moss"); v.text("+${c.added}") }
+                v.text(" ")
+                v.span { v => v.class("blood"); v.text("−${c.removed}") }
+            }
+        }
+    }
 }
 
 pub fn draw(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class(if s.data.id.is_empty() { "desk" } else { "desk open" })
         v.nav { v =>
-            v.div { v => v.class("brand"); v.text("Altar"); v.a("/") { v => v.text("Classic desk ↗") } }
+            v.div { v => v.class("brand"); v.role("img"); v.aria_label("Altar"); art(mut v,"logo"); art(mut v,"word") }
             v.input { v =>
                 v.type_attr("search")
                 v.aria_label("Search jobs")
-                v.placeholder("Search jobs…")
+                v.placeholder("Search jobs")
                 v.value_prop(s.query)
                 v.on_input(.Search)
             }
@@ -94,60 +277,54 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 let count: u64 = 0
                 for i in 0..s.data.jobs.len() {
                     let j = s.data.jobs[i]
-                    if !"${j.repo} ${j.title} ${j.status} ${j.id}".lower().contains(s.query.lower()) { continue }
+                    if !"${j.repo} ${j.title} ${j.status} ${j.outcome} ${stage(j).name()} ${j.id}".lower().contains(s.query.lower()) { continue }
                     count += 1
-                    v.button { v =>
-                        v.key(j.id)
-                        v.class(if s.data.id == j.id { "selected" } else { "job" })
-                        v.on_click(.Select(i))
-                        v.span { v => v.class("meta"); v.text(j.repo); v.span { v => v.class(if j.working { "live" } else { "status" }); v.text(j.status) } }
-                        v.span { v => v.class("title"); v.text(j.title) }
-                    }
+                    entry(mut v,j,i,s.data.id == j.id)
                 }
-                if count == 0 { v.div { v => v.class("muted"); v.text(if s.query.is_empty() { "No jobs" } else { "No matches" }) } }
+                if count == 0 { v.div { v => v.class("none"); v.text(if s.query.is_empty() { "No jobs" } else { "No matches" }) } }
             }
             v.div { v => v.class("notice"); v.text(s.notice) }
+            v.div { v =>
+                v.class("total")
+                v.span { v => v.text("about ${dollars(s.data.spent)} spent") }
+                v.a("/") { v => v.class("action"); v.text("Classic desk ↗") }
+            }
         }
         v.main_el { v =>
             for j in s.data.jobs {
                 if j.id != s.data.id { continue }
+                let at = stage(j)
                 v.div { v =>
                     v.class("heading")
-                    v.button { v => v.class("back"); v.on_click(.Back); v.text("← Jobs") }
-                    v.div { v => v.class("muted"); v.text("${j.repo} / ${j.id} · ${j.status}") }
-                    v.h1 { v => v.text(j.title) }
-                }
-                v.div { v =>
-                    v.id("thread")
-                    v.div { v => v.class("human"); v.text(j.task) }
-                    for line in s.data.lines {
-                        v.div { v =>
-                            v.class("entry")
-                            v.span { v => v.text(line.label) }
-                            v.div { v => v.text(line.text) }
-                        }
+                    v.button { v => v.class("action back"); v.on_click(.Back); v.text("‹ All") }
+                    v.div { v =>
+                        v.class("name")
+                        v.h1 { v => v.title_attr(j.title); v.text(j.title) }
+                        v.div { v => v.class("about"); v.span { v => v.class(tone(at)); v.text(at.name()) }; v.text(" "); v.span { v => v.title_attr("Job ${j.id}"); v.text(j.repo) } }
                     }
                 }
+                v.div { v => v.id("thread"); v.div { v => v.key(j.id); v.class("column"); thread(mut v,s,j) } }
                 v.div { v =>
                     v.class("foot")
                     v.div { v => v.class("notice"); v.text(s.notice) }
-                    v.div { v => v.class("notice"); v.text(s.error) }
+                    v.div { v => v.class("notice"); v.text(s.errors.lookup(j.id) ?? "") }
                     if j.working {
                         v.div { v =>
                             v.class("compose")
                             v.textarea { v =>
                                 v.aria_label("Message agent")
-                                v.placeholder("Message ${j.agent}…")
+                                v.placeholder("Tell the agent something")
+                                v.attr("rows","1")
                                 v.value_prop(draft(s))
                                 v.disabled(s.pending == j.id)
                                 v.on_input(.Draft)
                             }
-                            v.button { v => v.disabled(!s.pending.is_empty() || draft(s).trim().is_empty()); v.on_click(.Send); v.text("Send ↑") }
+                            v.button { v => v.class("send"); v.disabled(!s.pending.is_empty() || draft(s).trim().is_empty()); v.on_click(.Send); art(mut v,"stamp"); v.span { v => v.text("Send") } }
                         }
-                    } else { v.a("/") { v => v.text("Open classic desk for follow-ups and review ↗") } }
+                    } else { v.a("/") { v => v.class("action"); v.text("Classic desk for follow-ups and review ↗") } }
                 }
             }
-            if s.data.id.is_empty() { v.div { v => v.class("empty"); v.text("Select a job to read its chat") } }
+            if s.data.id.is_empty() { v.div { v => v.class("empty"); art(mut v,"shrine"); v.div { v => v.text(if s.data.jobs.is_empty() { "No jobs yet" } else { "Select a job to read its chat" }) } } }
         }
     }
 }

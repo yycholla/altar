@@ -400,9 +400,9 @@ The window reads the job folder and runs `altar` for everything that changes som
 
 ### Experimental Blood Web dashboard
 
-`desk/build prototype` builds the regular web desk plus an optional [blood-web](https://github.com/anomalyco/blood-web) client at `/prototype.html` on the same authenticated server. The first build fetches a pinned Git revision and uses Blood 0.0.23 in a separate workspace. The normal `desk/build page` build omits the prototype. Both serve the classic desk at `/`.
+`desk/build prototype` builds the regular web desk plus an optional [blood-web](https://github.com/anomalyco/blood-web) client at `/prototype.html` on the same authenticated server. The first build fetches a pinned Git revision and uses Blood 0.0.23 in a separate workspace. The build uses Node.js 22.2 or later to extract the classic desk artwork. The normal `desk/build page` build omits the prototype. Both serve the classic desk at `/`.
 
-Search unarchived jobs, read the selected job’s plain-text log and send a message to a running agent. Messages reach the real agent. Drafts survive job switches in the current tab until reload. Long chats show recent events only. Use the classic desk for history across follow-ups, images, starting jobs, review and settings.
+Search unarchived jobs, read the selected job’s chat and send a message to a running agent. Messages reach the real agent. Drafts survive job switches in the current tab until reload. Long chats show recent events only. Use the classic desk for history across follow-ups, images, starting jobs, review and settings.
 
 After building, `node prototype/smoke.cjs` runs a disposable server and Chromium with two fixture jobs. It needs Chromium at `/usr/bin/chromium` and a resolvable `playwright-core` module. The test intercepts message sends.
 
