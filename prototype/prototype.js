@@ -25,13 +25,13 @@ const root = document.getElementById('app')
 const app = await mountWasm('./prototype.wasm', root)
 // HOST_CUSTOM in the pinned blood-dom runtime decodes as a Broadcast.
 const post = (topic, data) => app.notify(15, 0, topic + '\n' + data)
-let id = '', read = 0, lines = [], jobs = [], tag, timer, request
+let id = '', read = 0, limit = 300, owner = false, lines = [], jobs = [], tag, timer, request
 let first = true, offline = false, spent = 0, count = 0
 
 function render() {
   const thread = document.getElementById('thread')
   const follow = !thread || !read || thread.scrollHeight - thread.scrollTop - thread.clientHeight < 48
-  post('snapshot', JSON.stringify({ jobs, id, lines, spent }))
+  post('snapshot', JSON.stringify({ jobs, id, lines:lines.slice(-limit), earlier:lines.length > limit, spent, owner }))
   const next = document.getElementById('thread')
   if (next && follow) next.scrollTop = next.scrollHeight
 }
@@ -45,21 +45,48 @@ function age(response) {
 
 /// The desk shows a result in place of the same last words of the agent.
 function add(event) {
+  if (event.kind === 'Image') {
+    const key = String(++count)
+    try {
+      if (photos.size >= 12) throw Error()
+      photos.set(key,png(event.text))
+      lines.push({n:count,kind:'Image',label:event.label,text:key})
+    } catch { lines.push({n:count,kind:'Note',label:'',text:'Image unavailable or preview limit reached'}) }
+    return
+  }
   const last = lines.at(-1)
   if (event.kind === 'Answer' && last?.kind === 'Say' && last.plain === event.text) lines.pop()
   const line = {
-    n: ++count, kind: event.kind === 'Image' ? 'Note' : event.kind, label: event.label,
-    text: event.kind === 'Image' ? `${event.label} · Image in classic desk` : event.markdown || event.text
+    n: ++count, kind: event.kind, label: event.label,
+    text: event.markdown || event.text
   }
   // Keep comparison text out of the WASM payload, especially inline images.
   if (event.kind === 'Say') Object.defineProperty(line, 'plain', { value: event.text })
   lines.push(line)
 }
 
+function refresh() {
+  request?.abort()
+  clearTimeout(timer)
+  request = null
+  tag = null
+  poll()
+}
+
+let chain = []
 function select(next) {
   request?.abort()
   clearTimeout(timer)
+  request = null
   id = next
+  chain = []
+  photos.clear()
+  limit = 300
+  const visited = new Set()
+  for (let job = jobs.find(j => j.id === id); job && !visited.has(job.id); job = jobs.find(j => j.id === job.after)) {
+    visited.add(job.id)
+    chain.unshift(job)
+  }
   read = 0
   lines = []
   tag = null
@@ -67,18 +94,260 @@ function select(next) {
   poll()
 }
 
-root.addEventListener('bw-port', e => queueMicrotask(() => select(e.detail)))
+// Keep the full desk's review, criteria and release workflows in their own document.
+// State passes directly between same-origin elements, never through a URL or storage.
+const workspace = document.querySelector('#workspace')
+const saved = new Map()
+let pane, route, initialJob, resumeJob
+const titles = {
+  new: 'New task', dashboard: 'Dashboard', settings: 'Settings', chat: 'Conversation',
+  files: 'Changes', review: 'Pull request', gate: 'Gate'
+}
+// Quick launches use the same project defaults as the desk. The advanced
+// editor takes over the draft for criteria, attachments and folder browsing.
+const task = document.querySelector('#task')
+const form = task.querySelector('form')
+const fields = form.elements
+const taskError = task.querySelector('.notice')
+const drafts = new Map()
+let prefs, agents = [], parentJob = '', launch
+const list = (name, values) => {
+  document.getElementById(name).replaceChildren(...Array.from(new Set(values.filter(Boolean)), v => new Option(v,v)))
+}
+function defaults(agentOnly = false) {
+  const overrides = new Map(prefs.overrides.filter(o => o.repo === fields.repo.value).map(o => [o.key,o.value]))
+  const get = (key, base) => overrides.has(key) ? (overrides.get(key) === 'default' ? '' : overrides.get(key)) : base
+  if (!agentOnly) {
+    fields.base.value = get('branch',prefs.branch)
+    fields.agent.value = get('agent',prefs.agent)
+    fields.budget.value = get('budget',prefs.budget)
+    fields.minutes.value = get('minutes',prefs.minutes)
+  }
+  const agent = fields.agent.value
+  const pick = prefs.picks.find(p => p.name === agent)
+  fields.model.value = get(agent+'.model',pick?.model || '')
+  fields.effort.value = get(agent+'.effort',pick?.effort || '')
+  fields.speed.value = get(agent+'.speed',pick?.fast ? 'fast' : 'normal') || 'normal'
+  list('models',agents.find(a => a.name === agent)?.models.map(m => m.id) || [])
+}
+fields.repo.onchange = () => defaults()
+fields.agent.onchange = () => defaults(true)
+function compose(after) {
+  if (!prefs || launch) { post('notice',launch ? 'Waiting for the previous launch…' : 'Waiting for project settings…'); return }
+  parentJob = after
+  const project = root.querySelector('select').value
+  const current = jobs.find(j => j.id === (after || id))
+  list('projects',[...prefs.projects,...jobs.map(j => j.path)])
+  list('agents',[prefs.agent,...agents.map(a => a.name),...prefs.picks.map(p => p.name)])
+  fields.repo.value = after ? current.path : project || current?.path || prefs.projects[0] || ''
+  defaults()
+  fields.text.value = ''
+  const draft = drafts.get(after)
+  if (draft) {
+    fields.repo.value = draft.repo
+    fields.agent.value = draft.agent
+    defaults(true)
+    for (const [key,value] of Object.entries(draft)) fields[key].value = value
+  }
+  task.querySelector('h2').textContent = after ? 'Follow up · ' + current.title : 'New task'
+  task.querySelector('.options').hidden = !!after
+  task.querySelector('[value=propose]').hidden = !!after
+  task.querySelector('[value=run]').textContent = after ? 'Start follow-up' : 'Start task'
+  taskError.textContent = ''
+  task.showModal()
+  fields.text.focus()
+}
+function stash() {
+  drafts.set(parentJob,Object.fromEntries(new FormData(form)))
+}
+task.oncancel = e => { if (form.querySelector('fieldset').disabled) e.preventDefault(); else stash() }
+task.querySelector('#cancel').onclick = () => { stash(); task.close() }
+task.querySelector('#advanced').onclick = () => {
+  stash()
+  task.close()
+  openDesk(parentJob ? 'chat' : 'new')
+}
+form.onsubmit = async e => {
+  e.preventDefault()
+  if (!e.submitter || launch) return
+  if (!fields.text.value.trim()) { taskError.textContent = 'Write a message first.'; return }
+  const order = {...Object.fromEntries(new FormData(form)), job:parentJob, verb:e.submitter.value}
+  order.text = order.text.trim()
+  if (order.job) order.verb = 'run'
+  if (!order.model) order.model = 'default'
+  if (!order.effort) order.effort = 'default'
+  const before = new Set(jobs.map(j => j.id))
+  taskError.textContent = ''
+  form.querySelector('fieldset').disabled = fields.cancel.disabled = true
+  try {
+    const r = await fetch('/api/do',{method:'POST',headers:{'X-Altar':'1'},body:JSON.stringify(order),signal:AbortSignal.timeout(30000)})
+    const note = await r.text()
+    if (!r.ok || note) { taskError.textContent = note || 'Request failed (' + r.status + ')'; return }
+    launch = {before,order,until:Date.now()+30000}
+    drafts.delete(parentJob)
+    task.close()
+    refresh()
+  } catch { taskError.textContent = 'Launch status unknown. Check jobs before retrying.' }
+  finally { form.querySelector('fieldset').disabled = fields.cancel.disabled = false }
+}
+
+function openDesk(mode) {
+  const job = ['new','settings','dashboard'].includes(mode) ? '' : id
+  route = mode + '/' + job
+  initialJob = job
+  const state = saved.get(route) || {
+    list: false, open: job, setup: mode === 'settings', dashboard: mode === 'dashboard',
+    tab: mode === 'gate' ? 2 : ['review','files'].includes(mode) ? 1 : 0,
+    view: mode === 'files' ? 1 : 0
+  }
+  if (mode === 'new' || mode === 'chat') {
+    const d = drafts.get(job)
+    if (d) {
+      state.draft = d.text
+      state.prefs = JSON.stringify(prefs)
+      state.settings = [d.repo,d.base,d.budget,d.minutes,d.model,d.agent,d.effort,d.speed]
+    }
+  }
+  pane = document.createElement('iframe')
+  pane.title = titles[mode]
+  pane.deskState = JSON.stringify(state)
+  pane.src = '/workspace.html'
+  document.querySelector('#panel-title').textContent = titles[mode]
+  request?.abort()
+  request = null
+  clearTimeout(timer)
+  workspace.append(pane)
+  workspace.showModal()
+}
+function closeDesk() {
+  const raw = pane.keepDesk?.()
+  if (pane.keepDesk && !raw && !confirm('A menu or operation is open. Leave without saving this view?')) return
+  const state = raw && JSON.parse(raw)
+  if (state && state.open === initialJob && !state.setup && !state.list && !state.dashboard &&
+      (state.draft || state.image || state.remark || state.others.length || state.stash.length)) saved.set(route,state)
+  else saved.delete(route)
+  if (state && (route.startsWith('chat/') || route.startsWith('new/'))) {
+    if (state.open !== initialJob) drafts.delete(initialJob)
+    else if (drafts.has(initialJob)) drafts.get(initialJob).text = state.draft
+  }
+  workspace.close()
+  pane.remove()
+  pane = null
+  const next = state?.open || id
+  if (next !== id) resumeJob = next
+  refresh()
+}
+workspace.oncancel = e => { e.preventDefault(); closeDesk() }
+document.querySelector('#return').onclick = closeDesk
+
+let directing = false
+async function direct(verb) {
+  const job = jobs.find(j => j.id === id)
+  if (!job || directing) return
+  const warning = verb === 'archive' ? ' Configured cleanup may remove the worktree and local edits.' : ''
+  if (!confirm(verb[0].toUpperCase() + verb.slice(1) + ' “' + job.title + '”?' + warning)) return
+  directing = true
+  try {
+    const r = await fetch('/api/do', { method:'POST', headers:{'X-Altar':'1'},
+      body: JSON.stringify({verb, job:job.id}), signal:AbortSignal.timeout(30000) })
+    const error = await r.text()
+    if (!r.ok || error) { alert(error || 'Request failed (' + r.status + ')'); return }
+    if (job.id === id && ['restore','archive'].includes(verb)) select('')
+    else refresh()
+  } catch { alert('Result unknown. Check the job before retrying.') }
+  finally { directing = false }
+}
+
+const photos = new Map(), uploads = new Map()
+function png(data) {
+  if (data.length > 5592408 || !data.startsWith('iVBORw0KGgo')) throw Error()
+  const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
+  const header = new DataView(bytes.buffer)
+  const w = header.getUint32(16), h = header.getUint32(20)
+  if (bytes.length > 4194304 || !w || !h || w > 8192 || h > 8192 || w*h > 12000000 ||
+      bytes[24] !== 8 || ![0,2,4,6].includes(bytes[25]) || bytes[28]) throw Error()
+  return new Blob([bytes], {type:'image/png'})
+}
+customElements.define('chat-photo', class extends HTMLElement {
+  static observedAttributes = ['name']
+  attributeChangedCallback(_, old, key) {
+    if (old === key) return
+    this.replaceChildren()
+    const data = photos.get(key) || uploads.get(key)
+    if (!data) { this.textContent = 'Image unavailable'; return }
+    createImageBitmap(data).then(image => {
+      if (this.getAttribute('name') === key) {
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        canvas.getContext('2d').drawImage(image,0,0)
+        this.replaceChildren(canvas)
+      }
+      image.close()
+    }).catch(() => { this.textContent = 'Could not display PNG' })
+  }
+})
+const attachment = document.querySelector('#attachment')
+new MutationObserver(() => {
+  if (id && !root.querySelector('.attached') && root.querySelector('textarea')) uploads.delete('draft-' + id)
+}).observe(root,{childList:true,subtree:true})
+function attach(file) {
+  const target = id
+  const reader = new FileReader()
+  const invalid = () => alert('Use an 8-bit RGB or grayscale PNG up to 4 MiB and 12 megapixels.')
+  if (file.size > 4194304 || file.type !== 'image/png') return invalid()
+  reader.onload = () => {
+    if (target !== id || workspace.open) return
+    const data = reader.result.split(',')[1]
+    if (root.querySelector('textarea')?.disabled) return
+    const key = 'draft-' + id
+    try { uploads.set(key,png(data)) } catch { return invalid() }
+    post('image',data)
+    const preview = root.querySelector('.attached chat-photo')
+    if (preview) preview.attributeChangedCallback('name',null,key)
+  }
+  reader.onerror = invalid
+  reader.readAsDataURL(file)
+}
+attachment.onchange = () => { if (attachment.files.length) attach(attachment.files[0]); attachment.value = '' }
+root.addEventListener('paste', e => {
+  const file = e.clipboardData.files[0]
+  if (file && e.target.matches('textarea')) { e.preventDefault(); attach(file) }
+})
+root.addEventListener('keydown', e => {
+  if (e.target.matches('textarea') && e.key === 'Enter' && !e.shiftKey && !e.isComposing &&
+      (!matchMedia('(pointer:coarse)').matches || e.ctrlKey || e.metaKey)) {
+    e.preventDefault()
+    root.querySelector('.send')?.click()
+  }
+})
+root.addEventListener('bw-port', e => queueMicrotask(() => {
+  const mode = e.detail
+  if (e.target === root) return select(mode)
+  if (mode === 'new') return compose('')
+  if (mode === 'chat' && !jobs.find(j => j.id === id)?.planning) return compose(id)
+  if (mode === 'attach') return attachment.click()
+  if (mode === 'earlier') {
+    const thread = document.querySelector('#thread')
+    const offset = thread.scrollHeight - thread.scrollTop
+    limit += 300
+    render()
+    thread.scrollTop = thread.scrollHeight - offset
+  } else if (Object.hasOwn(titles,mode)) openDesk(mode)
+  else direct(mode)
+}), true)
+
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && !request) { clearTimeout(timer); poll() }
 })
 
 // Keep the response headers that blood-web's FetchReply omits.
 async function poll() {
-  if (document.hidden) return
+  if (document.hidden || workspace.open || request) return
   const current = request = new AbortController()
-  const body = JSON.stringify({ parts: id ? [{ id, read }] : [] })
+  const body = JSON.stringify({ parts: !id ? [] : read ? [{ id, read }] : chain.map(j => ({id:j.id,read:0})) })
   const headers = { 'X-Altar': '1' }
-  if (tag?.body === body) headers['If-None-Match'] = tag.value
+  if (!launch && tag?.body === body) headers['If-None-Match'] = tag.value
   try {
     const response = await fetch('/api/look', {
       method: 'POST', headers, body, cache: 'no-store',
@@ -99,37 +368,61 @@ async function poll() {
     if (!response.ok) throw Error()
     const data = await response.json()
     if (current !== request) return
-    jobs = data.jobs.filter(({ job }) => !job.archived)
+    prefs = data.prefs
+    agents = data.agents
+    owner = data.can_publish
+    jobs = data.jobs
       .sort((a, b) => b.job.started - a.job.started)
       .map(({ job: j, alive }) => ({
         id: j.id, title: j.title || j.task.trim().split('\n')[0] || j.id,
-        task: j.task, repo: j.repo.split('/').pop(), status: j.status, outcome: j.outcome, alive,
+        after:j.after, path:j.repo, archived:j.archived, task: j.task, repo: j.repo.split('/').pop(), status: j.status, outcome: j.outcome, alive,
         why: j.why, into: j.into, fails: j.fails, asks: j.asks, changes: j.changes,
         given: !!j.given, started: j.started, planning: j.planning,
         working: alive && j.status === 'running' && !j.planning
       }))
     spent = data.jobs.reduce((sum, { job }) => sum + job.cost_usd, 0)
-    if (first && jobs.length && matchMedia('(min-width: 900px)').matches) {
+    if (resumeJob) {
+      const next = resumeJob
+      resumeJob = ''
+      if (jobs.some(j => j.id === next)) { select(next); return }
+    }
+    if (launch) {
+      const {before,order,until} = launch
+      const next = jobs.find(j => !before.has(j.id) && j.after === order.job && j.path === order.repo && j.task.trim() === order.text)
+      if (next) { launch = null; select(next.id); return }
+      if (data.said || Date.now() >= until) {
+        drafts.set(order.job, Object.fromEntries(new FormData(form)))
+        launch = null
+        alert(data.said || 'Could not identify the new job. Check the list before retrying.')
+      }
+    }
+    if (first && jobs.some(j => !j.archived) && matchMedia('(min-width: 900px)').matches) {
       first = false
-      select(jobs[0].id)
+      select(jobs.find(j => !j.archived).id)
       return
     }
     first = false
     if (id && !jobs.some(j => j.id === id)) { select(''); return }
-    for (const part of data.parts) {
-      if (part.id !== id || part.read <= read) continue
-      for (const event of part.events) add(event)
-      if (lines.length > 300) {
-        lines = lines.slice(-299)
-        lines.unshift({ n: 0, kind: 'Note', label: '', text: "Showing the latest 299 events. Open the classic desk for earlier messages." })
+    if (id && !read && !lines.length) {
+      for (const job of chain) {
+        add({kind:'You',label:'You',text:job.task})
+        const part = data.parts.find(p => p.id === job.id)
+        for (const event of part?.events || []) add(event)
+        if (job.id === id) read = part?.read || 0
       }
-      read = part.read
+    } else {
+      for (const part of data.parts) {
+        if (part.id !== id || part.read <= read) continue
+        for (const event of part.events) add(event)
+        read = part.read
+      }
     }
     tag = { body, value: response.headers.get('ETag') }
     offline = false
     render()
     age(response)
-    if (data.note) post('notice', data.note)
+    if (launch) post('notice','Starting task…')
+    else if (data.note) post('notice', data.note)
   } catch {
     if (current !== request) return
     offline = true

@@ -5,20 +5,23 @@ pub struct Changes { pub files: u64, pub added: u64, pub removed: u64 }
 @derive(std.Json)
 pub struct Job {
     pub id: str, pub title: str, pub repo: str, pub status: str, pub outcome: str, pub alive: bool
-    pub task: str, pub working: bool, pub given: bool, pub why: str, pub into: str
+    pub archived: bool, pub path: str, pub task: str, pub planning: bool, pub working: bool, pub given: bool, pub why: str, pub into: str
     pub fails: Vec<str>, pub asks: Vec<str>, pub changes: Option<Changes> = .None
 }
 /// `kind` is one of the desk's events, or `Note` for a word from this page.
 @derive(std.Json)
 pub struct Line { pub n: u64, pub kind: str, pub label: str, pub text: str }
 @derive(std.Json)
-pub struct Snapshot { pub jobs: Vec<Job>, pub id: str, pub lines: Vec<Line>, pub spent: f64 }
+pub struct Snapshot { pub jobs: Vec<Job>, pub id: str, pub lines: Vec<Line>, pub owner: bool, pub earlier: bool, pub spent: f64 }
 @derive(std.Json)
-pub struct Order { pub job: str, pub text: str, pub verb: str = "tell" }
+pub struct Order { pub image: str = "", pub job: str, pub text: str, pub verb: str = "tell" }
 
 pub struct State {
-    pub data: Snapshot = Snapshot { jobs: [], id: "", lines: [], spent: 0.0 }
+    pub data: Snapshot = Snapshot { jobs: [], id: "", lines: [], owner: false, earlier: false, spent: 0.0 }
+    pub archived: bool = false
+    pub project: str = ""
     pub query: str = ""
+    pub images: Map<str,str> = Map.new()
     pub drafts: Map<str,str> = Map.new()
     pub request: u32 = 0u32
     pub pending: str = ""
@@ -29,7 +32,7 @@ pub struct State {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Msg { Select(u64), Back, Search, Draft, Send }
+pub enum Msg { Select(u64), Back, Search, Draft, RemoveImage, Send, Project, Archive, Panel(u64) }
 
 pub fn State.open(_raw: str) -> State { State {} }
 pub fn init(mut _s: State, mut _cmds: web.Cmds<Msg>) {}
@@ -38,18 +41,26 @@ priv fn draft(s: State) -> str { s.drafts.lookup(s.data.id) ?? "" }
 
 pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
     match msg {
+        .Project => s.project = ev.value.clone(),
+        .Archive => s.archived = !s.archived,
+        .Panel(i) => cmds.port("actions",PANELS[i]),
         .Select(i) => cmds.port("app",s.data.jobs[i].id),
         .Back => cmds.port("app",""),
         .Search => s.query = ev.value.clone(),
         .Draft => s.drafts.insert(s.data.id.clone(),ev.value.clone()),
+        .RemoveImage => {
+            if s.pending != s.data.id { let _ = s.images.remove(s.data.id) }
+        }
         .Send => {
             let text = draft(s).trim()
+            let image = s.images.lookup(s.data.id) ?? ""
+            if !image.is_empty() && text.is_empty() { text = "See attached image." }
             if text.is_empty() || !s.pending.is_empty() || !s.data.jobs.any({ j => j.id == s.data.id && j.working }) { return false }
             s.pending = s.data.id.clone()
             let _ = s.errors.remove(s.pending)
             let req = web.FetchReq.new("POST","/api/do")
             req.header("X-Altar","1")
-            req.body = std.json.encode(Order { job: s.pending.clone(), text })
+            req.body = std.json.encode(Order { job: s.pending.clone(), text, image })
             s.request += 1u32
             cmds.fetch(s.request,req)
             cmds.timeout(s.request,30000u32)
@@ -62,14 +73,20 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
     match ev {
         .Broadcast(m) => {
             if m.topic == "notice" { s.notice = m.data.clone(); return true }
+            if m.topic == "image" {
+                if s.pending != s.data.id { s.images.insert(s.data.id.clone(),m.data.clone()) }
+                return true
+            }
             if m.topic == "age" { s.age = std.num.parse_u64(m.data) ?? 0; return true }
             if m.topic != "snapshot" { return false }
             let .Ok(data) = try std.json.decode<Snapshot>(m.data) else { s.notice = "Invalid dashboard response"; return true }
+            if !s.project.is_empty() && !data.jobs.any({ j => j.path == s.project }) { s.project = "" }
+            if data.id != s.data.id { s.age = 0 }
             s.data = data
             s.notice = ""
         }
         .FetchOk(id,reply) if id == s.request && !s.pending.is_empty() => {
-            if reply.status == 200 && reply.body.is_empty() { let _ = s.drafts.remove(s.pending) }
+            if reply.status == 200 && reply.body.is_empty() { let _ = s.drafts.remove(s.pending); let _ = s.images.remove(s.pending) }
             else { s.errors.insert(s.pending.clone(),"Send failed · ${reply.status} ${reply.body}") }
             s.pending = ""
         }
@@ -216,7 +233,8 @@ priv fn busy_line(mut v: web.View<Msg>, text: str) {
 priv fn thread(mut v: web.View<Msg>, s: State, j: Job) {
     let at = stage(j)
     let lines = s.data.lines
-    bubble(mut v,"task",j.task.trim())
+    if s.data.earlier { control(mut v,11,"Load earlier messages") }
+    if lines.is_empty() { bubble(mut v,"task",j.task.trim()) }
     let i: u64 = 0
     while i < lines.len() {
         let l = lines[i]
@@ -228,7 +246,8 @@ priv fn thread(mut v: web.View<Msg>, s: State, j: Job) {
             i = to
             continue
         }
-        if l.kind == "You" { bubble(mut v,key,l.text) }
+        if l.kind == "Image" { v.el("chat-photo") { v => v.key(key); v.attr("name",l.text); v.aria_label(l.label); v.role("img") } }
+        else if l.kind == "You" { bubble(mut v,key,l.text) }
         else if l.kind == "Say" || l.kind == "Answer" { v.div { v => v.key(key); v.class("speech"); art(mut v,"face"); v.div { v => v.class("words"); prose(mut v,l.text) } } }
         else { v.div { v => v.key(key); v.class("note"); v.text(l.text) } }
         i += 1
@@ -260,11 +279,43 @@ priv fn entry(mut v: web.View<Msg>, j: Job, i: u64, picked: bool) {
     }
 }
 
+priv const PANELS: [str; 13] = ["new","dashboard","settings","chat","review","files","gate","stop","recover","archive","restore","earlier","attach"]
+
+priv fn control(mut v: web.View<Msg>, i: u64, label: str) {
+    v.button { v => v.class("action"); v.on_click(.Panel(i)); v.text(label) }
+}
+
 pub fn draw(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class(if s.data.id.is_empty() { "desk" } else { "desk open" })
+        v.id("actions")
         v.nav { v =>
-            v.div { v => v.class("brand"); v.role("img"); v.aria_label("Altar"); art(mut v,"logo"); art(mut v,"word") }
+            v.div { v =>
+                v.class("brand")
+                v.span { v => v.class("identity"); v.role("img"); v.aria_label("Altar"); art(mut v,"logo"); art(mut v,"word") }
+                control(mut v,0,"+ New")
+            }
+            v.div { v =>
+                v.class("tools")
+                control(mut v,1,"Dashboard")
+                control(mut v,2,"Settings")
+            }
+            v.div { v =>
+                v.class("tools")
+                v.el("select") { v =>
+                    v.aria_label("Project")
+                    v.on_input(.Project)
+                    v.el("option") { v => v.attr("value",""); v.text("All projects") }
+                    let paths: Vec<str> = []
+                    for j in s.data.jobs {
+                        if paths.contains(j.path) { continue }
+                        paths.push(j.path.clone())
+                        v.el("option") { v => v.key(j.path); v.attr("value",j.path); v.text(j.path) }
+                    }
+                    v.value_prop(s.project)
+                }
+                v.button { v => v.class("action"); v.on_click(.Archive); v.text(if s.archived { "Active" } else { "Archive" }) }
+            }
             v.input { v =>
                 v.type_attr("search")
                 v.aria_label("Search jobs")
@@ -277,6 +328,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 let count: u64 = 0
                 for i in 0..s.data.jobs.len() {
                     let j = s.data.jobs[i]
+                    if j.archived != s.archived || !s.project.is_empty() && j.path != s.project { continue }
                     if !"${j.repo} ${j.title} ${j.status} ${j.outcome} ${stage(j).name()} ${j.id}".lower().contains(s.query.lower()) { continue }
                     count += 1
                     entry(mut v,j,i,s.data.id == j.id)
@@ -303,14 +355,33 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                         v.div { v => v.class("about"); v.span { v => v.class(tone(at)); v.text(at.name()) }; v.text(" "); v.span { v => v.title_attr("Job ${j.id}"); v.text(j.repo) } }
                     }
                 }
+                v.div { v =>
+                    v.class("tools tabs")
+                    control(mut v,4,"Pull request")
+                    control(mut v,5,"Changes")
+                    control(mut v,6,"Gate")
+                    if at == .Working { control(mut v,7,"Stop") }
+                    else if at == .Lost { control(mut v,8,"Recover") }
+                    else if !at.busy() && s.data.owner {
+                        if j.archived { control(mut v,10,"Restore") } else { control(mut v,9,"Archive chat") }
+                    }
+                }
                 v.div { v => v.id("thread"); v.div { v => v.key(j.id); v.class("column"); thread(mut v,s,j) } }
                 v.div { v =>
                     v.class("foot")
                     v.div { v => v.class("notice"); v.text(s.notice) }
                     v.div { v => v.class("notice"); v.text(s.errors.lookup(j.id) ?? "") }
                     if j.working {
+                        if s.images.get_view(j.id) is .Some(_) {
+                            v.div { v =>
+                                v.class("attached")
+                                v.el("chat-photo") { v => v.attr("name","draft-${j.id}"); v.aria_label("Attached PNG"); v.role("img") }
+                                v.button { v => v.class("action"); v.disabled(s.pending == j.id); v.on_click(.RemoveImage); v.text("Remove image") }
+                            }
+                        }
                         v.div { v =>
                             v.class("compose")
+                            v.button { v => v.class("action"); v.disabled(s.pending == j.id); v.on_click(.Panel(12)); v.aria_label("Attach PNG"); v.text("PNG") }
                             v.textarea { v =>
                                 v.aria_label("Message agent")
                                 v.placeholder("Tell the agent something")
@@ -319,9 +390,10 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                                 v.disabled(s.pending == j.id)
                                 v.on_input(.Draft)
                             }
-                            v.button { v => v.class("send"); v.disabled(!s.pending.is_empty() || draft(s).trim().is_empty()); v.on_click(.Send); art(mut v,"stamp"); v.span { v => v.text("Send") } }
+                            v.button { v => v.class("send"); v.disabled(!s.pending.is_empty() || draft(s).trim().is_empty() && s.images.get_view(j.id).is_none()); v.on_click(.Send); art(mut v,"stamp"); v.span { v => v.text("Send") } }
                         }
-                    } else { v.a("/") { v => v.class("action"); v.text("Classic desk for follow-ups and review ↗") } }
+                    } else if j.planning { control(mut v,3,"Review criteria") }
+                    else if !at.busy() && at != .Lost { control(mut v,3,"Follow up") }
                 }
             }
             if s.data.id.is_empty() { v.div { v => v.class("empty"); art(mut v,"shrine"); v.div { v => v.text(if s.data.jobs.is_empty() { "No jobs yet" } else { "Select a job to read its chat" }) } } }

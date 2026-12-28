@@ -152,7 +152,74 @@ textarea{min-height:40px;padding:9px 4px}
 [name^=plate]{display:none}
 .card{padding-right:18px}
 }
+button,select{font-family:inherit}
+.identity,.tools,.workspace-bar{display:flex;align-items:center;gap:8px}
+.brand,.workspace-bar{justify-content:space-between}
+.tools{padding:0 10px 8px;justify-content:space-between}
+.tools select{flex:1;min-width:0;background:var(--g17);border:0;height:34px;padding:0 6px;color:var(--g214)}
+.tabs{padding:6px var(--side);justify-content:flex-start;flex-wrap:wrap;border-bottom:1px solid var(--g28)}
+.tabs button:last-child{margin-left:auto}
+.action{background:var(--g20)}
+.brand button,.workspace-bar button{color:var(--wax)}
+chat-photo{display:block}
+.attached{display:flex;align-items:center;gap:12px;padding:8px 0}
+.attached canvas{max-height:90px;width:auto}
+chat-photo canvas{max-width:100%;height:auto}
+dialog{background:var(--g8);color:inherit;border:0;padding:0;margin:0;width:100%;height:100dvh;max-width:none;max-height:none}
+dialog[open]{display:flex;flex-direction:column}
+.workspace-bar{padding:6px var(--side);background:var(--g12);border-bottom:1px solid var(--g31)}
+.workspace-bar span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+iframe{flex:1;min-height:0;width:100%;border:0}
+@media(max-width:599px){
+.tabs{gap:4px;padding:4px 6px}
+.tabs .action{padding:6px;font-size:11px}
+.tools select{height:43px}
+}
+#task{margin:auto;height:fit-content;max-height:95dvh;width:min(640px,96vw);border:1px solid var(--g42)}
+#task::backdrop{background:#000b}
+#task fieldset{border:none;padding:20px;margin:0;min-width:0}
+#task label{display:grid;gap:6px;color:var(--g190);min-width:0;font-size:13px}
+#task input,#task select,#task textarea{width:100%;min-width:0;background:var(--g20);border:0;color:var(--g249);font:inherit;min-height:38px;padding:8px;margin:0}
+#task textarea{min-height:110px;font-size:16px}
+.options:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+#task footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:20px}
+#task button[value=run]{background:var(--blood);color:var(--g5)}
+#task [hidden]{display:none}
+@media(max-width:599px){#task input,#task select{font-size:16px}#task fieldset{padding:12px}}
 </style>
 <div id="app"></div>
+<dialog id="task" aria-labelledby="task-title">
+  <form>
+    <header class="workspace-bar"><h2 id="task-title">New task</h2><button type="button" class="action" id="cancel">Close</button></header>
+    <fieldset>
+      <label>Message<textarea name="text" required placeholder="Describe the change" rows="5"></textarea></label>
+      <div class="options">
+        <label>Project<input name="repo" required pattern="/.+" list="projects" placeholder="/path/to/project"></label>
+        <datalist id="projects"></datalist>
+        <label>Branch<input name="base" placeholder="Checked out"></label>
+        <label>Agent<input name="agent" required list="agents"></label>
+        <datalist id="agents"></datalist>
+        <label>Model<input name="model" placeholder="Default" list="models"></label>
+        <datalist id="models"></datalist>
+        <label>Effort<input name="effort" placeholder="Default"></label>
+        <label>Speed<select name="speed"><option value="normal">Normal</option><option value="fast">Fast</option></select></label>
+      </div>
+      <div class="options">
+        <label>Budget ($)<input name="budget" required inputmode="decimal"></label>
+        <label>Minutes<input name="minutes" required inputmode="numeric"></label>
+      </div>
+      <p class="notice" role="alert"></p>
+      <footer>
+        <button type="button" class="action" id="advanced">Advanced</button>
+        <button type="submit" class="action" value="propose">Propose criteria</button>
+        <button type="submit" class="action" value="run">Start task</button>
+      </footer>
+    </fieldset>
+  </form>
+</dialog>
+<dialog id="workspace" aria-labelledby="panel-title">
+  <header class="workspace-bar"><button class="action" id="return">‹ Chats</button><span id="panel-title"></span></header>
+</dialog>
+<input hidden type="file" accept="image/png" id="attachment">
 <script type="module" src="prototype.js"></script>
 </html>

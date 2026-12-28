@@ -29,6 +29,8 @@ priv fn load_assets(folder: str) -> Vec<Asset> needs { std.sys.Fs } fails { std.
         out.push(Asset { name: name.clone(), kind: kind.clone(), tag: tag_of(bytes), bytes })
     }
     if std.sys.Fs.exists("$folder/prototype.html.gz")? {
+        let bytes = std.sys.Fs.read("$folder/index.html.gz")?
+        out.push(Asset { name: "workspace.html", kind: "text/html; charset=utf-8", tag: tag_of(bytes), bytes })
         for (name,kind) in [("prototype.html","text/html; charset=utf-8"), ("prototype.js","text/javascript"), ("blood-dom.js","text/javascript"), ("prototype.wasm","application/wasm"), ("blood-web-license.txt","text/plain")] {
             let bytes = std.sys.Fs.read("$folder/$name.gz")?
             out.push(Asset { name: name.clone(), kind: kind.clone(), tag: tag_of(bytes), bytes })
@@ -41,9 +43,15 @@ priv fn load_assets(folder: str) -> Vec<Asset> needs { std.sys.Fs } fails { std.
     out
 }
 
-priv fn guarded(move r: http.Response) -> http.Response {
+priv fn guarded(move r: http.Response, asset: str = "") -> http.Response {
+    // Only the dashboard may host a frame. Only its same-origin workspace may be framed.
+    let frames = match asset {
+        "prototype.html" => "frame-src 'self'; frame-ancestors 'none'"
+        "workspace.html" => "frame-ancestors 'self'"
+        _ => "frame-ancestors 'none'"
+    }
     (move r).with_header("X-Content-Type-Options","nosniff").with_header("Referrer-Policy","no-referrer").with_header("Cache-Control","no-cache")
-        .with_header("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        .with_header("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; $frames")
 }
 
 /// Whether the request comes from someone who may use the desk.
@@ -77,7 +85,7 @@ priv layer Counter(state: str, config: str, program: str, users: Vec<str>, opera
                 if a.name != name { continue }
                 let same = (req.header("If-None-Match") ?? "") == a.tag
                 let r = if same { http.Response.empty(304) } else { http.Response.bytes(200,a.bytes.clone()).with_content_type(a.kind).with_header("Content-Encoding","gzip") }
-                return guarded((move r).with_header("ETag",a.tag))
+                return guarded((move r).with_header("ETag",a.tag),name)
             }
             return guarded(http.Response.text(404,"There is no such file.\n"))
         }

@@ -402,9 +402,11 @@ The window reads the job folder and runs `altar` for everything that changes som
 
 `desk/build prototype` builds the regular web desk plus an optional [blood-web](https://github.com/anomalyco/blood-web) client at `/prototype.html` on the same authenticated server. The first build fetches a pinned Git revision and uses Blood 0.0.23 in a separate workspace. The build uses Node.js 22.2 or later to extract the classic desk artwork. The normal `desk/build page` build omits the prototype. Both serve the classic desk at `/`.
 
-Search unarchived jobs, read the selected job’s chat and send a message to a running agent. Messages reach the real agent. Drafts survive job switches in the current tab until reload. Long chats show recent events only. Use the classic desk for history across follow-ups, images, starting jobs, review and settings.
+Filter active and archived chats by project or search, read earlier rounds, paste PNGs, send messages, stop or recover jobs, and archive or restore chats. **+ New** and **Follow up** open a task editor with project defaults and spending limits. **Propose criteria** asks an agent to plan the work. **Advanced** opens the full task editor for criteria, attachments and folder browsing.
 
-After building, `node prototype/smoke.cjs` runs a disposable server and Chromium with two fixture jobs. It needs Chromium at `/usr/bin/chromium` and a resolvable `playwright-core` module. The test intercepts message sends.
+Dashboard, settings, pull requests, changes, gate checks and the advanced editor use the existing desk in a same-origin workspace. Review, merge, queue, release and deployment keep the desk’s existing permissions and confirmations. **‹ Chats** returns to the browser dashboard. Drafts are local to the current tab and can be lost on reload. Both interfaces use the same live jobs and CLI.
+
+After building the CLI and prototype, `node prototype/smoke.cjs` runs a disposable server and Chromium with isolated jobs. It needs Chromium at `/usr/bin/chromium` and a resolvable `playwright-core` module. It exercises archive and restore through the CLI and intercepts message and launch requests.
 
 ### Running the server
 
