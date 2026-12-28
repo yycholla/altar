@@ -5,6 +5,7 @@ namespace desk
 /// Everything that only the person knows. The rest comes back from the server.
 @derive(std.Json)
 priv struct Stay {
+    priv criteria: Vec<HeldCriterion> = [], priv reviewer: str = ""
     priv dashboard: bool = false
     priv archive: bool = false, priv filter_repo: str = "",
     priv image: str = "",
@@ -17,6 +18,9 @@ priv struct Stay {
     priv view: u64 = 0, priv anchor: str = "", priv line: u64 = 0, priv asking: bool = false, priv remark: str = "",
     priv stash: Vec<Held> = [], priv viewed: Vec<str> = [], priv nav_off: bool = false, priv sides: u64 = 0,
 }
+/// Preserve incomplete rows, including commands still being edited.
+@derive(std.Json)
+priv struct HeldCriterion { priv name: str, priv method: str, priv run: str, priv minimum: u64 }
 /// A message that waits in another chat.
 @derive(std.Json)
 priv struct Held { priv image: str = "", priv id: str, priv text: str }
@@ -25,6 +29,9 @@ priv struct Held { priv image: str = "", priv id: str, priv text: str }
 priv fn stay(s: Desk) -> Option<Stay> {
     if s.waiting || s.unsent || s.starting || s.menu != NONE { return .None }
     .Some(Stay {
+        reviewer: s.reviewer.clone(),
+        criteria: [HeldCriterion { name: c.name.value.clone(), run: c.run.value.clone(), minimum: c.minimum,
+            method: match c.method { .Human => "Human", .Agent => "Agent", .Test => "Test" } } for c in s.criteria],
         archive: s.archive, filter_repo: s.filter_repo.clone(),
         open: s.open.clone(), tab: s.tab, list: s.list, draft: draft_text(s.draft), image: s.image.clone(), others: [Held { image: k.image.clone(), id: k.id.clone(), text: k.text.clone() } for k in s.kept],
         settings: [f.value.clone() for f in s.settings], unfolded: s.unfolded.clone(), sent: s.sent.clone(), note: s.note.clone()
@@ -43,6 +50,14 @@ priv fn come_back(mut s: Desk, was: Stay) {
     s.archive = was.archive
     s.filter_repo = was.filter_repo.clone()
     s.draft = lay(was.draft,s.cols)
+    s.reviewer = was.reviewer.clone()
+    s.criteria = []
+    for c in was.criteria {
+        let row = Criterion { method: match c.method { "Test" => .Test, "Agent" => .Agent, _ => .Human }, minimum: c.minimum }
+        row.name.set(c.name)
+        row.run.set(c.run)
+        s.criteria.push(row)
+    }
     if !was.image.is_empty() { attach(mut s,was.image) }
     // A new build may have more settings, or fewer.
     for i in 0..std.num.min(s.settings.len(),was.settings.len()) { s.settings[i].set(was.settings[i]) }
