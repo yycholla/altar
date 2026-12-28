@@ -28,6 +28,12 @@ priv fn load_assets(folder: str) -> Vec<Asset> needs { std.sys.Fs } fails { std.
         let bytes = std.sys.Fs.read("$folder/$name.gz")?
         out.push(Asset { name: name.clone(), kind: kind.clone(), tag: tag_of(bytes), bytes })
     }
+    if std.sys.Fs.exists("$folder/prototype.html.gz")? {
+        for (name,kind) in [("prototype.html","text/html; charset=utf-8"), ("prototype.js","text/javascript"), ("blood-dom.js","text/javascript"), ("prototype.wasm","application/wasm"), ("blood-web-license.txt","text/plain")] {
+            let bytes = std.sys.Fs.read("$folder/$name.gz")?
+            out.push(Asset { name: name.clone(), kind: kind.clone(), tag: tag_of(bytes), bytes })
+        }
+    }
     for name in FONTS {
         let bytes = std.sys.Fs.read("$folder/$name.gz")?
         out.push(Asset { name: name.clone(), kind: "font/ttf", tag: tag_of(bytes), bytes })

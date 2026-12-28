@@ -106,6 +106,7 @@ page() {
   17: '500 {s}px Cond,monospace',"
   wait $wasm
   wait $web
+  if [[ ${1:-} == prototype ]]; then "$top/prototype/build" "$out"; fi
   # An open page compares this with what the server says, and reloads when it differs.
   local id; id=$(cd "$out" && sha256sum * | sha256sum | cut -c1-16)
   echo "export const BUILD = '$id'" > "$out/build.js"
@@ -129,6 +130,7 @@ case "${1:-}" in
     fi
     exec blood "$verb" --db "$stores/store-main" app/ "$@" ;;
   page) page ;;
+  prototype) page prototype ;;
   window) shift; window "$@" ;;
   watch)
     # A build that fails leaves the last good one in place.

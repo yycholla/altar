@@ -1,0 +1,153 @@
+namespace dashboard
+
+@derive(std.Json)
+pub struct Job {
+    pub id: str, pub title: str, pub repo: str, pub status: str, pub agent: str
+    pub task: str, pub working: bool
+}
+@derive(std.Json)
+pub struct Line { pub label: str, pub text: str }
+@derive(std.Json)
+pub struct Snapshot { pub jobs: Vec<Job>, pub id: str, pub lines: Vec<Line> }
+@derive(std.Json)
+pub struct Order { pub job: str, pub text: str, pub verb: str = "tell" }
+
+pub struct State {
+    pub data: Snapshot = Snapshot { jobs: [], id: "", lines: [] }
+    pub query: str = ""
+    pub drafts: Map<str,str> = Map.new()
+    pub request: u32 = 0u32
+    pub pending: str = ""
+    pub notice: str = "Connecting…"
+    pub error: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Select(u64), Back, Search, Draft, Send }
+
+pub fn State.open(_raw: str) -> State { State {} }
+pub fn init(mut _s: State, mut _cmds: web.Cmds<Msg>) {}
+
+priv fn draft(s: State) -> str { s.drafts.lookup(s.data.id) ?? "" }
+
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match msg {
+        .Select(i) => cmds.port("app",s.data.jobs[i].id),
+        .Back => cmds.port("app",""),
+        .Search => s.query = ev.value.clone(),
+        .Draft => s.drafts.insert(s.data.id.clone(),ev.value.clone()),
+        .Send => {
+            let text = draft(s).trim()
+            if text.is_empty() || !s.pending.is_empty() || !s.data.jobs.any({ j => j.id == s.data.id && j.working }) { return false }
+            s.pending = s.data.id.clone()
+            s.error = ""
+            let req = web.FetchReq.new("POST","/api/do")
+            req.header("X-Altar","1")
+            req.body = std.json.encode(Order { job: s.pending.clone(), text })
+            s.request += 1u32
+            cmds.fetch(s.request,req)
+            cmds.timeout(s.request,30000u32)
+        }
+    }
+    true
+}
+
+pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Broadcast(m) => {
+            if m.topic == "notice" { s.notice = m.data.clone(); return true }
+            if m.topic != "snapshot" { return false }
+            let .Ok(data) = try std.json.decode<Snapshot>(m.data) else { s.notice = "Invalid dashboard response"; return true }
+            s.data = data
+            s.notice = ""
+        }
+        .FetchOk(id,reply) if id == s.request && !s.pending.is_empty() => {
+            if reply.status == 200 && reply.body.is_empty() { let _ = s.drafts.remove(s.pending) }
+            else { s.error = "Send failed · ${reply.status} ${reply.body}" }
+            s.pending = ""
+        }
+        .Timeout(id) if id == s.request && !s.pending.is_empty() => {
+            cmds.fetch_abort(id)
+            s.error = "Delivery unknown. Check the chat before retrying."
+            s.pending = ""
+        }
+        .FetchErr(id,_) if id == s.request && !s.pending.is_empty() => { s.error = "Delivery unknown. Check the chat before retrying."; s.pending = "" }
+        _ => return false
+    }
+    true
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(if s.data.id.is_empty() { "desk" } else { "desk open" })
+        v.nav { v =>
+            v.div { v => v.class("brand"); v.text("Altar"); v.a("/") { v => v.text("Classic desk ↗") } }
+            v.input { v =>
+                v.type_attr("search")
+                v.aria_label("Search jobs")
+                v.placeholder("Search jobs…")
+                v.value_prop(s.query)
+                v.on_input(.Search)
+            }
+            v.div { v =>
+                v.class("jobs")
+                let count: u64 = 0
+                for i in 0..s.data.jobs.len() {
+                    let j = s.data.jobs[i]
+                    if !"${j.repo} ${j.title} ${j.status} ${j.id}".lower().contains(s.query.lower()) { continue }
+                    count += 1
+                    v.button { v =>
+                        v.key(j.id)
+                        v.class(if s.data.id == j.id { "selected" } else { "job" })
+                        v.on_click(.Select(i))
+                        v.span { v => v.class("meta"); v.text(j.repo); v.span { v => v.class(if j.working { "live" } else { "status" }); v.text(j.status) } }
+                        v.span { v => v.class("title"); v.text(j.title) }
+                    }
+                }
+                if count == 0 { v.div { v => v.class("muted"); v.text(if s.query.is_empty() { "No jobs" } else { "No matches" }) } }
+            }
+            v.div { v => v.class("notice"); v.text(s.notice) }
+        }
+        v.main_el { v =>
+            for j in s.data.jobs {
+                if j.id != s.data.id { continue }
+                v.div { v =>
+                    v.class("heading")
+                    v.button { v => v.class("back"); v.on_click(.Back); v.text("← Jobs") }
+                    v.div { v => v.class("muted"); v.text("${j.repo} / ${j.id} · ${j.status}") }
+                    v.h1 { v => v.text(j.title) }
+                }
+                v.div { v =>
+                    v.id("thread")
+                    v.div { v => v.class("human"); v.text(j.task) }
+                    for line in s.data.lines {
+                        v.div { v =>
+                            v.class("entry")
+                            v.span { v => v.text(line.label) }
+                            v.div { v => v.text(line.text) }
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("foot")
+                    v.div { v => v.class("notice"); v.text(s.notice) }
+                    v.div { v => v.class("notice"); v.text(s.error) }
+                    if j.working {
+                        v.div { v =>
+                            v.class("compose")
+                            v.textarea { v =>
+                                v.aria_label("Message agent")
+                                v.placeholder("Message ${j.agent}…")
+                                v.value_prop(draft(s))
+                                v.disabled(s.pending == j.id)
+                                v.on_input(.Draft)
+                            }
+                            v.button { v => v.disabled(!s.pending.is_empty() || draft(s).trim().is_empty()); v.on_click(.Send); v.text("Send ↑") }
+                        }
+                    } else { v.a("/") { v => v.text("Open classic desk for follow-ups and review ↗") } }
+                }
+            }
+            if s.data.id.is_empty() { v.div { v => v.class("empty"); v.text("Select a job to read its chat") } }
+        }
+    }
+}

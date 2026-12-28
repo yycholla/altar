@@ -1,0 +1,24 @@
+#!/bin/bash
+# Build in an isolated workspace so desk stays on its own compiler and lockfile.
+set -euo pipefail
+cd "$(dirname "$0")"
+out=$1
+rev=0cad9e775519704e4b986a0b8c9a15ffa6078bd4
+root="$PWD/.blood/web-$rev"
+mkdir -p "$root/app"
+if [[ ! -d "$root/upstream/.git" ]]; then
+  git init -q "$root/upstream"
+fi
+git -C "$root/upstream" cat-file -e "$rev^{commit}" 2>/dev/null ||
+  git -C "$root/upstream" fetch --depth 1 https://github.com/anomalyco/blood-web "$rev"
+git -C "$root/upstream" archive "$rev" pkg/web examples/crud/crud.blood js/blood-dom.min.js LICENSE | tar -x -C "$root"
+cp prototype.js prototype.html "$out/"
+cp "$root/js/blood-dom.min.js" "$out/blood-dom.js"
+cp "$root/LICENSE" "$out/blood-web-license.txt"
+cp ./*.blood "$root/app/"
+cd "$root"
+# Reuse the upstream SPA's WASM entry points under our namespace.
+sed -n '/^namespace crud/,$p' examples/crud/crud.blood | sed 's/^namespace crud/namespace dashboard/' >app/entry.blood
+echo 'Workspace { toolchain: "0.0.23", members: ["app", "pkg/web"] }' >workspace.blood
+unset BLOOD_CC
+blood build dashboard.root --emit cdylib --target wasm32-unknown-unknown --opt z -o "$out/prototype.wasm"

@@ -1,0 +1,9 @@
+Package {
+    name: "dashboard"
+    src: "."
+    entry: "dashboard.root"
+    deps: [Dep { name: "web", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}
