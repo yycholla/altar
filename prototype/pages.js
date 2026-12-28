@@ -1,6 +1,6 @@
 // Page data adapter. Blood renders every row and handles keyed reconciliation.
 // Commands are opaque local indices, never actions supplied by a report or log.
-export function createPages({ root, show, classic, resume, build }) {
+export function createPages({ root, show, classic, resume, build, investigation }) {
   let current, serial = 0, busy = false, liveTimer
   const editor = document.querySelector('#edit')
   const form = editor.querySelector('form')
@@ -104,7 +104,7 @@ export function createPages({ root, show, classic, resume, build }) {
       try { return JSON.parse(text) } catch { throw Error(text || 'No report returned') }
     }
     const reportData = (verb,repo) => read('do',{verb,repo})
-    const environment = {group,row,button,action,go,reportData,page,queue,seen,exit,money,reports}
+    const environment = {group,row,button,action,go,reportData,page,queue,seen,exit,money,reports,investigation}
     if (!quiet) show({...page,loading:true})
     try {
       if (mode === 'dashboard') await dashboard(environment,scope,report)
@@ -161,7 +161,7 @@ export function createPages({ root, show, classic, resume, build }) {
   return {open,exit}
 }
 
-function dashboard({page,group,row,button,go,reportData,reports,money},repo,report) {
+function dashboard({page,group,row,button,go,reportData,reports,money,investigation},repo,report) {
   if (!repo) return reportData('dashboard','').then(projects => {
     projects.sort((a,b) => b.attempts-a.attempts)
     group('Projects',projects.map(p => row(p.repo,
@@ -174,12 +174,34 @@ function dashboard({page,group,row,button,go,reportData,reports,money},repo,repo
   for (const [key,label] of Object.entries(reports)) page.tabs.push(button(label,go('dashboard','',repo,key),report === key))
   return reportData(report,repo).then(data => {
     if (report === 'runtimes') {
-      for (const j of data) {
-        const r = j.report
-        group(j.title || j.id,[...(r.timings || []),...(r.details || [])].map(t => row(t.name,t.ms+' ms')),
-          [button('Gate',go('gate',j.id))],r.wall_ms == null ? j.id : r.wall_ms+' ms',true)
+      const {runs,averages} = runtimeSummary(data)
+      const measured = new Map(runs.map(r => [r.job.id,r]))
+      const total = runs.reduce((sum,r) => sum+r.wall,0)
+      const longest = runs.reduce((max,r) => Math.max(max,r.wall),0)
+      group('Gate runtimes',[
+        row('Timed jobs',runs.length+' of '+data.length),
+        row('Average gate',runs.length ? elapsed(Math.floor(total/runs.length)) : '—'),
+        row('Longest gate',runs.length ? elapsed(longest) : '—')
+      ],[],'Checks can run in parallel. Their combined time can exceed the gate duration.')
+      if (averages.length) group('Average by check',averages.map(t => ({
+        ...row(t.name,elapsed(t.ms)+' · '+t.count+' run'+(t.count===1?'':'s')),
+        ms:t.ms,scale:Math.max(1,averages[0].ms)
+      })))
+      for (const job of data) {
+        const run = measured.get(job.id)
+        const checks = run?.checks || []
+        const scale = checks.reduce((max,t) => Math.max(max,t.ms,t.peer || 0),1)
+        const rows = checks.map(t => ({
+          ...row(t.name,elapsed(t.ms),[],t.note,t.peer == null || t.ms === t.peer ? '' : t.ms > t.peer ? 'blood' : 'moss'),
+          ms:t.ms,peer:t.peer,scale
+        }))
+        for (const t of job.report.details || []) rows.push(row(t.name,elapsed(t.ms)))
+        const actions = [button('Gate',go('gate',job.id))]
+        const draft = checks.length && investigation(job.id,repo,checks)
+        if (draft) actions.push(button('Investigate',draft))
+        const wall = run ? elapsed(run.wall) : job.report.began ? 'Unfinished' : 'No gate'
+        group((job.title || job.id)+' · '+wall,rows,actions,checks.length ? 'The first bar shows this run. The second shows the average of other runs, when available.' : 'Individual timings unavailable.',true)
       }
-      if (!data.length) group('Gate runtimes',[],[],'No timings yet.')
     } else if (report === 'policy') {
       for (const key of ['effective','root','project']) {
         const rules = data[key]
@@ -251,7 +273,7 @@ function overview({page,group,row,button,action,go,data,j,newest,reviewable,queu
     row('Target',j.into || j.base),row('Commit',j.commit || 'No commit yet'),row('Gate',verdict,[],j.why),
     row('Review',!newest ? 'Superseded' : decision === 'changes' ? 'Changes requested' : decision === 'approval' ? 'Approved' : 'No decision'),
     row('Agent',j.agent+' · '+(j.model || 'default'),[],j.task)
-  ],actions,j.forge.summary || j.forge.note)
+  ],actions,j.approval_reason)
   const revisions = data.jobs.map(s => s.job).filter(r => r.after === job || r.id === j.after)
   if (revisions.length) group('Related revisions',revisions.map(r => row(r.title || r.id,r.status,[button('Inspect',go('review',r.id))])))
   if (j.fails.length) group('Blocking findings',j.fails.map(f => row(f,'Failed',[],'','blood')))
@@ -270,7 +292,7 @@ function overview({page,group,row,button,action,go,data,j,newest,reviewable,queu
       can ? [action('Delete comment',{verb:'delete-comment',job,round,index},[],r.note)] : [],
       'Round '+r.round+' · '+r.commit+'\n'+r.note)]
   }))
-  if (j.forge.repo) group('GitHub',[row(j.forge.repo,j.forge.status,[],[j.forge.url,...j.forge.discussion].join('\n'))])
+  forgeDetails(group,row,j.forge)
   const mayMerge = data.can_publish && newest && !data.gating && !j.queued && j.status === 'committed' &&
     j.commit && !j.fails.length && ['pass','ask'].includes(j.outcome) && !outstanding.length &&
     decision !== 'changes' && (!j.forge.repo || j.forge.status === 'open')
@@ -317,7 +339,18 @@ function overview({page,group,row,button,action,go,data,j,newest,reviewable,queu
   }
 }
 
-function gate({group,row,action,data,j}) {
+function forgeDetails(group,row,forge) {
+  if (!forge.repo) return
+  const ref = forge.repo+(forge.number ? '#'+forge.number : '')
+  const warn = ['error','changed'].includes(forge.status)
+  group('GitHub',[
+    row(ref,forge.status || 'Preparing',[],[forge.note,forge.url].filter(Boolean).join('\n'),warn ? 'blood' : ''),
+    row('Branch',forge.branch || '—'),
+    ...forge.discussion.map(message => row('Discussion','',[],message))
+  ],[],forge.summary)
+}
+
+function gate({group,row,action,button,go,layout,data,j}) {
   const job = j.id
   const report = data.report ? JSON.parse(data.report) : {}
   const busy = data.gating || ['running','judging','merging'].includes(j.status)
@@ -332,18 +365,47 @@ function gate({group,row,action,data,j}) {
     ...j.fails.map(f => row('Failed',f,[],'','blood')),...j.asks.map(a => row('Review',a,[],'','wax')),
     ...j.passed.map(p => row('Passed',p,[],'','moss'))
   ],commands,report.trouble || j.why)
+  forgeDetails(group,row,j.forge)
+  const toggle = key => () => {
+    layout[key] = !layout[key]
+    go('gate',job)()
+  }
+  if (report.rules?.length || report.tests?.length) {
+    commands.push(button(layout.evidence ? 'Show all checks' : 'Show failures and approvals',toggle('evidence')))
+  }
+  const testShades = new Map((data.test_shades || []).map(s => [s.key,s]))
   for (const [title,items] of [['Checks',report.rules],['Tests',report.tests]]) {
     if (!items?.length) continue
-    group(title,items.map(t => {
-      const retry = data.retry.name === t.name ? data.retry : null
+    const tests = title === 'Tests'
+    const rows = []
+    for (const t of items) {
       const bad = t.state === 'fail'
-      const can = bad && title === 'Tests' && report.ended && !busy && data.retry.state !== 'run'
-      return row(t.name,t.state,can ? [action('Rerun failed test',{verb:'retest',job,text:t.name})] : [],
-        [t.description,t.run,t.file,t.said,t.out,t.before,t.text,retry && 'Rerun · '+retry.state,retry?.said,retry?.out].filter(Boolean).join('\n'),
-        bad ? 'blood' : t.state === 'pass' ? 'moss' : '')
-    }))
+      if (layout.evidence && (tests ? t.state === 'pass' : !bad && t.state !== 'ask')) continue
+      const retry = tests && data.retry.name === t.name ? data.retry : null
+      const can = bad && tests && report.ended && !busy && data.retry.state !== 'run'
+      const file = t.file && t.line ? t.file+':'+t.line : t.file
+      rows.push(row(t.name,t.state,can ? [action('Rerun failed test',{verb:'retest',job,text:t.name})] : [],
+        [t.description,t.about,t.run,file,t.change,t.said,t.out,retry && 'Rerun · '+retry.state,retry?.said,retry?.out].filter(Boolean).join('\n'),
+        bad ? 'blood' : t.state === 'pass' ? 'moss' : 'wax'))
+      if (!t.before && !t.text) continue
+      const lines = (value,prefix,tone) => !value ? [] : value.replace(/\n$/,'').split('\n')
+        .map((text,i) => ({text:prefix+text,number:i+1,tone}))
+      const source = [...lines(t.before,'-','removed'),...lines(t.text,'+','added')]
+      for (const item of diffRows(source,testShades.get(t.name),false,true)) {
+        rows.push({...row(item.number,item.text,[],'',item.tone),code:true,...highlight(item,false)})
+      }
+    }
+    group(title,rows,[],rows.length ? '' : 'No results match this filter.')
   }
-  if (j.claims.length) group('Evidence',j.claims.map(c => row(c.function,c.status,[],c.detail)))
+  if (j.unstable.length) group('Inconsistent results on rerun',j.unstable.map(name => row(name,'Unstable',[],'','blood')))
+  if (j.review_report) group('Independent review',[row('Report','',[],j.review_report)])
+  if (j.claims.length) {
+    const proved = j.claims.filter(c => c.status === 'proved').length
+    const visible = j.claims.filter(c => layout.proved || c.status !== 'proved')
+    group('Evidence',visible.map(c => row(c.function,c.status,[],c.detail)),
+      proved ? [button(layout.proved ? 'Hide proved claims' : 'Show proved claims',toggle('proved'))] : [],
+      proved+' of '+j.claims.length+' proved')
+  }
   if (report.ended && report.commit && report.commit === j.commit && data.can_publish && report.tests?.length) {
     const key = [report.commit,report.base,report.began,report.pid].join(':')
     group('Test profiling',report.tests.filter(t => ['pass','fail'].includes(t.state)).map(t => row(t.name,
@@ -359,14 +421,15 @@ function gate({group,row,action,data,j}) {
 function changes({page,group,row,button,action,go,data,j,reviewable,seen,layout},file,offset) {
   const files = []
   let part, line
-  for (const text of data.patch.split('\n')) {
+  for (const text of data.patch.replace(/\n$/,'').split('\n')) {
     if (text.startsWith('diff --git ')) {
       part = {name:text.slice(11),rows:[],added:0,removed:0}
       files.push(part)
       line = null
     } else if (part) {
+      if (line === null && text.startsWith('--- a/')) part.name = text.slice(6).replace(/\t$/,'')
       if (line === null && text.startsWith('+++ b/')) part.path = part.name = text.slice(6).replace(/\t$/,'')
-      if (text.startsWith('@@ ')) line = Number(text.match(/\+(\d+)/)?.[1]) || null
+      if (text.startsWith('@@ ')) line = Number(text.match(/\+(\d+)/)?.[1] || 0)
       const kind = text[0]
       const number = line !== null && (kind === '+' || kind === ' ') ? line++ : 0
       const tone = line === null ? 'dim' : kind === '+' ? 'added' : kind === '-' ? 'removed' : ''
@@ -376,12 +439,25 @@ function changes({page,group,row,button,action,go,data,j,reviewable,seen,layout}
   }
   if (!files.length) { group('Changes',[],[],data.trouble || 'No changes to show.'); return }
   const selected = files.find(f => f.name === file) || files[0]
-  if (offset >= selected.rows.length) offset = 0
+  const shade = data.shades?.find(s => s.key === selected.name)
+  const comments = new Map()
+  for (const r of j.reviews) {
+    if (r.kind || r.commit !== j.commit || !selected.path || r.file !== selected.path || !r.line) continue
+    if (!comments.has(r.line)) comments.set(r.line,[])
+    comments.get(r.line).push(r)
+  }
+  const displayed = diffRows(selected.rows,shade,layout.split,layout.context,comments)
+  if (offset >= displayed.length) offset = 0
   const route = (name,start = 0) => go('files',j.id,'','',name,start)
   page.tabs.push(button(layout.split ? 'Unified' : 'Side by side',() => {
     layout.split = !layout.split
     route(selected.name,offset)()
   }))
+  const toggle = () => {
+    layout.context = !layout.context
+    route(selected.name)()
+  }
+  if (layout.context || displayed.some(r => r.gap)) page.tabs.push(button(layout.context ? 'Hide context' : 'Show context',toggle))
   const key = f => JSON.stringify([j.id,j.commit || data.mark,f.name])
   group('Files',files.map(f => row(f.name,'+'+f.added+' −'+f.removed,[
     button(seen.has(key(f)) ? 'Viewed' : 'Open',route(f.name),f === selected)
@@ -391,35 +467,19 @@ function changes({page,group,row,button,action,go,data,j,reviewable,seen,layout}
     route(selected.name,offset)()
   })]
   if (offset) nav.push(button('Previous lines',route(selected.name,offset-300)))
-  if (selected.rows.length > offset+300) nav.push(button('Next lines',route(selected.name,offset+300)))
+  if (displayed.length > offset+300) nav.push(button('Next lines',route(selected.name,offset+300)))
   const rows = []
-  const block = selected.rows.slice(offset,offset+300)
-  if (layout.split) {
-    const split = []
-    for (let i = 0; i < block.length;) {
-      const item = block[i]
-      if (!['removed','added'].includes(item.tone)) {
-        split.push({...item,left:item.text})
-        i++
-        continue
-      }
-      const left = [], right = []
-      while (block[i]?.tone === 'removed') left.push(block[i++])
-      while (block[i]?.tone === 'added') right.push(block[i++])
-      for (let k = 0; k < Math.max(left.length,right.length); k++) {
-        split.push({...right[k] || {text:'',number:0},left:left[k]?.text || '',tone:'change'})
-      }
+  for (const item of displayed.slice(offset,offset+300)) {
+    if (item.gap) {
+      rows.push(row(item.gap+' unchanged lines','',[button('Expand',toggle)]))
+      continue
     }
-    block.splice(0,block.length,...split)
-  }
-  for (const {number,text,tone,left} of block) {
+    const {number,text,tone,left} = item
     const actions = reviewable && number && selected.path ? [
       action('Comment',{verb:'comment',job:j.id,key:selected.path,line:number,round:j.review_round},[['text','Comment']],selected.path+':'+number+'\n'+text)
     ] : []
-    rows.push({...row(number || '',text,actions,'',tone),code:true,left,split:layout.split})
-    if (number) for (const r of j.reviews) {
-      if (!r.kind && r.commit === j.commit && r.file === selected.path && r.line === number) rows.push(row(r.operator,r.note))
-    }
+    rows.push({...row(number || '',text,actions,'',tone),code:true,left,split:layout.split,...highlight(item,layout.split)})
+    for (const r of comments.get(number) || []) rows.push(row(r.operator,r.note))
   }
-  group(selected.name,rows,nav,'Lines '+(offset+1)+'–'+Math.min(offset+300,selected.rows.length)+' of '+selected.rows.length)
+  group(selected.name,rows,nav,'Lines '+(offset+1)+'–'+Math.min(offset+300,displayed.length)+' of '+displayed.length)
 }

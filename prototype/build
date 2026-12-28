@@ -14,7 +14,7 @@ git -C "$root/upstream" cat-file -e "$rev^{commit}" 2>/dev/null ||
 git -C "$root/upstream" archive "$rev" pkg/web examples/crud/crud.blood js/blood-dom.min.js LICENSE | tar -x -C "$root"
 cp prototype.html "$out/"
 # Bundle the page controller alongside the browser adapter.
-cat pages.js prototype.js > "$out/prototype.js"
+cat parity.js pages.js prototype.js > "$out/prototype.js"
 cp "$root/js/blood-dom.min.js" "$out/blood-dom.js"
 cp "$root/LICENSE" "$out/blood-web-license.txt"
 node art.mjs "$out/surface.wasm" "$out/prototype.js"
