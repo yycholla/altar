@@ -5,6 +5,7 @@ namespace desk
 /// Everything that only the person knows. The rest comes back from the server.
 @derive(std.Json)
 priv struct Stay {
+    priv dashboard: bool = false
     priv archive: bool = false, priv filter_repo: str = "",
     priv image: str = "",
     priv open: str = "", priv tab: u64 = 0, priv list: bool = true, priv draft: str = "", priv others: Vec<Held> = [],
@@ -82,6 +83,12 @@ pub fn desk_restore(handle: u64, data: [u8]) -> bool {
     defer { std.hot.box_put<Page>(handle,move p) }
     let was = std.json.decode<Stay>(text_of(data)) catch { std.json.Bad { .. } => return false }
     come_back(mut p.desk,was)
+    if was.dashboard && !p.desk.waiting {
+        p.desk.board = Board { verb: "dashboard" }
+        p.desk.order = Order { verb: "dashboard" }
+        p.desk.unsent = true
+        p.desk.waiting = true
+    }
     wake(mut p)
     true
 }

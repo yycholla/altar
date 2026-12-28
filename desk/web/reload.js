@@ -1,6 +1,6 @@
 // Reloads the page when the server has another build, and brings back what the person was doing.
 
-const KEY = 'altar-desk'
+const KEY = location.pathname === '/workspace.html' ? 'altar-workspace' : 'altar-desk'
 
 /// `keep()` returns what to bring back, or nothing if this is a bad moment.
 export function reloader(build, { keep, restore, field }) {
@@ -38,10 +38,11 @@ export function reloader(build, { keep, restore, field }) {
       return true
     },
     restore() {
-      if (!was?.kept || !restore(was.kept)) return
+      if (!was?.kept || !restore(was.kept)) return false
       const [from, to] = was.caret
       // The text is there after the first frame.
       setTimeout(() => { try { field.setSelectionRange(from, to) } catch {} }, 100)
+      return true
     },
     /// Waits for a build that does start.
     rescue() {
