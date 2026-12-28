@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "prototype/prototype.html"
+        ],
+        "createdAt": "2026-12-28T03:39:59.353Z",
+        "reason": "Codex review: the classic desk embers accompany labeled Working and Judging stages only when the server reports a live process. Reduced motion disables animation."
+      }
+    ]
+  }
+}
