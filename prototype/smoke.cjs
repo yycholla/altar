@@ -1,4 +1,4 @@
-// Run after desk/build prototype with playwright-core on NODE_PATH.
+// Run after desk/build page with playwright-core on NODE_PATH.
 const { chromium } = require('playwright-core')
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
@@ -53,7 +53,14 @@ async function smoke() {
       name:'fixture',title:'Local agent',note:'Fixture limits',
       models:[{id:'simple',title:'Simple',fast:false,efforts:[]},{id:'advanced',title:'Advanced',fast:true,efforts:['high']}]
     }]))
-    await p.goto(url+'/prototype.html')
+    const html = async path => (await fetch(url+path,{headers:login})).text()
+    assert.equal(await html('/'),await html('/prototype.html'))
+    assert.equal(await html('/index.html'),await html('/'))
+    assert.equal(await html('/classic.html'),await html('/workspace.html'))
+    assert.match(await policy('/'),/frame-src 'self'/)
+    assert.match(await policy('/classic.html'),/frame-ancestors 'none'/)
+    await p.goto(url+'/')
+
     try {
       await p.getByText('First answer').waitFor()
       // Each picture is painted: a blocked or missing one would leave its canvas empty.
@@ -319,9 +326,21 @@ async function smoke() {
       await p.getByLabel('Required behavior').fill('Check types')
       await p.getByLabel('Review method').selectOption('Test')
       await p.getByLabel('Test command').fill('blood check')
+      await p.locator('#task-photo input').setInputFiles({name:'image.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')})
+      await p.locator('#task-photo canvas').waitFor()
+      await p.locator('#advanced').click()
+      await p.waitForFunction(() => !!document.querySelector('iframe')?.keepDesk?.())
+      const held = await p.evaluate(() => JSON.parse(document.querySelector('iframe').keepDesk()))
+      assert.equal(held.image,png)
+      assert.equal(held.criteria[0].run,'blood check')
+      await p.locator('#return').click()
+      await p.getByRole('button',{name:'+ New'}).click()
+      await p.locator('#task-photo canvas').waitFor()
+      assert.equal(await p.getByLabel('Test command').inputValue(),'blood check')
       await p.locator('#task [value=run]').click()
       await p.locator('#task').waitFor({state:'hidden'})
       assert.equal(sent.verb,'run')
+      assert.equal(sent.image,png)
       assert.equal(sent.repo,'/tmp/altar')
       assert.equal(sent.text,'Test a new job')
       assert.deepEqual(JSON.parse(sent.spec).checks,[{name:'Check types',run:'blood check'}])

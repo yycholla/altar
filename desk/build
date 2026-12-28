@@ -106,7 +106,7 @@ page() {
   17: '500 {s}px Cond,monospace',"
   wait $wasm
   wait $web
-  if [[ ${1:-} == prototype ]]; then "$top/prototype/build" "$out"; fi
+  "$top/prototype/build" "$out"
   # An open page compares this with what the server says, and reloads when it differs.
   local id; id=$(cd "$out" && sha256sum * | sha256sum | cut -c1-16)
   echo "export const BUILD = '$id'" > "$out/build.js"
@@ -129,14 +129,13 @@ case "${1:-}" in
       exec "$top/tools/profile" "desk tests" blood --json test --slowest 10 --db "$stores/store-main" app/
     fi
     exec blood "$verb" --db "$stores/store-main" app/ "$@" ;;
-  page) page ;;
-  prototype) page prototype ;;
+  page|prototype) page ;;
   window) shift; window "$@" ;;
   watch)
     # A build that fails leaves the last good one in place.
     last=
     while true; do
-      now=$(cat build ./*.blood ../src/art/*.blood package.lock web/* assets/* | sha256sum)
+      now=$(cat build ./*.blood ../src/art/*.blood package.lock web/* assets/* ../prototype/{build,*.js,*.mjs,*.blood,*.html,art/*.blood,art/*.ttf} | sha256sum)
       if [[ $now != "$last" ]]; then last=$now; "$here/build" page || true; echo "waiting for changes in desk/ and src/art/"; fi
       sleep 0.5
     done ;;

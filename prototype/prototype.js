@@ -238,7 +238,7 @@ const criterionDrafts = new Map()
 function updateCriteria() {
   document.querySelector('#reviewer-label').hidden = ![...criteria.querySelectorAll('select')].some(s => s.value === 'Agent')
   form.querySelector('[value=propose]').disabled = !!criteria.childElementCount || taskPhotos.has(parentJob)
-  document.querySelector('#advanced').disabled = !!criteria.childElementCount || taskPhotos.has(parentJob)
+  document.querySelector('#advanced').disabled = proposed && !!criteria.childElementCount
 }
 function criterion({name='',method='Human',argument=''} = {},locked=false) {
   const line = document.createElement('div')
@@ -415,6 +415,14 @@ function openDesk(mode,selected = id) {
     const d = drafts.get(job)
     if (d) {
       state.draft = d.text
+      state.image = taskPhotos.get(job) || ''
+      if (!job) {
+        const draft = criterionDrafts.get(job)
+        state.reviewer = draft?.reviewer || ''
+        state.criteria = (draft?.rows || []).map(({name,method,argument}) => ({
+          name,method,run:method === 'Test' ? argument : '',minimum:method === 'Agent' ? Number(argument) || 8 : 8
+        }))
+      }
       state.prefs = JSON.stringify(prefs)
       state.settings = [d.repo,d.base,d.budget,d.minutes,d.model,d.agent,d.effort,d.speed]
     }
@@ -438,10 +446,18 @@ function closeDesk() {
       (state.draft || state.image || state.remark || state.others.length || state.stash.length)) saved.set(route,state)
   else saved.delete(route)
   if (state && (route.startsWith('chat/') || route.startsWith('new/'))) {
-    if (state.open !== initialJob) drafts.delete(initialJob)
+    if (state.open !== initialJob) {
+      drafts.delete(initialJob)
+      criterionDrafts.delete(initialJob)
+      taskPhotos.delete(initialJob)
+    }
     else if (drafts.has(initialJob)) {
       const draft = drafts.get(initialJob)
       draft.text = state.draft
+      if (state.image) taskPhotos.set(initialJob,state.image)
+      else taskPhotos.delete(initialJob)
+      if (!initialJob) criterionDrafts.set(initialJob,{reviewer:state.reviewer,
+        rows:state.criteria.map(c => ({name:c.name,method:c.method,argument:c.method === 'Agent' ? String(c.minimum) : c.run}))})
       const keys = ['repo','base','budget','minutes','model','agent','effort','speed']
       state.settings.slice(0,keys.length).forEach((value,i) => { draft[keys[i]] = value })
       draft.speed ||= 'normal'

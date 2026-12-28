@@ -398,15 +398,15 @@ The window reads the job folder and runs `altar` for everything that changes som
 
 ## In a browser
 
-### Experimental Blood Web dashboard
+### Blood Web dashboard
 
-`desk/build prototype` builds the regular web desk plus an optional [blood-web](https://github.com/anomalyco/blood-web) client at `/prototype.html` on the same authenticated server. The first build fetches a pinned Git revision and uses Blood 0.0.23 in a separate workspace. The build uses Node.js 22.2 or later to extract the classic desk artwork. The normal `desk/build page` build omits the prototype. Both serve the classic desk at `/`.
+The [Blood Web](https://github.com/anomalyco/blood-web) desk opens at `/` and `/index.html`. Use `/classic.html` for the standalone classic desk. Existing links to `/prototype.html` still work. Both `desk/build page` and its alias `desk/build prototype` build both interfaces. The first build fetches a pinned Git revision and uses Blood 0.0.23 in a separate workspace. The build needs Node.js 22.2 or later to package the artwork.
 
 Filter active and archived chats by project or search, read earlier rounds, paste PNGs, send messages, stop or recover jobs, and archive or restore chats. **+ New** and **Follow up** open a task editor with project defaults and spending limits. **Propose criteria** asks an agent to plan the work. Add human, agent-scored or test criteria and a PNG directly in the editor. The sidebar groups follow-ups. Use the revision picker or search to open an earlier job.
 
 Dashboard, Settings, Pull request, Changes and Gate render directly in Blood Web. **Open classic view** and **Classic editor** load the corresponding desk in a same-origin workspace. **‹ Chats** returns to the browser dashboard. See the [parity notes](prototype/PARITY.md) for remaining differences. Drafts are local to the current tab and can be lost on reload. Both interfaces use the same live jobs and CLI.
 
-After building the CLI and prototype, `node prototype/smoke.cjs` runs a disposable server and Chromium with isolated jobs. It needs Chromium at `/usr/bin/chromium` and a resolvable `playwright-core` module. It exercises archive and restore through the CLI and intercepts message and launch requests.
+After building the CLI and web desk, `node prototype/smoke.cjs` runs a disposable server and Chromium with isolated jobs. It needs Chromium at `/usr/bin/chromium` and a resolvable `playwright-core` module. It exercises archive and restore through the CLI and intercepts message and launch requests.
 
 ### Running the server
 
