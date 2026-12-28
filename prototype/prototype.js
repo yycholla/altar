@@ -1,26 +1,6 @@
 import { mountWasm } from './blood-dom.js'
 import { BUILD } from './build.js'
 
-// The server allows images only from files that it lists, so the pictures are painted, as in the classic desk.
-const pictures = Object.fromEntries(await Promise.all(Object.entries({/*art*/}).map(async ([name, data]) =>
-  [name, await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]))])))
-customElements.define('desk-art', class extends HTMLElement {
-  static observedAttributes = ['name']
-  canvas = document.createElement('canvas')
-  constructor() {
-    super()
-    this.canvas.style.cssText = 'display:block;width:100%;height:100%'
-    this.attachShadow({ mode: 'open' }).append(this.canvas)
-  }
-  attributeChangedCallback(_, was, name) {
-    const picture = pictures[name]
-    if (!picture || was === name) return
-    this.canvas.width = picture.width
-    this.canvas.height = picture.height
-    this.canvas.getContext('2d').drawImage(picture, 0, 0)
-  }
-})
-
 const root = document.getElementById('app')
 const app = await mountWasm('./prototype.wasm', root)
 // HOST_CUSTOM in the pinned blood-dom runtime decodes as a Broadcast.
@@ -100,6 +80,18 @@ function select(next) {
 let browsing = false
 const pages = createPages({
   root, build:BUILD, classic:openDesk, resume:refresh,
+  investigation(job,repo,checks) {
+    const target = jobs.find(j => j.id === job && j.path === repo)
+    if (!target || target.planning || ['running','judging','merging'].includes(target.status)) return
+    return () => {
+      select(job)
+      compose(job)
+      if (!task.open) return
+      const timings = checks.map(t => t.name+' · '+elapsed(t.ms)+' · '+t.note).join('\n')
+      const prompt = 'Investigate the slowest gate checks. Explain what took time and suggest improvements without weakening coverage.\n'+timings
+      if (!fields.text.value.includes(prompt)) fields.text.value = [fields.text.value,prompt].filter(Boolean).join('\n\n')
+    }
+  },
   show(page) {
     browsing = !!page.mode
     if (browsing) {
@@ -170,7 +162,55 @@ fields.text.onpaste = e => {
   if (e.clipboardData.files.length) { e.preventDefault(); choosePhoto(e.clipboardData.files[0]) }
 }
 const list = (name, values) => {
-  document.getElementById(name).replaceChildren(...Array.from(new Set(values.filter(Boolean)), v => new Option(v,v)))
+  let options = document.getElementById(name)
+  if (!options) {
+    options = document.createElement('datalist')
+    options.id = name
+    fields[name].setAttribute('list',name)
+    form.append(options)
+  }
+  const choices = new Map()
+  for (const item of values) {
+    const value = typeof item === 'string' ? item : item?.value
+    if (value) choices.set(value,new Option([item.title || value,item.note].filter(Boolean).join(' · '),value))
+  }
+  options.replaceChildren(...choices.values())
+}
+list('budget',['1','2','5','10','20'])
+list('minutes',['10','30','60','120','240'])
+const agentNote = document.createElement('small')
+agentNote.className = 'agent-note'
+fields.agent.after(agentNote)
+const menus = new Map()
+async function suggestions(menu) {
+  menus.get(menu)?.abort()
+  if (menu === 'branches') list('base',[])
+  const repo = fields.repo.value
+  if ((!repo && menu === 'branches') || parentJob) return
+  const controller = new AbortController()
+  menus.set(menu,controller)
+  try {
+    const response = await fetch('/api/look',{method:'POST',headers:{'X-Altar':'1'},
+      body:JSON.stringify({menu,repo}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])})
+    if (!response.ok) return
+    const data = await response.json()
+    if (controller !== menus.get(menu)) return
+    if (menu === 'projects') list('projects',[...prefs.projects,...jobs.map(j => j.path),...data.offers])
+    else if (fields.repo.value === repo) list('base',data.offers)
+  } catch { /* Suggestions are optional. Manual entry remains available. */ }
+}
+function modelChoices() {
+  const agent = agents.find(a => a.name === fields.agent.value)
+  agentNote.textContent = [agent?.trouble,agent?.note].filter(Boolean).join(' · ')
+  agentNote.hidden = !agentNote.textContent
+  list('models',agent?.models.map(m => ({value:m.id,title:m.title})) || [])
+  const model = agent?.models.find(m => m.id === fields.model.value)
+  list('effort',model?.efforts || ['low','medium','high'])
+  if (model && !model.efforts.includes(fields.effort.value)) fields.effort.value = ''
+  fields.effort.readOnly = !!model && !model.efforts.length
+  const fast = model?.fast ?? (fields.agent.value !== 'pi')
+  fields.speed.querySelector('[value=fast]').disabled = !fast
+  if (!fast) fields.speed.value = 'normal'
 }
 function defaults(agentOnly = false) {
   const overrides = new Map(prefs.overrides.filter(o => o.repo === fields.repo.value).map(o => [o.key,o.value]))
@@ -186,9 +226,10 @@ function defaults(agentOnly = false) {
   fields.model.value = get(agent+'.model',pick?.model || '')
   fields.effort.value = get(agent+'.effort',pick?.effort || '')
   fields.speed.value = get(agent+'.speed',pick?.fast ? 'fast' : 'normal') || 'normal'
-  list('models',agents.find(a => a.name === agent)?.models.map(m => m.id) || [])
+  modelChoices()
 }
-fields.repo.onchange = () => defaults()
+fields.repo.onchange = () => { defaults(); suggestions('branches') }
+fields.model.onchange = modelChoices
 fields.agent.onchange = () => defaults(true)
 const criteria = document.querySelector('#criteria')
 const reviewer = document.querySelector('#reviewer')
@@ -261,7 +302,7 @@ function compose(after) {
   const project = root.querySelector('select').value
   const current = jobs.find(j => j.id === (after || id))
   list('projects',[...prefs.projects,...jobs.map(j => j.path)])
-  list('agents',[prefs.agent,...agents.map(a => a.name),...prefs.picks.map(p => p.name)])
+  list('agents',['claude','codex','pi',prefs.agent,...prefs.picks.map(p => p.name),...agents.map(a => ({value:a.name,title:a.title}))])
   fields.repo.value = after ? current.path : project || current?.path || prefs.projects[0] || ''
   defaults()
   fields.text.value = ''
@@ -272,6 +313,9 @@ function compose(after) {
     defaults(true)
     for (const [key,value] of Object.entries(draft)) fields[key].value = value
   }
+  modelChoices()
+  suggestions('branches')
+  suggestions('projects')
   criteria.replaceChildren()
   proposed = !!after && current.planning && current.status === 'proposed'
   requirements.hidden = !!after && !proposed

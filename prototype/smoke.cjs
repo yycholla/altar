@@ -48,11 +48,16 @@ async function smoke() {
     assert.match(await policy('/'),/frame-ancestors 'none'/)
     assert.match(await policy('/workspace.html'),/frame-ancestors 'self'/)
     assert.match(await policy('/prototype.html'),/frame-src 'self'; frame-ancestors 'none'/)
+    // The server refreshes agents.json during startup. Seed it after the first response.
+    fs.writeFileSync(path.join(dir,'altar/agents.json'),JSON.stringify([{
+      name:'fixture',title:'Local agent',note:'Fixture limits',
+      models:[{id:'simple',title:'Simple',fast:false,efforts:[]},{id:'advanced',title:'Advanced',fast:true,efforts:['high']}]
+    }]))
     await p.goto(url+'/prototype.html')
     try {
       await p.getByText('First answer').waitFor()
       // Each picture is painted: a blocked or missing one would leave its canvas empty.
-      assert.deepEqual(await p.locator('desk-art').evaluateAll(all => all.filter(a => {
+      assert.deepEqual(await p.locator('#app desk-art').evaluateAll(all => all.filter(a => {
         const c = a.canvas
         return !a.offsetWidth || !c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some(Boolean)
       }).map(a => a.getAttribute('name'))), [])
@@ -66,6 +71,7 @@ async function smoke() {
         await p.getByRole('button',{name:label,exact:true}).click()
         if (label !== 'Classic editor') {
           await p.locator('#page .classic').waitFor()
+          if (['Dashboard','Settings'].includes(label)) assert.equal(await p.locator('.heading .about').textContent(),'')
           await p.locator('#page').getByText('Loading…').waitFor({state:'hidden'})
           assert.equal(await p.locator('iframe').count(),0)
           assert.equal(await p.locator('#page .notice').count(),0,await p.locator('#page').innerText())
@@ -94,6 +100,21 @@ async function smoke() {
         await p.locator('iframe').waitFor({state:'detached'})
       }
       await p.getByRole('button',{name:'+ New'}).click()
+      const originalAgent = await p.locator('#task [name=agent]').inputValue()
+      await p.locator('#task [name=agent]').fill('fixture')
+      await p.locator('#task [name=model]').focus()
+      assert.equal(await p.locator('.agent-note').innerText(),'Fixture limits')
+      const model = p.locator('#task [name=model]')
+      await model.fill('simple')
+      await model.blur()
+      assert.equal(await p.locator('#task [name=effort]').isEditable(),false)
+      assert.equal(await p.locator('#task [value=fast]').isDisabled(),true)
+      await model.fill('advanced')
+      await model.blur()
+      assert.equal(await p.locator('#task [name=effort]').isEditable(),true)
+      assert.equal(await p.locator('#effort option').getAttribute('value'),'high')
+      await p.locator('#task [name=agent]').fill(originalAgent)
+      await p.locator('#task [name=agent]').blur()
       await panel('Classic editor',{open:'',list:false})
       await p.getByRole('button',{name:'+ New'}).click()
       assert.equal(await p.locator('[name=base]').inputValue(),'next-branch')
@@ -107,23 +128,40 @@ async function smoke() {
       await panel('Pull request',{open:'a',tab:1,view:0})
       // Exercise native pages without sending a review or changing a real project.
       const orders = []
-      let admin = true
+      let admin = true, rebase = 0, reads = 0, checking = false
       const mockLook = async route => {
         const request = route.request().postDataJSON()
         if (!request.gate && Object.hasOwn(request,'parts')) return route.continue()
         const response = await route.fetch({headers:{...route.request().headers(),'if-none-match':''}})
         const data = await response.json()
-        if (request.gate === 'a') {
+        if (request.gate === 'a' || request.gate === 'successor') {
           const a = data.jobs.find(s => s.job.id === 'a')
           Object.assign(a.job,{status:'committed',commit:'123abc',review_round:3,outcome:'pass',into:'main'})
-          data.patch = 'diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-old\n+new\n'
-          data.report = JSON.stringify({ended:20,tests:[{name:'broken case',state:'fail',said:'Expected true'}]})
+          data.patch = 'diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-let café = 1\n+let café = 2\n'
+          data.patch += 'diff --git a/deleted.txt b/deleted.txt\n--- a/deleted.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n'
+          data.shades = [{key:'test.txt',old:['b4a8f1'],new:['b4a8f1']}]
+          if (rebase === 1) data.said = 'Rebase failed in fixture'
+          if (rebase === 2 && ++reads > 1) data.jobs.push({job:{...a.job,id:'successor',title:'Rebased draft',rebased:'a',after:'a',commit:'newsha'}})
+          a.job.claims = [{function:'parse',status:'proved',detail:'Verified'}]
+          data.test_shades = [{key:'broken case',old:[],new:['b4']}]
+          data.report = JSON.stringify({ended:20,rules:[{name:'Compiler check',state:'pass'}],
+            tests:[{name:'broken case',state:'fail',said:'Expected true',text:'test broken'}]})
+        }
+        if (checking && request.gate === 'a') {
+          data.gating = true
+          data.report = JSON.stringify({commit:'123abc',rules:[{name:'Build',state:'pass'},{name:'Lint',state:'run'}]})
         }
         data.can_publish = admin
         await route.fulfill({response,json:data})
       }
       const mockOrder = async route => {
         const order = route.request().postDataJSON()
+        if (order.verb === 'dashboard') return route.fulfill({json:[{repo:'/tmp/docs',merged:1,attempts:1}]})
+        if (order.verb === 'metrics') return route.fulfill({json:{attempts:1}})
+        if (order.verb === 'runtimes') return route.fulfill({json:['b','other'].map((id,i) => ({
+          id,title:id,report:{wall_ms:900,timings:[{name:'Build',ms:i ? 100 : 500}]}
+        }))})
+        if (order.verb === 'rebase') rebase++
         orders.push(order)
         await route.fulfill({status:200,body:''})
       }
@@ -136,18 +174,59 @@ async function smoke() {
       await confirm()
       assert.deepEqual(orders.at(-1),{verb:'approve-pr',job:'a',round:3})
       await click('Files')
+      await p.locator('.source.added mark').waitFor()
+      assert.equal(await p.locator('.source.added mark').innerText(),'2')
       await click('Side by side')
       await p.locator('.source.split.change').waitFor()
       assert.equal(await p.locator('.source.split.change code').count(),2)
+      assert.deepEqual(await p.locator('.source.split.change .syntax-number mark').allTextContents(),['1','2'])
       await click('Comment')
       await p.locator('#edit textarea').fill('Explain this')
       await confirm()
       assert.deepEqual(orders.at(-1),{verb:'comment',job:'a',round:3,key:'test.txt',line:1,text:'Explain this'})
+      const deleted = p.locator('#page .datum').filter({hasText:'deleted.txt'})
+      await deleted.getByText('+0 −1').waitFor()
+      await deleted.getByRole('button',{name:'Open'}).click()
+      await p.getByText('-gone',{exact:true}).waitFor()
+      assert.deepEqual(await p.locator('.source.split.change code').allTextContents(),['-gone',''])
+      assert.equal(await p.getByRole('button',{name:'Comment'}).count(),0)
+      checking = true
       await click('Gate')
+      await p.getByText('1 of 2 checks',{exact:true}).waitFor()
+      const scene = p.locator('.banner desk-art')
+      assert.equal(await scene.getAttribute('ritual'),'checking')
+      assert.equal(await scene.getAttribute('done'),'1')
+      assert.equal(await scene.getAttribute('total'),'2')
+      const frame = () => scene.evaluate(el => el.canvas.toDataURL())
+      const initial = await frame()
+      await p.waitForFunction(old => document.querySelector('.banner desk-art').canvas.toDataURL() !== old,initial)
+      await p.emulateMedia({reducedMotion:'reduce'})
+      checking = false
+      await p.locator('.banner desk-art[ritual=passed]').waitFor()
+      await p.waitForFunction(() => !document.querySelector('.banner desk-art').moving)
+      const still = await frame()
+      await p.waitForTimeout(350)
+      assert.ok(still === await frame(),'Reduced motion should keep the final frame still')
+      await p.emulateMedia({reducedMotion:'no-preference'})
+      await p.getByText('Compiler check',{exact:true}).waitFor()
+      await click('Show failures and approvals')
+      await p.locator('#page .syntax-keyword').waitFor()
+      assert.equal(await p.getByText('Compiler check',{exact:true}).count(),0)
+      await click('Show proved claims')
+      await p.getByText('Verified',{exact:true}).waitFor()
       await click('Rerun failed test')
       await confirm()
       assert.equal(orders.at(-1).verb,'retest')
+      await click('Rebase')
+      await confirm()
+      await p.getByText('Rebase failed in fixture').waitFor()
+      await click('Rebase')
+      await confirm()
+      await p.getByText('Waiting for the new revision…').waitFor()
+      await p.getByText('newsha',{exact:true}).waitFor()
+      await click('‹ Chats')
       admin = false
+      await click('Gate')
       await click('Overview')
       await p.getByText('123abc',{exact:true}).waitFor()
       assert.equal(await p.getByRole('button',{name:'Approve PR'}).count(),0)
@@ -166,6 +245,14 @@ async function smoke() {
       await confirm()
       assert.deepEqual(orders.at(-1),{verb:'release',job:'b',text:'v1.2'})
       await click('‹ Chats')
+      await click('Dashboard')
+      await click('Inspect')
+      await click('Gate runtimes')
+      await p.locator('#page summary').first().click()
+      assert.deepEqual(await p.locator('#page details').first().locator('meter').evaluateAll(ms => ms.map(m => m.value)),[500,100])
+      await click('Investigate')
+      assert.match(await p.locator('#task textarea').inputValue(),/400 ms slower/)
+      await p.locator('#cancel').click()
       await p.unroute('**/api/do',mockOrder)
       await p.unroute('**/api/look',mockLook)
       await p.locator('.jobs button').first().click()

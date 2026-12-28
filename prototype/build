@@ -13,13 +13,20 @@ git -C "$root/upstream" cat-file -e "$rev^{commit}" 2>/dev/null ||
   git -C "$root/upstream" fetch --depth 1 https://github.com/anomalyco/blood-web "$rev"
 git -C "$root/upstream" archive "$rev" pkg/web examples/crud/crud.blood js/blood-dom.min.js LICENSE | tar -x -C "$root"
 cp prototype.html "$out/"
-# Bundle the page controller alongside the browser adapter.
-cat pages.js prototype.js > "$out/prototype.js"
+# Bundle the page controller and the ritual alongside the browser adapter.
+cat parity.js pages.js rites.js prototype.js > "$out/prototype.js"
 cp "$root/js/blood-dom.min.js" "$out/blood-dom.js"
 cp "$root/LICENSE" "$out/blood-web-license.txt"
-node art.mjs "$out/surface.wasm" "$out/prototype.js"
+# The page draws its own scenes with the solids, lights and people of the classic desk.
+scenes="$PWD/.blood/scenes"
+mkdir -p "$scenes/app"
+cp ../src/art/*.blood art/rites.blood "$scenes/app/"
+echo 'Package { name: "desk", src: ".", entry: "desk.root", deps: [], caps: [], test_caps: [], ffi: Ffi { symbols: ["rite*"] } }' > "$scenes/app/package.blood"
+echo 'Workspace { toolchain: "0.0.23", members: ["app"] }' > "$scenes/workspace.blood"
+(cd "$scenes" && env -u BLOOD_CC blood build desk.root --emit cdylib --target wasm32-unknown-unknown --opt z -o rites.wasm)
+node art.mjs "$out/surface.wasm" "$scenes/rites.wasm" "$out/prototype.js"
 cp ./*.blood "$root/app/"
-# Stages, their pictures and the reading of Markdown are the desk's own.
+# Stages and the reading of Markdown are the desk's own.
 lift() {
   local file=$1 name; shift
   for name in "$@"; do
@@ -33,8 +40,6 @@ lift() {
   echo 'namespace dashboard'
   echo '@derive(Copy, Eq)'
   lift ../src/art/scenes.blood Stage stage_from
-  echo '@derive(Copy)'
-  lift ../src/art/scenes.blood Plate plate_of plate_index
   lift ../desk/model.blood Stage.name Stage.busy Stage.halted Stage.waiting span dollars
   lift ../desk/view.blood listed file_count
   lift ../desk/markdown.blood cells inline_text

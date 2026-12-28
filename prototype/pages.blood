@@ -5,6 +5,8 @@ namespace dashboard
 pub struct Page {
     pub mode: str = "", pub title: str = "", pub subtitle: str = "", pub loading: bool = false
     pub groups: Vec<Group> = [], pub tabs: Vec<Button> = [], pub error: str = ""
+    /// How far the job of this page has come, by `ritualState` in parity.js.
+    pub ritual: str = "", pub completed: u64 = 0, pub total: u64 = 0, pub job: str = ""
 }
 @derive(std.Json)
 pub struct Button { pub label: str, pub command: str, pub active: bool = false }
@@ -14,7 +16,11 @@ pub struct Group {
     pub note: str = "", pub actions: Vec<Button> = []
 }
 @derive(std.Json)
+pub struct Token { pub text: str, pub tone: str, pub mark: bool }
+@derive(std.Json)
 pub struct Item {
+    pub tokens: Vec<Token> = [], pub previous: Vec<Token> = []
+    pub ms: Option<u64> = .None, pub peer: Option<u64> = .None, pub scale: u64 = 1
     pub name: str, pub value: str = "", pub detail: str = "", pub tone: str = ""
     pub actions: Vec<Button> = [], pub code: bool = false, pub split: bool = false, pub left: str = ""
 }
@@ -34,22 +40,52 @@ priv fn buttons(mut v: web.View<Msg>, actions: Vec<Button>) {
     }
 }
 
+priv fn source_line(mut v: web.View<Msg>, line: str, tokens: Vec<Token>) {
+    v.el("code") { v =>
+        if tokens.is_empty() { v.text(line) }
+        for t in tokens {
+            v.span { v =>
+                if !t.tone.is_empty() { v.class("syntax-${t.tone}") }
+                if t.mark { v.el("mark") { v => v.text(t.text) } } else { v.text(t.text) }
+            }
+        }
+    }
+}
+
+priv fn timing_meter(mut v: web.View<Msg>, label: str, ms: u64, scale: u64) {
+    v.el("meter") { v =>
+        v.attr("max","$scale")
+        v.attr("value","$ms")
+        v.aria("label","$label $ms ms")
+    }
+}
+
 priv fn section_content(mut v: web.View<Msg>, g: Group) {
     if !g.note.is_empty() { v.p { v => v.class("dim"); v.text(g.note) } }
     for row in g.rows {
         if row.code {
             v.div { v =>
                 v.class(if row.split { "source split ${row.tone}" } else { "source ${row.tone}" })
-                if row.split { v.el("code") { v => v.text(row.left) } }
+                if row.split { source_line(mut v,row.left,row.previous) }
                 v.span { v => v.text(row.name) }
-                v.el("code") { v => v.text(row.value) }
+                source_line(mut v,row.value,row.tokens)
                 buttons(mut v,row.actions)
             }
         } else {
             v.div { v =>
                 v.class("datum")
                 v.span { v => v.class("dim"); v.text(row.name) }
-                v.span { v => v.class(row.tone); v.text(row.value) }
+                v.span { v =>
+                    v.class(row.tone)
+                    v.text(row.value)
+                    if row.ms is .Some(ms) {
+                        v.span { v =>
+                            v.class("timing")
+                            timing_meter(mut v,"Duration",ms,row.scale)
+                            if row.peer is .Some(peer) { timing_meter(mut v,"Other runs",peer,row.scale) }
+                        }
+                    }
+                }
                 buttons(mut v,row.actions)
             }
         }
@@ -58,13 +94,24 @@ priv fn section_content(mut v: web.View<Msg>, g: Group) {
     buttons(mut v,g.actions)
 }
 
-priv fn page_view(mut v: web.View<Msg>, p: Page) {
+/// The scene over a page. Pages without a job show whether anybody works.
+priv fn banner(mut v: web.View<Msg>, p: Page, chorus: str) {
+    let name = match p.mode { "dashboard" | "settings" | "review" | "files" => p.mode.clone(), _ => "gate" }
+    let own = p.mode != "dashboard" && p.mode != "settings"
+    v.div { v =>
+        v.class("banner ${p.mode}")
+        v.div { v => v.class("view"); v.aria_hidden(); scene(mut v,name,if own { p.ritual } else { chorus },p.job,p.completed,p.total) }
+        if own && p.ritual == "checking" && p.total > 0 { v.p { v => v.class("tally"); v.text("${p.completed} of ${p.total} checks") } }
+    }
+}
+
+priv fn page_view(mut v: web.View<Msg>, p: Page, chorus: str) {
     v.div { v =>
         v.class("heading")
         v.button { v => v.class("action"); v.attr("data-command","close"); v.text("‹ Chats") }
         v.div { v =>
             v.class("name")
-            v.h1 { v => v.text(p.title) }
+            v.h1 { v => v.class("rite"); v.text(p.title) }
             v.div { v => v.class("about"); v.text(p.subtitle) }
         }
         v.button { v => v.class("action"); v.attr("data-command","refresh"); v.text("Refresh") }
@@ -72,10 +119,11 @@ priv fn page_view(mut v: web.View<Msg>, p: Page) {
     v.div { v =>
         v.id("page")
         v.key(p.mode)
+        banner(mut v,p,chorus)
         v.div { v =>
             v.class("sheet")
             buttons(mut v,p.tabs)
-            if p.loading { v.p { v => v.role("status"); v.text("Loading…") } }
+            if p.loading { v.p { v => v.class("loading"); v.role("status"); summoning(mut v); v.text("Loading…") } }
             if !p.error.is_empty() { v.p { v => v.class("notice"); v.role("alert"); v.text(p.error) } }
             for group in p.groups {
                 if group.folded {
