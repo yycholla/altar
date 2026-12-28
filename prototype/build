@@ -17,7 +17,14 @@ cp prototype.html "$out/"
 cat parity.js pages.js prototype.js > "$out/prototype.js"
 cp "$root/js/blood-dom.min.js" "$out/blood-dom.js"
 cp "$root/LICENSE" "$out/blood-web-license.txt"
-node art.mjs "$out/surface.wasm" "$out/prototype.js"
+# The page's own scenes are drawn with the solids, lights and people of the classic desk.
+scenes="$PWD/.blood/scenes"
+mkdir -p "$scenes/app"
+cp ../src/art/*.blood art/rites.blood "$scenes/app/"
+echo 'Package { name: "desk", src: ".", entry: "desk.root", deps: [], caps: [], test_caps: [], ffi: Ffi { symbols: ["rite*"] } }' > "$scenes/app/package.blood"
+echo 'Workspace { toolchain: "0.0.23", members: ["app"] }' > "$scenes/workspace.blood"
+(cd "$scenes" && env -u BLOOD_CC blood build desk.root --emit cdylib --target wasm32-unknown-unknown --opt z -o rites.wasm)
+node art.mjs "$out/surface.wasm" "$scenes/rites.wasm" "$out/prototype.js"
 cp ./*.blood "$root/app/"
 # Stages, their pictures and the reading of Markdown are the desk's own.
 lift() {

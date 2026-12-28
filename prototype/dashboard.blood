@@ -172,7 +172,7 @@ priv fn prose(mut v: web.View<Msg>, text: str) {
     }
 }
 
-priv fn bubble(mut v: web.View<Msg>, key: str, text: str) { v.div { v => v.key(key); v.class("bubble"); prose(mut v,text) } }
+priv fn bubble(mut v: web.View<Msg>, key: str, text: str) { v.div { v => v.key(key); v.class("bubble"); prose(mut v,text); art(mut v,"drip") } }
 
 priv fn is_step(l: Line) -> bool { l.kind == "Tool" || l.kind == "Trouble" }
 
@@ -223,15 +223,24 @@ priv fn result_card(mut v: web.View<Msg>, j: Job, s: Stage) {
             if j.changes is .Some(c) { v.div { v => v.class("size"); v.text("${file_count(c.files)} · +${c.added} −${c.removed}") } }
         }
         art(mut v,"plate${plate_index(plate_of(s))}")
+        if s.waiting() { art(mut v,"gush") }
     }
+}
+
+/// The circle that turns around a flame while something is under way.
+priv fn summoning(mut v: web.View<Msg>) { v.span { v => v.class("summoning"); v.aria_hidden(); art(mut v,"circle"); art(mut v,"beacon") } }
+
+/// The altar that a message is laid on. Its candles burn as long as somebody works.
+priv fn altar_front(mut v: web.View<Msg>, lit: bool) {
+    let candles = if lit { "lit" } else { "out" }
+    v.div { v => v.class("altar"); v.aria_hidden(); art(mut v,"slab"); art(mut v,candles); art(mut v,candles) }
 }
 
 priv fn busy_line(mut v: web.View<Msg>, text: str) {
     v.div { v =>
         v.key("busy")
         v.class("busy")
-        art(mut v,"face")
-        v.span { v => v.class("embers"); v.aria_hidden(); for _ in 0..3 { v.span { _ => {} } } }
+        summoning(mut v)
         v.text(text)
     }
 }
@@ -339,9 +348,10 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                     count += 1
                     entry(mut v,j,i,s.data.id == j.id)
                 }
-                if count == 0 { v.div { v => v.class("none"); v.text(if s.query.is_empty() { "No jobs" } else { "No matches" }) } }
+                if count == 0 { v.div { v => v.class("none"); art(mut v,"skull"); v.text(if s.query.is_empty() { "No jobs" } else { "No matches" }) } }
             }
             v.div { v => v.class("notice"); v.text(s.notice) }
+            v.div { v => v.class("walk"); art(mut v,"procession") }
             v.div { v =>
                 v.class("total")
                 v.span { v => v.text("about ${dollars(s.data.spent)} spent") }
@@ -353,6 +363,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
             for j in s.data.jobs {
                 if j.id != s.data.id { continue }
                 let at = stage(j)
+                v.div { v => v.class("night"); v.aria_hidden(); art(mut v,"vigil") }
                 v.div { v =>
                     v.class("heading")
                     v.button { v => v.class("action back"); v.on_click(.Back); v.text("‹ All") }
@@ -416,6 +427,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                         }
                     } else if j.planning { control(mut v,3,"Review criteria") }
                     else if !at.busy() && at != .Lost { control(mut v,3,"Follow up") }
+                    altar_front(mut v,at.busy())
                 }
             }
             if s.data.id.is_empty() { v.div { v => v.class("empty"); art(mut v,"shrine"); v.div { v => v.text(if s.data.jobs.is_empty() { "No jobs yet" } else { "Select a job to read its chat" }) } } }

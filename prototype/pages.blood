@@ -92,13 +92,22 @@ priv fn section_content(mut v: web.View<Msg>, g: Group) {
     buttons(mut v,g.actions)
 }
 
+/// The scene over a page. The gate stands as far open as its verdict allows.
+priv fn banner(p: Page) -> str {
+    match p.mode {
+        "gate" => match if p.groups.is_empty() { "" } else { p.groups[0].title } { "pass" => "wide", "ask" => "review", _ => "shut" }
+        "dashboard" | "settings" | "review" | "files" => p.mode.clone()
+        _ => "shut"
+    }
+}
+
 priv fn page_view(mut v: web.View<Msg>, p: Page) {
     v.div { v =>
         v.class("heading")
         v.button { v => v.class("action"); v.attr("data-command","close"); v.text("‹ Chats") }
         v.div { v =>
             v.class("name")
-            v.h1 { v => v.text(p.title) }
+            v.h1 { v => v.class("rite"); v.text(p.title) }
             v.div { v => v.class("about"); v.text(p.subtitle) }
         }
         v.button { v => v.class("action"); v.attr("data-command","refresh"); v.text("Refresh") }
@@ -106,10 +115,11 @@ priv fn page_view(mut v: web.View<Msg>, p: Page) {
     v.div { v =>
         v.id("page")
         v.key(p.mode)
+        v.div { v => v.class("banner ${p.mode}"); v.aria_hidden(); art(mut v,banner(p)) }
         v.div { v =>
             v.class("sheet")
             buttons(mut v,p.tabs)
-            if p.loading { v.p { v => v.role("status"); v.text("Loading…") } }
+            if p.loading { v.p { v => v.class("loading"); v.role("status"); summoning(mut v); v.text("Loading…") } }
             if !p.error.is_empty() { v.p { v => v.class("notice"); v.role("alert"); v.text(p.error) } }
             for group in p.groups {
                 if group.folded {

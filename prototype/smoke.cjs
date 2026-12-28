@@ -71,6 +71,7 @@ async function smoke() {
         await p.getByRole('button',{name:label,exact:true}).click()
         if (label !== 'Classic editor') {
           await p.locator('#page .classic').waitFor()
+          if (['Dashboard','Settings'].includes(label)) assert.equal(await p.locator('.heading .about').textContent(),'')
           await p.locator('#page').getByText('Loading…').waitFor({state:'hidden'})
           assert.equal(await p.locator('iframe').count(),0)
           assert.equal(await p.locator('#page .notice').count(),0,await p.locator('#page').innerText())

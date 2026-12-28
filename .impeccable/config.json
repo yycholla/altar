@@ -11,6 +11,15 @@
         ],
         "createdAt": "2026-12-28T03:39:59.353Z",
         "reason": "Codex review: the classic desk embers accompany labeled Working and Judging stages only when the server reports a live process. Reduced motion disables animation."
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "prototype/prototype.html"
+        ],
+        "createdAt": "2026-12-28T14:28:03.345Z",
+        "reason": "Codex measured the dialog interiors in Chromium. At 390 and 1280px the task and workspace headers have 8px vertical and 14–24px horizontal padding, task fields have 18–22px vertical and 14–24px horizontal padding, and edit has 16–24px padding. Only decorative artwork reaches the task border."
       }
     ]
   }

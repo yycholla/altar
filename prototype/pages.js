@@ -74,7 +74,7 @@ export function createPages({ root, show, classic, resume, build, investigation 
     current?.controller.abort()
     const ctx = current = {mode, job, controller:new AbortController(),actions:new Map(),
       reload:() => open(mode,job,scope,report,file,offset)}
-    const page = {mode, title:heading[mode],subtitle:scope || job,groups:[],tabs:[]}
+    const page = {mode, title:heading[mode],subtitle:scope,groups:[],tabs:[]}
     const display = () => { if (current === ctx) show(page) }
     const go = (...args) => () => open(...args)
     function button(label, run, active = false) {
