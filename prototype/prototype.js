@@ -75,6 +75,7 @@ function refresh() {
 
 let chain = []
 function select(next) {
+  pages.exit()
   request?.abort()
   clearTimeout(timer)
   request = null
@@ -83,7 +84,7 @@ function select(next) {
   photos.clear()
   limit = 300
   const visited = new Set()
-  for (let job = jobs.find(j => j.id === id); job && !visited.has(job.id); job = jobs.find(j => j.id === job.after)) {
+  for (let job = jobs.find(j => j.id === id); job && !visited.has(job.id); job = jobs.find(j => j.id === (job.after || job.proposal))) {
     visited.add(job.id)
     chain.unshift(job)
   }
@@ -96,6 +97,19 @@ function select(next) {
 
 // Keep the full desk's review, criteria and release workflows in their own document.
 // State passes directly between same-origin elements, never through a URL or storage.
+let browsing = false
+const pages = createPages({
+  root, build:BUILD, classic:openDesk, resume:refresh,
+  show(page) {
+    browsing = !!page.mode
+    if (browsing) {
+      clearTimeout(timer)
+      request?.abort()
+      request = null
+    }
+    post('page',JSON.stringify(page))
+  }
+})
 const workspace = document.querySelector('#workspace')
 const saved = new Map()
 let pane, route, initialJob, resumeJob
@@ -110,7 +124,51 @@ const form = task.querySelector('form')
 const fields = form.elements
 const taskError = task.querySelector('.notice')
 const drafts = new Map()
-let prefs, agents = [], parentJob = '', launch
+let prefs, agents = [], parentJob = '', launch, proposed = false
+const taskPhotos = new Map()
+const photoInput = document.querySelector('#task-photo input')
+const removePhoto = document.querySelector('#task-photo button')
+const reject = document.querySelector('#reject')
+function renderPhoto() {
+  const image = taskPhotos.get(parentJob)
+  const photo = document.querySelector('#task-photo chat-photo')
+  removePhoto.hidden = !image
+  photo.hidden = !image
+  const key = 'task-' + parentJob
+  if (image) {
+    uploads.set(key,png(image))
+    photo.setAttribute('name',key)
+    photo.attributeChangedCallback('name',null,key)
+  } else uploads.delete(key)
+  updateCriteria()
+}
+removePhoto.onclick = () => { taskPhotos.delete(parentJob); photoInput.value = ''; renderPhoto() }
+async function choosePhoto(file) {
+  if (!file || proposed) return
+  const job = parentJob
+  try {
+    if (file.type !== 'image/png' || file.size > 4194304) throw Error()
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const b64 = await new Promise((resolve,reject) => {
+      const reader = new FileReader()
+      reader.onerror = reject
+      reader.onload = () => resolve(reader.result.split(',')[1])
+      reader.readAsDataURL(new Blob([bytes]))
+    })
+    const image = await createImageBitmap(png(b64))
+    image.close()
+    if (job !== parentJob || !task.open) return
+    taskPhotos.set(job,b64)
+    taskError.textContent = ''
+    renderPhoto()
+  } catch {
+    taskError.textContent = 'Choose a valid 8-bit PNG up to 4 MiB and 12 megapixels.'
+  }
+}
+photoInput.onchange = () => choosePhoto(photoInput.files[0])
+fields.text.onpaste = e => {
+  if (e.clipboardData.files.length) { e.preventDefault(); choosePhoto(e.clipboardData.files[0]) }
+}
 const list = (name, values) => {
   document.getElementById(name).replaceChildren(...Array.from(new Set(values.filter(Boolean)), v => new Option(v,v)))
 }
@@ -132,6 +190,71 @@ function defaults(agentOnly = false) {
 }
 fields.repo.onchange = () => defaults()
 fields.agent.onchange = () => defaults(true)
+const criteria = document.querySelector('#criteria')
+const reviewer = document.querySelector('#reviewer')
+const requirements = document.querySelector('#requirements')
+const criterionDrafts = new Map()
+function updateCriteria() {
+  document.querySelector('#reviewer-label').hidden = ![...criteria.querySelectorAll('select')].some(s => s.value === 'Agent')
+  form.querySelector('[value=propose]').disabled = !!criteria.childElementCount || taskPhotos.has(parentJob)
+  document.querySelector('#advanced').disabled = !!criteria.childElementCount || taskPhotos.has(parentJob)
+}
+function criterion({name='',method='Human',argument=''} = {},locked=false) {
+  const line = document.createElement('div')
+  const title = document.createElement('input')
+  title.placeholder = 'Required behavior'
+  title.setAttribute('aria-label',title.placeholder)
+  title.required = true
+  title.value = name
+  title.readOnly = locked
+  const choice = document.createElement('select')
+  choice.setAttribute('aria-label','Review method')
+  for (const value of ['Human','Agent','Test']) choice.add(new Option(value,value))
+  choice.value = method
+  const remove = document.createElement('button')
+  remove.type = 'button'
+  remove.className = 'action'
+  remove.textContent = 'Remove'
+  remove.hidden = locked
+  remove.onclick = () => { line.remove(); updateCriteria() }
+  const extra = document.createElement('input')
+  extra.className = 'argument'
+  choice.onchange = () => {
+    extra.hidden = extra.disabled = choice.value === 'Human'
+    extra.required = !extra.disabled
+    extra.type = choice.value === 'Agent' ? 'number' : 'text'
+    extra.min = 1
+    extra.max = 10
+    extra.value = choice.value === 'Agent' ? '8' : ''
+    extra.placeholder = choice.value === 'Agent' ? 'Minimum score (1–10)' : 'Test command'
+    extra.setAttribute('aria-label',extra.placeholder)
+    updateCriteria()
+  }
+  line.append(title,choice,remove,extra)
+  criteria.append(line)
+  choice.onchange()
+  if (argument) extra.value = argument
+}
+document.querySelector('#criterion').onclick = () => criterion()
+function criteriaRows() {
+  return [...criteria.children].map(({children:[name,method,,argument]}) =>
+    ({name:name.value.trim(),method:method.value,argument:argument.value.trim()}))
+}
+function specification() {
+  const rows = criteriaRows()
+  if (!rows.length) return ''
+  const spec = {review:[],checks:[],agent_review:[],reviewer:''}
+  for (const {name,method,argument} of rows) {
+    if (!name || (method === 'Test' && !argument)) throw Error('Enter a name and a command for every test.')
+    if (method === 'Human') spec.review.push(name)
+    if (method === 'Test') spec.checks.push({name,run:argument})
+    if (method === 'Agent') {
+      spec.agent_review.push({name,minimum:Number(argument)})
+      spec.reviewer = reviewer.value
+    }
+  }
+  return JSON.stringify(spec)
+}
 function compose(after) {
   if (!prefs || launch) { post('notice',launch ? 'Waiting for the previous launch…' : 'Waiting for project settings…'); return }
   parentJob = after
@@ -149,15 +272,34 @@ function compose(after) {
     defaults(true)
     for (const [key,value] of Object.entries(draft)) fields[key].value = value
   }
-  task.querySelector('h2').textContent = after ? 'Follow up · ' + current.title : 'New task'
+  criteria.replaceChildren()
+  proposed = !!after && current.planning && current.status === 'proposed'
+  requirements.hidden = !!after && !proposed
+  fields.text.readOnly = proposed
+  if (proposed) fields.text.value = current.task
+  reject.hidden = !proposed
+  photoInput.value = ''
+  document.querySelector('#task-photo').hidden = proposed
+  document.querySelector('#criterion').hidden = proposed
+  const savedCriteria = criterionDrafts.get(after)
+  reviewer.value = savedCriteria?.reviewer || ''
+  let rows = savedCriteria?.rows || []
+  if (proposed && !savedCriteria) {
+    try { rows = JSON.parse(current.spec).review.map(name => ({name})) }
+    catch { openDesk('chat'); return }
+  }
+  for (const row of rows) criterion(row,proposed)
+  renderPhoto()
+  task.querySelector('h2').textContent = proposed ? 'Review criteria' : after ? 'Follow up · ' + current.title : 'New task'
   task.querySelector('.options').hidden = !!after
   task.querySelector('[value=propose]').hidden = !!after
-  task.querySelector('[value=run]').textContent = after ? 'Start follow-up' : 'Start task'
+  task.querySelector('[value=run]').textContent = proposed ? 'Approve and implement' : after ? 'Start follow-up' : 'Start task'
   taskError.textContent = ''
   task.showModal()
   fields.text.focus()
 }
 function stash() {
+  criterionDrafts.set(parentJob,{reviewer:reviewer.value,rows:criteriaRows()})
   drafts.set(parentJob,Object.fromEntries(new FormData(form)))
 }
 task.oncancel = e => { if (form.querySelector('fieldset').disabled) e.preventDefault(); else stash() }
@@ -173,7 +315,14 @@ form.onsubmit = async e => {
   if (!fields.text.value.trim()) { taskError.textContent = 'Write a message first.'; return }
   const order = {...Object.fromEntries(new FormData(form)), job:parentJob, verb:e.submitter.value}
   order.text = order.text.trim()
+  try { order.spec = specification() } catch (err) { taskError.textContent = err.message; return }
   if (order.job) order.verb = 'run'
+  if (proposed) {
+    if (!owner || !confirm('Approve these criteria and start implementation?')) return
+    order.verb = 'implement'
+    order.approve = true
+  }
+  order.image = taskPhotos.get(parentJob) || ''
   if (!order.model) order.model = 'default'
   if (!order.effort) order.effort = 'default'
   const before = new Set(jobs.map(j => j.id))
@@ -185,14 +334,32 @@ form.onsubmit = async e => {
     if (!r.ok || note) { taskError.textContent = note || 'Request failed (' + r.status + ')'; return }
     launch = {before,order,until:Date.now()+30000}
     drafts.delete(parentJob)
+    criterionDrafts.delete(parentJob)
+    taskPhotos.delete(parentJob)
+    uploads.delete('task-' + parentJob)
     task.close()
     refresh()
   } catch { taskError.textContent = 'Launch status unknown. Check jobs before retrying.' }
   finally { form.querySelector('fieldset').disabled = fields.cancel.disabled = false }
 }
 
-function openDesk(mode) {
-  const job = ['new','settings','dashboard'].includes(mode) ? '' : id
+reject.onclick = async () => {
+  if (!owner || !proposed || !confirm('Reject this proposal?')) return
+  const target = parentJob
+  form.querySelector('fieldset').disabled = fields.cancel.disabled = true
+  try {
+    const response = await fetch('/api/do',{method:'POST',headers:{'X-Altar':'1'},
+      body:JSON.stringify({verb:'reject',job:target}),signal:AbortSignal.timeout(30000)})
+    const reason = await response.text()
+    if (!response.ok || reason) { taskError.textContent = reason || 'Rejection failed'; return }
+    task.close()
+    refresh()
+  } catch { taskError.textContent = 'Result unknown. Check the proposal before retrying.' }
+  finally { form.querySelector('fieldset').disabled = fields.cancel.disabled = false }
+}
+
+function openDesk(mode,selected = id) {
+  const job = ['new','settings','dashboard'].includes(mode) ? '' : selected
   route = mode + '/' + job
   initialJob = job
   const state = saved.get(route) || {
@@ -330,8 +497,15 @@ root.addEventListener('keydown', e => {
 root.addEventListener('bw-port', e => queueMicrotask(() => {
   const mode = e.detail
   if (e.target === root) return select(mode)
-  if (mode === 'new') return compose('')
-  if (mode === 'chat' && !jobs.find(j => j.id === id)?.planning) return compose(id)
+  if (mode === 'new') {
+    if (browsing) { pages.exit(); refresh() }
+    return compose('')
+  }
+  if (['dashboard','settings','files','gate','review'].includes(mode)) return pages.open(mode,id)
+  if (mode === 'chat') {
+    const current = jobs.find(j => j.id === id)
+    if (!current?.planning || (current.status === 'proposed' && owner)) return compose(id)
+  }
   if (mode === 'attach') return attachment.click()
   if (mode === 'earlier') {
     const thread = document.querySelector('#thread')
@@ -349,7 +523,7 @@ document.addEventListener('visibilitychange', () => {
 
 // Keep the response headers that blood-web's FetchReply omits.
 async function poll() {
-  if (document.hidden || workspace.open || request) return
+  if (document.hidden || browsing || workspace.open || request) return
   const current = request = new AbortController()
   const body = JSON.stringify({ parts: !id ? [] : read ? [{ id, read }] : chain.map(j => ({id:j.id,read:0})) })
   const headers = { 'X-Altar': '1' }
@@ -377,11 +551,12 @@ async function poll() {
     prefs = data.prefs
     agents = data.agents
     owner = data.can_publish
+    const ancestors = new Set(data.jobs.flatMap(({job}) => [job.after,job.proposal]))
     jobs = data.jobs
       .sort((a, b) => b.job.started - a.job.started)
       .map(({ job: j, alive }) => ({
         id: j.id, title: j.title || j.task.trim().split('\n')[0] || j.id,
-        after:j.after, path:j.repo, archived:j.archived, task: j.task, repo: j.repo.split('/').pop(), status: j.status, outcome: j.outcome, alive,
+        ancestor:ancestors.has(j.id), after:j.after, proposal:j.proposal, spec:j.spec, path:j.repo, archived:j.archived, task: j.task, repo: j.repo.split('/').pop(), status: j.status, outcome: j.outcome, alive,
         why: j.why, into: j.into, fails: j.fails, asks: j.asks, changes: j.changes,
         given: !!j.given, started: j.started, planning: j.planning,
         working: alive && j.status === 'running' && !j.planning
@@ -394,17 +569,18 @@ async function poll() {
     }
     if (launch) {
       const {before,order,until} = launch
-      const next = jobs.find(j => !before.has(j.id) && j.after === order.job && j.path === order.repo && j.task.trim() === order.text)
+      const next = jobs.find(j => !before.has(j.id) && (order.verb === 'implement' ? j.proposal === order.job : j.after === order.job && j.path === order.repo && j.task.trim() === order.text))
       if (next) { launch = null; select(next.id); return }
       if (data.said || Date.now() >= until) {
-        drafts.set(order.job, Object.fromEntries(new FormData(form)))
+        stash()
+        if (order.image) taskPhotos.set(order.job,order.image)
         launch = null
         alert(data.said || 'Could not identify the new job. Check the list before retrying.')
       }
     }
-    if (first && jobs.some(j => !j.archived) && matchMedia('(min-width: 900px)').matches) {
+    if (first && jobs.some(j => !j.archived && !j.ancestor) && matchMedia('(min-width: 900px)').matches) {
       first = false
-      select(jobs.find(j => !j.archived).id)
+      select(jobs.find(j => !j.archived && !j.ancestor).id)
       return
     }
     first = false

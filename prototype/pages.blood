@@ -1,0 +1,98 @@
+namespace dashboard
+
+/// Browser pages share the chat sidebar and use the same action port as the composer.
+@derive(std.Json)
+pub struct Page {
+    pub mode: str = "", pub title: str = "", pub subtitle: str = "", pub loading: bool = false
+    pub groups: Vec<Group> = [], pub tabs: Vec<Button> = [], pub error: str = ""
+}
+@derive(std.Json)
+pub struct Button { pub label: str, pub command: str, pub active: bool = false }
+@derive(std.Json)
+pub struct Group {
+    pub title: str, pub rows: Vec<Item>, pub folded: bool = false
+    pub note: str = "", pub actions: Vec<Button> = []
+}
+@derive(std.Json)
+pub struct Item {
+    pub name: str, pub value: str = "", pub detail: str = "", pub tone: str = ""
+    pub actions: Vec<Button> = [], pub code: bool = false, pub split: bool = false, pub left: str = ""
+}
+
+priv fn buttons(mut v: web.View<Msg>, actions: Vec<Button>) {
+    if actions.is_empty() { return }
+    v.div { v =>
+        v.class("commands")
+        for a in actions {
+            v.button { v =>
+                v.class(if a.active { "action current" } else { "action" })
+                if a.active { v.aria("current","page") }
+                v.attr("data-command",a.command)
+                v.text(a.label)
+            }
+        }
+    }
+}
+
+priv fn section_content(mut v: web.View<Msg>, g: Group) {
+    if !g.note.is_empty() { v.p { v => v.class("dim"); v.text(g.note) } }
+    for row in g.rows {
+        if row.code {
+            v.div { v =>
+                v.class(if row.split { "source split ${row.tone}" } else { "source ${row.tone}" })
+                if row.split { v.el("code") { v => v.text(row.left) } }
+                v.span { v => v.text(row.name) }
+                v.el("code") { v => v.text(row.value) }
+                buttons(mut v,row.actions)
+            }
+        } else {
+            v.div { v =>
+                v.class("datum")
+                v.span { v => v.class("dim"); v.text(row.name) }
+                v.span { v => v.class(row.tone); v.text(row.value) }
+                buttons(mut v,row.actions)
+            }
+        }
+        if !row.detail.is_empty() { v.pre { v => v.class("evidence"); v.text(row.detail) } }
+    }
+    buttons(mut v,g.actions)
+}
+
+priv fn page_view(mut v: web.View<Msg>, p: Page) {
+    v.div { v =>
+        v.class("heading")
+        v.button { v => v.class("action"); v.attr("data-command","close"); v.text("‹ Chats") }
+        v.div { v =>
+            v.class("name")
+            v.h1 { v => v.text(p.title) }
+            v.div { v => v.class("about"); v.text(p.subtitle) }
+        }
+        v.button { v => v.class("action"); v.attr("data-command","refresh"); v.text("Refresh") }
+    }
+    v.div { v =>
+        v.id("page")
+        v.key(p.mode)
+        v.div { v =>
+            v.class("sheet")
+            buttons(mut v,p.tabs)
+            if p.loading { v.p { v => v.role("status"); v.text("Loading…") } }
+            if !p.error.is_empty() { v.p { v => v.class("notice"); v.role("alert"); v.text(p.error) } }
+            for group in p.groups {
+                if group.folded {
+                    v.details { v =>
+                        v.class("group")
+                        v.summary { v => v.text(group.title) }
+                        section_content(mut v,group)
+                    }
+                } else {
+                    v.el("section") { v =>
+                        v.class("group")
+                        v.h2 { v => v.text(group.title) }
+                        section_content(mut v,group)
+                    }
+                }
+            }
+            v.button { v => v.class("action classic"); v.attr("data-command","classic"); v.text("Open classic view") }
+        }
+    }
+}

@@ -64,6 +64,13 @@ async function smoke() {
       assert.equal(await p.locator('.jobs button').count(),2)
       const panel = async (label, expected) => {
         await p.getByRole('button',{name:label,exact:true}).click()
+        if (label !== 'Classic editor') {
+          await p.locator('#page .classic').waitFor()
+          await p.locator('#page').getByText('Loading…').waitFor({state:'hidden'})
+          assert.equal(await p.locator('iframe').count(),0)
+          assert.equal(await p.locator('#page .notice').count(),0,await p.locator('#page').innerText())
+          await p.locator('#page .classic').click()
+        }
         await p.waitForFunction(() => document.querySelector('iframe')?.keepDesk)
         await p.waitForFunction(() => !!document.querySelector('iframe').keepDesk())
         const state = await p.evaluate(() => JSON.parse(document.querySelector('iframe').keepDesk()))
@@ -87,7 +94,7 @@ async function smoke() {
         await p.locator('iframe').waitFor({state:'detached'})
       }
       await p.getByRole('button',{name:'+ New'}).click()
-      await panel('Advanced',{open:'',list:false})
+      await panel('Classic editor',{open:'',list:false})
       await p.getByRole('button',{name:'+ New'}).click()
       assert.equal(await p.locator('[name=base]').inputValue(),'next-branch')
       assert.equal(await p.locator('[name=budget]').inputValue(),'7')
@@ -98,6 +105,68 @@ async function smoke() {
       await panel('Changes',{open:'a',tab:1,view:1})
       await panel('Gate',{open:'a',tab:2})
       await panel('Pull request',{open:'a',tab:1,view:0})
+      // Exercise native pages without sending a review or changing a real project.
+      const orders = []
+      let admin = true
+      const mockLook = async route => {
+        const request = route.request().postDataJSON()
+        if (!request.gate && Object.hasOwn(request,'parts')) return route.continue()
+        const response = await route.fetch({headers:{...route.request().headers(),'if-none-match':''}})
+        const data = await response.json()
+        if (request.gate === 'a') {
+          const a = data.jobs.find(s => s.job.id === 'a')
+          Object.assign(a.job,{status:'committed',commit:'123abc',review_round:3,outcome:'pass',into:'main'})
+          data.patch = 'diff --git a/test.txt b/test.txt\n--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-old\n+new\n'
+          data.report = JSON.stringify({ended:20,tests:[{name:'broken case',state:'fail',said:'Expected true'}]})
+        }
+        data.can_publish = admin
+        await route.fulfill({response,json:data})
+      }
+      const mockOrder = async route => {
+        const order = route.request().postDataJSON()
+        orders.push(order)
+        await route.fulfill({status:200,body:''})
+      }
+      await p.route('**/api/look',mockLook)
+      await p.route('**/api/do',mockOrder)
+      const click = name => p.locator('#app').getByRole('button',{name,exact:true}).click()
+      const confirm = () => p.locator('#edit [type=submit]').click()
+      await click('Pull request')
+      await click('Approve PR')
+      await confirm()
+      assert.deepEqual(orders.at(-1),{verb:'approve-pr',job:'a',round:3})
+      await click('Files')
+      await click('Comment')
+      await p.locator('#edit textarea').fill('Explain this')
+      await confirm()
+      assert.deepEqual(orders.at(-1),{verb:'comment',job:'a',round:3,key:'test.txt',line:1,text:'Explain this'})
+      await click('Gate')
+      await click('Rerun failed test')
+      await confirm()
+      assert.equal(orders.at(-1).verb,'retest')
+      admin = false
+      await click('Overview')
+      await p.getByText('123abc',{exact:true}).waitFor()
+      assert.equal(await p.getByRole('button',{name:'Approve PR'}).count(),0)
+      await click('‹ Chats')
+      admin = true
+      await click('Settings')
+      await p.locator('#page .datum').filter({hasText:'Minutes'}).getByText('Edit',{exact:true}).first().click()
+      await p.locator('#edit textarea').fill('45')
+      await confirm()
+      assert.deepEqual(orders.at(-1),{verb:'set',key:'minutes',repo:'',text:'45'})
+      await click('‹ Chats')
+      await p.locator('.jobs').getByText('Review docs').click()
+      await click('Pull request')
+      await click('Build release')
+      await p.locator('#edit textarea').fill('v1.2')
+      await confirm()
+      assert.deepEqual(orders.at(-1),{verb:'release',job:'b',text:'v1.2'})
+      await click('‹ Chats')
+      await p.unroute('**/api/do',mockOrder)
+      await p.unroute('**/api/look',mockLook)
+      await p.locator('.jobs button').first().click()
+      await p.locator('.speech').first().waitFor()
       await p.locator('summary').click()
       await p.locator('#app textarea').focus()
       append('New answer')
@@ -156,11 +225,16 @@ async function smoke() {
       assert.equal(sent.verb,'tell')
       await p.getByRole('button',{name:'+ New'}).click()
       await p.locator('#task textarea').fill('Test a new job')
+      await p.locator('#criterion').click()
+      await p.getByLabel('Required behavior').fill('Check types')
+      await p.getByLabel('Review method').selectOption('Test')
+      await p.getByLabel('Test command').fill('blood check')
       await p.locator('#task [value=run]').click()
       await p.locator('#task').waitFor({state:'hidden'})
       assert.equal(sent.verb,'run')
       assert.equal(sent.repo,'/tmp/altar')
       assert.equal(sent.text,'Test a new job')
+      assert.deepEqual(JSON.parse(sent.spec).checks,[{name:'Check types',run:'blood check'}])
       await p.setViewportSize({width:390,height:844})
       await p.reload()
       await p.getByRole('button',{name:'+ New'}).click()
