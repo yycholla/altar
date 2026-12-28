@@ -1,5 +1,6 @@
 // Hosts the desk of `page.blood` in a browser: the host scripts of ui.web run it, and this file
 // adds what they lack, which is pictures, a finger, a message field and the server.
+import { deskClient } from './client.js'
 import { painter } from './art.js'
 import { touchScroll } from './touch.js'
 import { BUILD } from './build.js'
@@ -150,9 +151,8 @@ new MutationObserver(() => {
 
 // ---- The server
 
-let timer = 0, looking = false, again = false, tag = '', failures = 0
-
-const ask = (path, body, headers = {}) => fetch(path, { method: 'POST', body, cache: 'no-store', headers: { 'X-Altar': '1', ...headers }, signal: AbortSignal.timeout(30000) })
+const client = deskClient()
+let timer = 0, looking = false, again = false, failures = 0
 
 function tell(message) {
   notice.hidden = !message
@@ -167,21 +167,17 @@ async function look() {
   again = false
   try {
     const want = text('desk_want')
-    const r = await ask('/api/look', want, tag && tag.want === want ? { 'If-None-Match': tag.tag } : {})
-    const stale = newer.seen(r.headers.get('X-Build'))
-    if (stale && !r.ok && r.status !== 304) return
-    if (r.status !== 200 && r.status !== 304) throw Error(r.status === 403 ? 'You may not use this desk.' : `The server says ${r.status}.`)
-    ui.exports.desk_time(ui.handle, BigInt(r.headers.get('X-Now') || 0))
-    if (r.status === 200) {
-      const seen = JSON.parse(await r.text())
-      seen.now = Number(r.headers.get('X-Now'))
-      tag = { want, tag: r.headers.get('ETag') }
-      // The server of another build may know things that this page does not.
-      if (!give('desk_look', JSON.stringify(seen)) && !stale) throw Error('The server answers in riddles.')
-      send()
-      // What the desk has now may make it want more, such as the log of a chat.
-      again ||= text('desk_want') !== want
-    }
+    await client.look(want, {
+      seen: newer.seen,
+      time: now => ui.exports.desk_time(ui.handle, now),
+      accept(snapshot) {
+        if (!give('desk_look', JSON.stringify(snapshot))) return false
+        send()
+        // What the desk has now may make it want more, such as the log of a chat.
+        again ||= text('desk_want') !== want
+        return true
+      },
+    })
     failures = 0
     tell('')
   } catch (err) {
@@ -198,14 +194,7 @@ async function carry() {
   const order = text('desk_order')
   if (!order) return
   paste?.abort()
-  let note
-  try {
-    const r = await ask('/api/do', order)
-    note = await r.text()
-    if (!r.ok) note ||= `The server says ${r.status}.`
-  } catch {
-    note = 'There was no answer, so it may or may not have happened.'
-  }
+  const note = await client.order(order)
   give('desk_answer', note)
   send()
   look()

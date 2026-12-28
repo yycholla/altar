@@ -5,8 +5,8 @@ namespace desk
 
 priv struct Asset { priv name: str, priv kind: str, priv bytes: Vec<u8>, priv tag: str }
 
-priv const ASSETS: [(str, str); 15] = [
-    ("index.html","text/html; charset=utf-8"), ("desk.js","text/javascript"), ("art.js","text/javascript"), ("lines.js","text/javascript"), ("build.js","text/javascript"), ("reload.js","text/javascript"), ("touch.js","text/javascript"),
+priv const ASSETS: [(str, str); 16] = [
+    ("index.html","text/html; charset=utf-8"), ("desk.js","text/javascript"), ("client.js","text/javascript"), ("art.js","text/javascript"), ("lines.js","text/javascript"), ("build.js","text/javascript"), ("reload.js","text/javascript"), ("touch.js","text/javascript"),
     ("abi.js","text/javascript"), ("editor.js","text/javascript"), ("host.js","text/javascript"),
     ("render.js","text/javascript"), ("trap.js","text/javascript"), ("window.js","text/javascript"),
     ("surface.wasm","application/wasm"), ("icon.svg","image/svg+xml"),
